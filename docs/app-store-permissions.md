@@ -19,8 +19,9 @@ Version 2026.9.9 build 33 and the existing configuration values are unchanged.
 | Share a location | `NSLocationWhenInUseUsageDescription` | The location picker requests foreground access. No always/background location mode. |
 | Biometric app unlock | `NSFaceIDUsageDescription` | Local Authentication unlocks the app. |
 | Save shared media to Photos | `NSPhotoLibraryAddUsageDescription` | The system share sheet can save selected photos/videos. Add-only wording; no general library-read request. |
+| Reach a proxy on the local network | `NSLocalNetworkUsageDescription` | iOS asks the first time White Noise connects to a proxy at a local address, such as Tor on another computer in the same network. Nothing on the local network is contacted while the proxy is off. |
 
-All five purpose strings have English and all nine supported translations in
+All six purpose strings have English and all nine supported translations in
 `whitenoise-ios/InfoPlist.xcstrings`. Camera and microphone copy includes video.
 The catalog tests compare every built usage-description key with its English
 catalog value and require translations in every shipped language.

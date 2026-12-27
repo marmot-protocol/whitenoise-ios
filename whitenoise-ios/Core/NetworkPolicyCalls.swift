@@ -61,6 +61,9 @@ nonisolated enum NetworkPolicyFailure: Error, Equatable {
     case loginKeyLost
     /// MDK refused the policy itself.
     case invalid
+    /// After Erase App Data the route in use has a login that MDK never
+    /// returns, so it can't be saved again until the user enters it.
+    case loginNeeded
 
     init(_ error: Error) {
         switch error {

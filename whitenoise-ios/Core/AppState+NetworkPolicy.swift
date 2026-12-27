@@ -33,6 +33,17 @@ extension AppState {
         return .root(path: path)
     }
 
+    /// Whether the proxy screen can read and save now: not while a runtime
+    /// is starting or stopping. Cheap enough for a view to observe.
+    var canEditNetworkPolicy: Bool {
+        if client != nil { return isCurrentClientStarted && canUseLiveRuntime }
+        return switch phase {
+        case .failed: true
+        case .onboarding: runtimeLifecycle.runtimeDeferredUntilWelcomeExit
+        case .bootstrapping, .ready: false
+        }
+    }
+
     /// Saves the network choice if this launch has none yet, then opens the
     /// runtime when the user leaves Welcome for Sign In or Sign Up (also in
     /// Add Profile). Account setup never starts while the route in use differs

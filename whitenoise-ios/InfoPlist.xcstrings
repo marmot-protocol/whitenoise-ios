@@ -227,6 +227,77 @@
         }
       }
     },
+    "NSLocalNetworkUsageDescription" : {
+      "comment" : "Privacy - Local Network Usage Description",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise verbindet sich nur dann mit einem Proxy in deinem lokalen Netzwerk, wenn du einen in den Proxy-Einstellungen auswählst."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise connects to a proxy on your local network only when you choose one in its proxy settings."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise se conecta a un proxy de tu red local solo cuando eliges uno en los ajustes del proxy."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise muodostaa yhteyden paikallisverkkosi välityspalvelimeen vain, kun valitset sellaisen välityspalvelinasetuksissa."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise se connecte à un proxy de votre réseau local uniquement lorsque vous en choisissez un dans les réglages du proxy."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise si connette a un proxy della tua rete locale solo quando ne scegli uno nelle impostazioni del proxy."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O White Noise se conecta a um proxy da sua rede local somente quando você escolhe um nas configurações de proxy."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise подключается к прокси в вашей локальной сети, только когда вы выбираете его в настройках прокси."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise, yerel ağınızdaki bir proxy’ye yalnızca proxy ayarlarında bir proxy seçtiğinizde bağlanır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅当你在代理设置中选择本地网络上的代理时，White Noise 才会连接到该代理。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有當你在代理設定中選擇區域網路上的代理時，White Noise 才會連線到該代理。"
+          }
+        }
+      }
+    },
     "NSLocationWhenInUseUsageDescription" : {
       "comment" : "Privacy - Location When In Use Usage Description",
       "localizations" : {

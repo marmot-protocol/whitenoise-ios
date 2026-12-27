@@ -107,9 +107,11 @@ A launch whose Marmot root holds no data (`RuntimeLaunchGate`), and a
 completed Erase App Data, show Welcome without a runtime: opening one fixes
 MDK's network policy for the whole process. Until `openRuntimeForWelcomeExit()`
 has saved the proxy choice, nothing may construct a runtime or call an MDK
-function that installs a network policy or makes requests under it; the
-proxy screen's own save (`NetworkSettingsStore`), `checkNetworkPolicy`,
-`networkStatus` and the deployment constants are the exceptions. Account
+function that installs a network policy or makes requests under it;
+`checkNetworkPolicy`, `loadNetworkPolicy`, `networkStatus` and the
+deployment constants are the exceptions. The proxy screen on that Welcome
+keeps its choice in memory (`NetworkSettingsStore.keepForWelcomeExit`) and
+the exit makes the one save, so changing it there needs no restart. Account
 setup never starts while `networkSettings.restartPending` is set.
 
 Background task identifiers used during runtime suspension must be owned and

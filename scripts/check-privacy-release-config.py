@@ -9,7 +9,7 @@ from pathlib import Path
 LOCALES = ("de", "es", "fi", "fr", "it", "pt", "ru", "tr", "zh-Hans", "zh-Hant")
 PERMISSIONS = {
     "NSCameraUsageDescription", "NSMicrophoneUsageDescription", "NSFaceIDUsageDescription",
-    "NSLocationWhenInUseUsageDescription", "NSPhotoLibraryAddUsageDescription",
+    "NSLocalNetworkUsageDescription", "NSLocationWhenInUseUsageDescription", "NSPhotoLibraryAddUsageDescription",
 }
 REASONS = {
     "NSPrivacyAccessedAPICategoryUserDefaults": {"CA92.1", "1C8F.1"},

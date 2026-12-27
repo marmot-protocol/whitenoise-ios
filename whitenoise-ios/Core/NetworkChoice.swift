@@ -8,7 +8,7 @@ import Network
 /// back. `NetworkPolicyFfi` prints its password, so never log a choice or the
 /// policy it makes.
 nonisolated struct NetworkChoice: Equatable, Sendable {
-    enum Kind: Equatable, Sendable {
+    enum Kind: Hashable, Sendable {
         /// Connect directly.
         case direct
         /// A Tor SOCKS port the user runs, such as a Tor daemon on another
@@ -20,7 +20,7 @@ nonisolated struct NetworkChoice: Equatable, Sendable {
     }
 
     /// What MDK would refuse, worded by the proxy screen before saving.
-    enum Problem: Equatable, Sendable {
+    enum Problem: Hashable, Sendable {
         case missingAddress
         case invalidAddress
         case incompleteLogin
@@ -102,6 +102,48 @@ nonisolated struct NetworkChoice: Equatable, Sendable {
         if username.isEmpty || password.isEmpty { return .incompleteLogin }
         if username.utf8.contains(0) || password.utf8.contains(0) { return .loginHasInvalidCharacters }
         if username.utf8.count + password.utf8.count > Self.maximumLoginBytes { return .loginTooLong }
+        return nil
+    }
+
+    /// Whether saving `other` instead would change the policy MDK stores:
+    /// the login counts only while it is used, and addresses compare as
+    /// parsed values, as MDK compares them.
+    func hasSameEffect(as other: NetworkChoice) -> Bool {
+        guard kind == other.kind else { return false }
+        guard kind != .direct else { return true }
+        guard Self.sameEndpoint(endpoint, other.endpoint), usesLogin == other.usesLogin else { return false }
+        return !usesLogin || (username == other.username && password == other.password)
+    }
+
+    /// Two endpoint texts name the same address and port. Text that doesn't
+    /// parse compares as typed.
+    static func sameEndpoint(_ lhs: String, _ rhs: String) -> Bool {
+        let left = lhs.trimmingCharacters(in: .whitespaces)
+        let right = rhs.trimmingCharacters(in: .whitespaces)
+        guard let a = parsedAddress(left), let b = parsedAddress(right) else { return left == right }
+        return a == b
+    }
+
+    /// The proxy is on this device or this network, where iOS asks for Local
+    /// Network access before White Noise can reach it.
+    var isLocalNetworkAddress: Bool {
+        guard let (host, _) = Self.parseEndpoint(endpoint.trimmingCharacters(in: .whitespaces)) else { return false }
+        if let v4 = IPv4Address(host) {
+            let b = [UInt8](v4.rawValue)
+            return b[0] == 10 || b[0] == 127 || (b[0] == 172 && (16...31).contains(b[1]))
+                || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254)
+        }
+        if let v6 = IPv6Address(host) {
+            let b = [UInt8](v6.rawValue)
+            return v6 == .loopback || (b[0] & 0xFE) == 0xFC || (b[0] == 0xFE && (b[1] & 0xC0) == 0x80)
+        }
+        return false
+    }
+
+    private static func parsedAddress(_ endpoint: String) -> (Data, UInt16)? {
+        guard let (host, port) = parseEndpoint(endpoint) else { return nil }
+        if let v4 = IPv4Address(host) { return (v4.rawValue, port) }
+        if let v6 = IPv6Address(host) { return (v6.rawValue, port) }
         return nil
     }
 

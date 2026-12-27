@@ -37,6 +37,9 @@ struct WelcomeView: View {
     @State private var openingRoute: SheetRoute?
     @State private var showSignIn = false
     @State private var showSignUp = false
+    @State private var showsProxySettings = false
+    /// Why the last Sign In or Sign Up tap couldn't save the proxy setting.
+    @State private var exitFailure: NetworkPolicyFailure?
     @State private var selectedSheetDetent = PresentationDetent.large
     // Shared by profiles on this installation; Erase App Data clears app defaults.
     @AppStorage(Self.hasAcceptedTermsStorageKey) private var hasAcceptedTerms = false
@@ -154,6 +157,36 @@ struct WelcomeView: View {
             .presentationContentInteraction(.resizes)
             .presentationSizing(WelcomeSheetSizing(isSignUp: route == .signUp))
         }
+        .toolbar {
+            if !isAddingProfile {
+                ToolbarItem(placement: .topBarTrailing) {
+                    WNButton(title: proxyEntryTitle, emphasis: .secondary, size: .compact) {
+                        showsProxySettings = true
+                    }
+                    .disabled(openingRoute != nil || !appState.canEditNetworkPolicy)
+                    .accessibilityLabel(L10n.string("Proxy"))
+                    .accessibilityValue(ProxySettingsPresentation.entryValue(appState.networkSettings.savedKind))
+                    .accessibilityIdentifier("welcome.proxy")
+                }
+            }
+        }
+        .sheet(isPresented: $showsProxySettings, onDismiss: proxySettingsClosed) {
+            NavigationStack {
+                ProxySettingsView(model: ProxySettingsModel(
+                    store: appState.networkSettings,
+                    keepsDraftUntilWelcomeExit: appState.runtimeLifecycle.runtimeDeferredUntilWelcomeExit,
+                    target: { appState.networkPolicyTarget }
+                ))
+            }
+            .tint(accentColor)
+            .appAppearance()
+        }
+        .task {
+            if !isAddingProfile { refreshProxyEntry() }
+        }
+        .onChange(of: appState.canEditNetworkPolicy) { _, canEdit in
+            if canEdit, !isAddingProfile { refreshProxyEntry() }
+        }
         .productScreen(.onboarding)
         .onChange(of: showSignIn) {
             if !showSignIn {
@@ -186,26 +219,83 @@ struct WelcomeView: View {
             }
             actionLayout {
                 WNButton(title: "Sign In", emphasis: .secondary, isLoading: openingRoute == .signIn) { open(.signIn) }
-                    .disabled(openingRoute == .signUp)
+                    .disabled(openingRoute == .signUp || restartPending)
                     .accessibilityIdentifier("welcome.sign-in")
                 WNButton(title: "Sign Up", isLoading: openingRoute == .signUp) { open(.signUp) }
-                    .disabled(openingRoute == .signIn)
+                    .disabled(openingRoute == .signIn || restartPending)
                     .accessibilityIdentifier("welcome.sign-up")
+            }
+            if restartPending {
+                Text("Close and reopen White Noise to use the new proxy setting.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("welcome.proxy-restart")
+            } else if let exitFailure {
+                Text(verbatim: ProxySettingsPresentation.welcomeExitMessage(exitFailure))
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("welcome.proxy-error")
             }
         }
         .anchorPreference(key: WelcomeActionsBoundsKey.self, value: .bounds) { $0 }
     }
 
+    private var restartPending: Bool {
+        appState.networkSettings.restartPending
+    }
+
+    private var proxyEntryTitle: LocalizedStringKey {
+        switch appState.networkSettings.savedKind {
+        case .tor: "Proxy: Tor"
+        case .socks5: "Proxy: SOCKS5"
+        case .direct, nil: "Proxy"
+        }
+    }
+
+    private func proxySettingsClosed() {
+        let settings = appState.networkSettings
+        if settings.hasSavedThisLaunch || settings.welcomeDraft != nil {
+            exitFailure = nil
+        }
+        if settings.restartPending {
+            AccessibilityNotification.Announcement(
+                L10n.string("Close and reopen White Noise to use the new proxy setting.")
+            ).post()
+        }
+        refreshProxyEntry()
+    }
+
+    private func refreshProxyEntry() {
+        let target = appState.networkPolicyTarget
+        Task { await appState.networkSettings.refreshSavedKind(on: target) }
+    }
+
     private func open(_ route: SheetRoute) {
         guard openingRoute == nil else { return }
         openingRoute = route
+        exitFailure = nil
         Task {
             let outcome = await appState.openRuntimeForWelcomeExit()
             openingRoute = nil
-            // Otherwise the failure screen replaced Welcome, leaving the app
-            // cut the open off, or the proxy setting keeps setup from starting.
-            guard outcome == .ready else { return }
-            present(route)
+            switch outcome {
+            case .ready:
+                present(route)
+            case .couldNotSave(let failure):
+                exitFailure = failure
+                AccessibilityNotification.Announcement(ProxySettingsPresentation.welcomeExitMessage(failure)).post()
+            case .restartNeeded:
+                AccessibilityNotification.Announcement(
+                    L10n.string("Close and reopen White Noise to use the new proxy setting.")
+                ).post()
+            case .failed, .interrupted:
+                // The failure screen replaced Welcome, or leaving the app cut
+                // the open off and another tap continues.
+                break
+            }
         }
     }
 

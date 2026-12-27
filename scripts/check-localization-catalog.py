@@ -183,7 +183,8 @@ SHARED_WORDS = {
     "Malware": "it", "Manual": "es pt", "Media": "fi it", "Mentions": "fr", "Message": "fr", "Minutes": "fr",
     "Mode": "fr", "Moderation": "de", "Name": "de", "Notifications": "fr", "Obligations": "fr", "OK": "de fi fr it pt",
     "Online": "de", "Option %lld": "de fr", "Options": "fr", "Original": "de es pt", "Passphrase": "de it", "Photo": "fr",
-    "Password": "it", "Photos": "fr", "Question": "fr", "Relay": "de es it pt", "Scan": "de",
+    "Password": "it", "Photos": "fr", "Proxy": "de es fr it pt tr", "Proxy: SOCKS5": "de es it pt tr",
+    "Proxy: Tor": "de es it pt tr", "Question": "fr", "Relay": "de es it pt", "Scan": "de",
     "Spam": "de es fr it pt tr", "Standard": "de fr it", "Status": "de pt", "Sticker": "de es it", "%@ Sticker": "de", "Sticker: %@": "de es it",
     "Stickers": "es",
     "System": "de", "Tokens": "es pt", "%@ / %@ tokens": "es pt", "USD": "de es fi fr it pt ru tr", "Version": "de fr",
@@ -210,7 +211,7 @@ SHARED_FORMS = {
 
 INFOPLIST_REQUIRED_KEYS = (
     "CFBundleName", "NSCameraUsageDescription", "NSMicrophoneUsageDescription", "NSFaceIDUsageDescription",
-    "NSLocationWhenInUseUsageDescription", "NSPhotoLibraryAddUsageDescription",
+    "NSLocalNetworkUsageDescription", "NSLocationWhenInUseUsageDescription", "NSPhotoLibraryAddUsageDescription",
 )
 INFOPLIST_PINNED_VALUES = {
     "NSCameraUsageDescription": {

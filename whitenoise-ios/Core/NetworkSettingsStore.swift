@@ -28,6 +28,13 @@ final class NetworkSettingsStore {
     private(set) var restartPending = false
     /// A save in this launch succeeded, so the Welcome exit has nothing to add.
     private(set) var hasSavedThisLaunch = false
+    /// The kind of route the saved policy picks, or the route in use when
+    /// nothing is saved (the Welcome exit saves that one). `nil` until read.
+    private(set) var savedKind: NetworkChoice.Kind?
+    /// The choice made on a Welcome that has no runtime yet. It stays in
+    /// memory, login included, until the Welcome exit saves it, so changing
+    /// it on Welcome never needs a restart.
+    @ObservationIgnored private(set) var welcomeDraft: NetworkChoice?
 
     @ObservationIgnored private let calls: NetworkPolicyCalls
     @ObservationIgnored private let backgroundAssertion: BackgroundAssertion
@@ -65,6 +72,34 @@ final class NetworkSettingsStore {
         try? await calls.live()
     }
 
+    /// Reads the saved policy for the Welcome entry's label. The policy in
+    /// use stands in while nothing is saved, as the Welcome exit saves it.
+    func refreshSavedKind(on target: NetworkPolicyTarget) async {
+        if let welcomeDraft {
+            savedKind = welcomeDraft.kind
+            return
+        }
+        guard case .success(let saved) = await saved(on: target) else { return }
+        let status: NetworkStatusFfi? = if let saved { saved } else { await live() }
+        savedKind = NetworkChoice(status: status).kind
+    }
+
+    /// Erase App Data removed the root and its saved policy, so no saved
+    /// choice differs from the route in use any more. The Welcome exit saves
+    /// that route again, or asks for a restart if it has a login.
+    func forgetSavesAfterErasure() {
+        restartPending = false
+        hasSavedThisLaunch = false
+        savedKind = nil
+        welcomeDraft = nil
+    }
+
+    /// Keeps a choice made on Welcome for the Welcome exit to save.
+    func keepForWelcomeExit(_ choice: NetworkChoice) {
+        welcomeDraft = choice
+        savedKind = choice.kind
+    }
+
     func check(_ choice: NetworkChoice) async -> NetworkCheckOutcomeFfi {
         await calls.check(choice.policy)
     }
@@ -87,24 +122,28 @@ final class NetworkSettingsStore {
         // alone says whether the route in use matches it.
         restartPending = result == .savedForRestart
         hasSavedThisLaunch = true
+        savedKind = choice.kind
         return .success(result)
     }
 
-    /// Saves a policy before the Welcome exit opens the runtime, unless this
-    /// launch already saved one: the route the process already uses after an
-    /// in-app erase, else Off. Saving even Off means the app and the
-    /// notification extension follow one stored choice.
+    /// Saves a policy before the Welcome exit opens the runtime: the choice
+    /// made on Welcome, else nothing new if this launch already saved one,
+    /// else the route the process already uses after an in-app erase, else
+    /// Off. Saving even Off means the app and the notification extension
+    /// follow one stored choice.
     func commitForWelcomeExit(on target: NetworkPolicyTarget) async -> Result<NetworkPolicySaveFfi, NetworkPolicyFailure> {
+        if let welcomeDraft {
+            let result = await save(welcomeDraft, on: target)
+            if case .success = result { self.welcomeDraft = nil }
+            return result
+        }
         if hasSavedThisLaunch {
             return .success(restartPending ? .savedForRestart : .installed)
         }
         let current = NetworkChoice(status: await live())
         // A route with a login can't be saved again without it; the user
-        // reopens White Noise or enters the login on the proxy screen.
-        guard current.problem == nil else {
-            restartPending = true
-            return .success(.savedForRestart)
-        }
+        // enters it on the proxy screen, or reopens White Noise to start over.
+        guard current.problem == nil else { return .failure(.loginNeeded) }
         return await save(current, on: target)
     }
 }

@@ -1507,6 +1507,9 @@ final class AppState {
             erasureState.complete()
             appDataErasureGeneration += 1
             phase = .onboarding
+            // The erase removed the saved policy with the root; the Welcome
+            // exit saves the route this process uses again.
+            networkSettings.forgetSavesAfterErasure()
             runtimeLifecycle.deferRuntimeUntilWelcomeExitAfterErasure()
             await finishErasureRuntimeTransition()
         } catch {

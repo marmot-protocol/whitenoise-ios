@@ -66,6 +66,1241 @@
         }
       }
     },
+    "A proxy on your local network also needs Local Network access for White Noise, which you can turn on in Settings." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für einen Proxy in deinem lokalen Netzwerk braucht White Noise außerdem Zugriff auf das lokale Netzwerk, den du in den Einstellungen aktivieren kannst."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para un proxy de tu red local, White Noise también necesita acceso a la red local, que puedes activar en Configuración."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paikallisverkon välityspalvelinta varten White Noise tarvitsee myös paikallisverkon käyttöoikeuden, jonka voit laittaa päälle Asetuksissa."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pour un proxy de votre réseau local, White Noise a aussi besoin de l’accès au réseau local, que vous pouvez activer dans Réglages."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Per un proxy della tua rete locale, White Noise ha bisogno anche dell’accesso alla rete locale, che puoi attivare in Impostazioni."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para um proxy da sua rede local, o White Noise também precisa de acesso à rede local, que você pode ativar em Ajustes."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Для прокси в вашей локальной сети White Noise также нужен доступ к локальной сети, который можно включить в Настройках."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yerel ağınızdaki bir proxy için White Noise’un ayrıca yerel ağ erişimine ihtiyacı vardır; bunu Ayarlar’dan açabilirsiniz."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用本地网络上的代理时，White Noise 还需要本地网络访问权限，你可以在“设置”中打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用區域網路上的代理時，White Noise 還需要區域網路取用權限，你可以在「設定」中開啟。"
+          }
+        }
+      }
+    },
+    "Address" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adresse"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dirección"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Osoite"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adresse"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Indirizzo"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Endereço"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Адрес"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adres"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "地址"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位址"
+          }
+        }
+      }
+    },
+    "After you save, close and reopen White Noise to use this setting." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schließe White Noise nach dem Speichern und öffne die App erneut, um diese Einstellung zu verwenden."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Después de guardar, cierra y vuelve a abrir White Noise para usar este ajuste."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tallennuksen jälkeen sulje White Noise ja avaa se uudelleen, niin tämä asetus otetaan käyttöön."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Après l’enregistrement, fermez puis rouvrez White Noise pour utiliser ce réglage."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dopo aver salvato, chiudi e riapri White Noise per usare questa impostazione."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Depois de salvar, feche e abra o White Noise de novo para usar esta configuração."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "После сохранения закройте и снова откройте White Noise, чтобы использовать эту настройку."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kaydettikten sonra bu ayarı kullanmak için White Noise’u kapatıp yeniden açın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存后，关闭并重新打开 White Noise 以使用此设置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "儲存後，關閉並重新開啟 White Noise 以使用此設定。"
+          }
+        }
+      }
+    },
+    "Apple delivers push notifications outside the proxy and can see when they arrive. Apple services and links that open in Safari don’t use the proxy either." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple stellt Push-Benachrichtigungen außerhalb des Proxys zu und kann sehen, wann sie ankommen. Auch Apple-Dienste und Links, die sich in Safari öffnen, nutzen den Proxy nicht."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple entrega las notificaciones push fuera del proxy y puede ver cuándo llegan. Los servicios de Apple y los enlaces que se abren en Safari tampoco usan el proxy."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple toimittaa push-ilmoitukset välityspalvelimen ohi ja näkee, milloin ne saapuvat. Myöskään Applen palvelut ja Safarissa avautuvat linkit eivät käytä välityspalvelinta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple distribue les notifications push en dehors du proxy et peut voir quand elles arrivent. Les services Apple et les liens qui s’ouvrent dans Safari n’utilisent pas non plus le proxy."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple consegna le notifiche push al di fuori del proxy e può vedere quando arrivano. Nemmeno i servizi Apple e i link che si aprono in Safari usano il proxy."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A Apple entrega as notificações push fora do proxy e pode ver quando elas chegam. Os serviços da Apple e os links que abrem no Safari também não usam o proxy."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple доставляет push-уведомления в обход прокси и видит, когда они приходят. Сервисы Apple и ссылки, которые открываются в Safari, тоже не используют прокси."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple, anlık bildirimleri proxy dışından iletir ve ne zaman geldiklerini görebilir. Apple hizmetleri ve Safari’de açılan bağlantılar da proxy’yi kullanmaz."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple 在代理之外递送推送通知，并能看到通知到达的时间。Apple 服务和在 Safari 中打开的链接也不使用代理。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple 在代理之外傳送推播通知，並能看到通知抵達的時間。Apple 服務和在 Safari 中開啟的連結也不使用代理。"
+          }
+        }
+      }
+    },
+    "Asks check.torproject.org through the proxy. This network’s DNS looks up that name first." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fragt check.torproject.org über den Proxy. Das DNS dieses Netzwerks löst diesen Namen vorher auf."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pregunta a check.torproject.org a través del proxy. Antes, el DNS de esta red resuelve ese nombre."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kysyy check.torproject.org-palvelulta välityspalvelimen kautta. Tämän verkon DNS selvittää nimen ensin."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interroge check.torproject.org via le proxy. Le DNS de ce réseau résout d’abord ce nom."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interroga check.torproject.org tramite il proxy. Prima il DNS di questa rete risolve quel nome."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Consulta o check.torproject.org pelo proxy. Antes, o DNS desta rede resolve esse nome."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обращается к check.torproject.org через прокси. Сначала это имя определяет DNS этой сети."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "check.torproject.org’a proxy üzerinden sorar. Bu ad önce bu ağın DNS’i tarafından çözümlenir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过代理询问 check.torproject.org。此网络的 DNS 会先解析这个名称。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "透過代理詢問 check.torproject.org。此網路的 DNS 會先解析這個名稱。"
+          }
+        }
+      }
+    },
+    "Asks check.torproject.org, through the proxy only, whether the connection arrives over Tor." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fragt check.torproject.org – nur über den Proxy –, ob die Verbindung über Tor ankommt."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pregunta a check.torproject.org, solo a través del proxy, si la conexión llega por Tor."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kysyy check.torproject.org-palvelulta vain välityspalvelimen kautta, saapuuko yhteys Torin kautta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Demande à check.torproject.org, uniquement via le proxy, si la connexion arrive par Tor."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chiede a check.torproject.org, solo tramite il proxy, se la connessione arriva tramite Tor."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pergunta ao check.torproject.org, somente pelo proxy, se a conexão chega pelo Tor."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Спрашивает check.torproject.org — только через прокси, — приходит ли подключение через Tor."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yalnızca proxy üzerinden check.torproject.org’a bağlantının Tor üzerinden gelip gelmediğini sorar."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅通过代理向 check.torproject.org 询问连接是否经由 Tor 到达。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅透過代理向 check.torproject.org 詢問連線是否經由 Tor 抵達。"
+          }
+        }
+      }
+    },
+    "Close and reopen White Noise to use the new proxy setting." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schließe White Noise und öffne die App erneut, um die neue Proxy-Einstellung zu verwenden."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cierra y vuelve a abrir White Noise para usar el nuevo ajuste del proxy."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sulje White Noise ja avaa se uudelleen, niin uusi välityspalvelinasetus otetaan käyttöön."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fermez puis rouvrez White Noise pour utiliser le nouveau réglage du proxy."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chiudi e riapri White Noise per usare la nuova impostazione del proxy."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feche e abra o White Noise de novo para usar a nova configuração do proxy."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закройте и снова откройте White Noise, чтобы использовать новую настройку прокси."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yeni proxy ayarını kullanmak için White Noise’u kapatıp yeniden açın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭并重新打开 White Noise 以使用新的代理设置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關閉並重新開啟 White Noise 以使用新的代理設定。"
+          }
+        }
+      }
+    },
+    "Close and reopen White Noise to use the saved setting." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schließe White Noise und öffne die App erneut, um die gespeicherte Einstellung zu verwenden."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cierra y vuelve a abrir White Noise para usar el ajuste guardado."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sulje White Noise ja avaa se uudelleen, niin tallennettu asetus otetaan käyttöön."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fermez puis rouvrez White Noise pour utiliser le réglage enregistré."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chiudi e riapri White Noise per usare l’impostazione salvata."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Feche e abra o White Noise de novo para usar a configuração salva."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закройте и снова откройте White Noise, чтобы использовать сохранённую настройку."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kayıtlı ayarı kullanmak için White Noise’u kapatıp yeniden açın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭并重新打开 White Noise 以使用已保存的设置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關閉並重新開啟 White Noise 以使用已儲存的設定。"
+          }
+        }
+      }
+    },
+    "Connected through Tor." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Über Tor verbunden."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conectado a través de Tor."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yhdistetty Torin kautta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connecté via Tor."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connesso tramite Tor."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conectado pelo Tor."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подключено через Tor."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tor üzerinden bağlanıldı."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已通过 Tor 连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已透過 Tor 連線。"
+          }
+        }
+      }
+    },
+    "Connected through Tor. Choose Tor above so server names are looked up through Tor too." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Über Tor verbunden. Wähle oben Tor, damit auch Servernamen über Tor aufgelöst werden."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conectado a través de Tor. Elige Tor arriba para que los nombres de servidor también se resuelvan por Tor."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yhdistetty Torin kautta. Valitse yllä Tor, jotta myös palvelinten nimet selvitetään Torin kautta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connecté via Tor. Choisissez Tor ci-dessus pour que les noms de serveur soient aussi résolus par Tor."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connesso tramite Tor. Scegli Tor qui sopra perché anche i nomi dei server vengano risolti tramite Tor."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conectado pelo Tor. Escolha Tor acima para que os nomes dos servidores também sejam resolvidos pelo Tor."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подключено через Tor. Выберите Tor выше, чтобы имена серверов тоже определялись через Tor."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tor üzerinden bağlanıldı. Sunucu adlarının da Tor üzerinden çözümlenmesi için yukarıdan Tor’u seçin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已通过 Tor 连接。请在上方选择 Tor，让服务器名称也通过 Tor 解析。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已透過 Tor 連線。請在上方選擇 Tor，讓伺服器名稱也透過 Tor 解析。"
+          }
+        }
+      }
+    },
+    "Connection" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verbindung"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conexión"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yhteys"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connexion"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connessione"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conexão"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подключение"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bağlantı"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "連線"
+          }
+        }
+      }
+    },
+    "Couldn’t read the saved proxy setting. Saving replaces it." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die gespeicherte Proxy-Einstellung konnte nicht gelesen werden. Beim Speichern wird sie ersetzt."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo leer el ajuste del proxy guardado. Al guardar, se reemplazará."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tallennettua välityspalvelinasetusta ei voitu lukea. Tallentaminen korvaa sen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de lire le réglage du proxy enregistré. L’enregistrement le remplacera."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossibile leggere l’impostazione del proxy salvata. Il salvataggio la sostituirà."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível ler a configuração do proxy salva. Salvar vai substituí-la."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось прочитать сохранённую настройку прокси. При сохранении она будет заменена."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kayıtlı proxy ayarı okunamadı. Kaydettiğinizde yenisiyle değiştirilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取已保存的代理设置。保存后会替换它。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法讀取已儲存的代理設定。儲存後會取代它。"
+          }
+        }
+      }
+    },
+    "Couldn’t save the proxy setting because White Noise is busy. Save again in a moment." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Proxy-Einstellung konnte nicht gespeichert werden, weil White Noise gerade beschäftigt ist. Speichere sie gleich noch einmal."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo guardar el ajuste del proxy porque White Noise está ocupado. Vuelve a guardarlo en un momento."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Välityspalvelinasetusta ei voitu tallentaa, koska White Noise on varattu. Tallenna hetken kuluttua uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’enregistrer le réglage du proxy, car White Noise est occupé. Enregistrez de nouveau dans un instant."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossibile salvare l’impostazione del proxy perché White Noise è occupato. Salva di nuovo tra poco."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível salvar a configuração do proxy porque o White Noise está ocupado. Salve novamente em instantes."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось сохранить настройку прокси: White Noise занят. Сохраните ещё раз чуть позже."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise meşgul olduğu için proxy ayarı kaydedilemedi. Biraz sonra yeniden kaydedin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise 正忙，无法保存代理设置。请稍后再次保存。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise 正忙，無法儲存代理設定。請稍後再次儲存。"
+          }
+        }
+      }
+    },
+    "Couldn’t save the proxy setting. Save again, or close and reopen White Noise." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Proxy-Einstellung konnte nicht gespeichert werden. Speichere sie noch einmal oder schließe White Noise und öffne die App erneut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo guardar el ajuste del proxy. Vuelve a guardarlo, o cierra y vuelve a abrir White Noise."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Välityspalvelinasetusta ei voitu tallentaa. Tallenna uudelleen tai sulje White Noise ja avaa se uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’enregistrer le réglage du proxy. Enregistrez de nouveau, ou fermez puis rouvrez White Noise."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossibile salvare l’impostazione del proxy. Salva di nuovo, oppure chiudi e riapri White Noise."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível salvar a configuração do proxy. Salve novamente ou feche e abra o White Noise de novo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось сохранить настройку прокси. Сохраните ещё раз или закройте и снова откройте White Noise."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy ayarı kaydedilemedi. Yeniden kaydedin veya White Noise’u kapatıp yeniden açın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法保存代理设置。请再次保存，或关闭后重新打开 White Noise。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法儲存代理設定。請再次儲存，或關閉後重新開啟 White Noise。"
+          }
+        }
+      }
+    },
+    "Couldn’t save the proxy setting. Try again in a moment." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Proxy-Einstellung konnte nicht gespeichert werden. Versuche es gleich erneut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo guardar el ajuste del proxy. Inténtalo de nuevo en un momento."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Välityspalvelinasetusta ei voitu tallentaa. Yritä hetken kuluttua uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’enregistrer le réglage du proxy. Réessayez dans un instant."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossibile salvare l’impostazione del proxy. Riprova tra poco."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível salvar a configuração do proxy. Tente novamente em instantes."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось сохранить настройку прокси. Повторите попытку чуть позже."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy ayarı kaydedilemedi. Biraz sonra tekrar deneyin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法保存代理设置。请稍后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法儲存代理設定。請稍後再試。"
+          }
+        }
+      }
+    },
+    "Enter both a username and a password." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gib einen Benutzernamen und ein Passwort ein."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Introduce un nombre de usuario y una contraseña."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anna sekä käyttäjänimi että salasana."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saisissez un nom d’utilisateur et un mot de passe."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inserisci sia un nome utente sia una password."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Digite um nome de usuário e uma senha."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Введите имя пользователя и пароль."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hem kullanıcı adı hem parola girin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请同时输入用户名和密码。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請同時輸入使用者名稱和密碼。"
+          }
+        }
+      }
+    },
+    "Enter the proxy login again in Proxy, or close and reopen White Noise to start without a proxy." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gib die Proxy-Zugangsdaten unter „Proxy“ erneut ein, oder schließe White Noise und öffne die App erneut, um ohne Proxy zu beginnen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vuelve a introducir las credenciales del proxy en “Proxy”, o cierra y vuelve a abrir White Noise para empezar sin proxy."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anna välityspalvelimen kirjautumistiedot uudelleen kohdassa Välityspalvelin, tai sulje White Noise ja avaa se uudelleen aloittaaksesi ilman välityspalvelinta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saisissez de nouveau les identifiants du proxy dans « Proxy », ou fermez puis rouvrez White Noise pour commencer sans proxy."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inserisci di nuovo le credenziali del proxy in “Proxy”, oppure chiudi e riapri White Noise per iniziare senza proxy."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Digite as credenciais do proxy de novo em “Proxy”, ou feche e abra o White Noise de novo para começar sem proxy."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Введите учётные данные прокси ещё раз в разделе «Прокси» или закройте и снова откройте White Noise, чтобы начать без прокси."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy kimlik bilgilerini Proxy bölümünde yeniden girin veya proxy olmadan başlamak için White Noise’u kapatıp yeniden açın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在“代理”中重新输入代理登录凭据，或关闭并重新打开 White Noise 以不使用代理开始。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在「代理」中重新輸入代理登入憑證，或關閉並重新開啟 White Noise 以不使用代理開始。"
+          }
+        }
+      }
+    },
+    "In Use Now" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zurzeit verwendet"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En uso ahora"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Käytössä nyt"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utilisé actuellement"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Attualmente in uso"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Em uso agora"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Используется сейчас"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Şu Anda Kullanılan"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前使用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目前使用"
+          }
+        }
+      }
+    },
+    "Login" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zugangsdaten"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credenciales"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kirjautumistiedot"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Identifiants"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credenziali"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credenciais"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Учётные данные"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kimlik Bilgileri"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登录凭据"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "登入憑證"
+          }
+        }
+      }
+    },
     "No links in loaded messages" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -133,6 +1368,136 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已載入的訊息中沒有連結"
+          }
+        }
+      }
+    },
+    "Nothing answered at this address, or the proxy refused the login. Check that the proxy is running and accepts connections from this device." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unter dieser Adresse hat nichts geantwortet, oder der Proxy hat die Zugangsdaten abgelehnt. Prüfe, ob der Proxy läuft und Verbindungen von diesem Gerät annimmt."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No hubo respuesta en esta dirección o el proxy rechazó las credenciales. Comprueba que el proxy esté en marcha y acepte conexiones de este dispositivo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tästä osoitteesta ei saatu vastausta tai välityspalvelin hylkäsi kirjautumistiedot. Tarkista, että välityspalvelin on käynnissä ja hyväksyy yhteydet tältä laitteelta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucune réponse à cette adresse, ou le proxy a refusé les identifiants. Vérifiez que le proxy fonctionne et accepte les connexions de cet appareil."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nessuna risposta a questo indirizzo, oppure il proxy ha rifiutato le credenziali. Controlla che il proxy sia attivo e accetti connessioni da questo dispositivo."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não houve resposta neste endereço ou o proxy recusou as credenciais. Verifique se o proxy está em execução e aceita conexões deste dispositivo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "По этому адресу никто не ответил, или прокси отклонил учётные данные. Проверьте, что прокси запущен и принимает подключения с этого устройства."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu adreste hiçbir şey yanıt vermedi veya proxy kimlik bilgilerini reddetti. Proxy’nin çalıştığını ve bu cihazdan gelen bağlantıları kabul ettiğini kontrol edin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此地址没有任何响应，或代理拒绝了登录凭据。请检查代理是否正在运行并接受来自此设备的连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此位址沒有任何回應，或代理拒絕了登入憑證。請檢查代理是否正在執行並接受來自此裝置的連線。"
+          }
+        }
+      }
+    },
+    "Nothing answered at this address. Check that the proxy is running and accepts connections from this device." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unter dieser Adresse hat nichts geantwortet. Prüfe, ob der Proxy läuft und Verbindungen von diesem Gerät annimmt."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No hubo respuesta en esta dirección. Comprueba que el proxy esté en marcha y acepte conexiones de este dispositivo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tästä osoitteesta ei saatu vastausta. Tarkista, että välityspalvelin on käynnissä ja hyväksyy yhteydet tältä laitteelta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucune réponse à cette adresse. Vérifiez que le proxy fonctionne et accepte les connexions de cet appareil."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nessuna risposta a questo indirizzo. Controlla che il proxy sia attivo e accetti connessioni da questo dispositivo."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não houve resposta neste endereço. Verifique se o proxy está em execução e aceita conexões deste dispositivo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "По этому адресу никто не ответил. Проверьте, что прокси запущен и принимает подключения с этого устройства."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu adreste hiçbir şey yanıt vermedi. Proxy’nin çalıştığını ve bu cihazdan gelen bağlantıları kabul ettiğini kontrol edin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此地址没有任何响应。请检查代理是否正在运行并接受来自此设备的连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此位址沒有任何回應。請檢查代理是否正在執行並接受來自此裝置的連線。"
           }
         }
       }
@@ -275,6 +1640,1696 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "官方已驗證帳號"
+          }
+        }
+      }
+    },
+    "Other SOCKS5 Proxy" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anderer SOCKS5-Proxy"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otro proxy SOCKS5"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Muu SOCKS5-välityspalvelin"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autre proxy SOCKS5"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Altro proxy SOCKS5"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outro proxy SOCKS5"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Другой прокси SOCKS5"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diğer SOCKS5 Proxy"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他 SOCKS5 代理"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他 SOCKS5 代理"
+          }
+        }
+      }
+    },
+    "Proxy" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Välityspalvelin"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прокси"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代理"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代理"
+          }
+        }
+      }
+    },
+    "Proxy: SOCKS5" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy: SOCKS5"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy: SOCKS5"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Välityspalvelin: SOCKS5"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy : SOCKS5"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy: SOCKS5"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy: SOCKS5"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прокси: SOCKS5"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy: SOCKS5"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代理：SOCKS5"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代理：SOCKS5"
+          }
+        }
+      }
+    },
+    "Proxy: Tor" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy: Tor"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy: Tor"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Välityspalvelin: Tor"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy : Tor"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy: Tor"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy: Tor"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прокси: Tor"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy: Tor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代理：Tor"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代理：Tor"
+          }
+        }
+      }
+    },
+    "Required" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erforderlich"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obligatorio"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pakollinen"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obligatoire"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obbligatorio"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obrigatório"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обязательно"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gerekli"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "必填"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "必填"
+          }
+        }
+      }
+    },
+    "Saved" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gespeichert"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardado"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tallennettu"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistré"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salvato"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salvo"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранено"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kayıtlı"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已儲存"
+          }
+        }
+      }
+    },
+    "Test Connection" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verbindung testen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Probar conexión"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Testaa yhteys"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tester la connexion"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prova connessione"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Testar conexão"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Проверить подключение"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bağlantıyı Test Et"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "测试连接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "測試連線"
+          }
+        }
+      }
+    },
+    "The check couldn’t read the answer. Try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Antwort der Prüfung konnte nicht gelesen werden. Versuche es erneut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo leer la respuesta de la comprobación. Inténtalo de nuevo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tarkistuksen vastausta ei voitu lukea. Yritä uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La réponse de la vérification est illisible. Réessayez."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossibile leggere la risposta della verifica. Riprova."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível ler a resposta da verificação. Tente novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось прочитать ответ проверки. Попробуйте ещё раз."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontrolün yanıtı okunamadı. Tekrar deneyin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取检查结果。请重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法讀取檢查結果。請再試一次。"
+          }
+        }
+      }
+    },
+    "The check timed out. Tor may still be starting; try again in a moment." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Prüfung hat zu lange gedauert. Tor startet vielleicht noch; versuche es gleich erneut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La comprobación tardó demasiado. Puede que Tor aún se esté iniciando; inténtalo de nuevo en un momento."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tarkistus aikakatkaistiin. Tor saattaa olla vielä käynnistymässä; yritä hetken kuluttua uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La vérification a expiré. Tor est peut-être encore en train de démarrer ; réessayez dans un instant."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La verifica ha impiegato troppo tempo. Tor potrebbe essere ancora in avvio; riprova tra poco."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A verificação excedeu o tempo limite. O Tor ainda pode estar iniciando; tente novamente em instantes."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Время проверки истекло. Возможно, Tor ещё запускается; повторите попытку чуть позже."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontrol zaman aşımına uğradı. Tor hâlâ başlıyor olabilir; biraz sonra tekrar deneyin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检查超时。Tor 可能仍在启动，请稍后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "檢查逾時。Tor 可能仍在啟動，請稍後再試。"
+          }
+        }
+      }
+    },
+    "The check timed out. Try again in a moment." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Prüfung hat zu lange gedauert. Versuche es gleich erneut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La comprobación tardó demasiado. Inténtalo de nuevo en un momento."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tarkistus aikakatkaistiin. Yritä hetken kuluttua uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La vérification a expiré. Réessayez dans un instant."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La verifica ha impiegato troppo tempo. Riprova tra poco."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A verificação excedeu o tempo limite. Tente novamente em instantes."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Время проверки истекло. Повторите попытку чуть позже."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kontrol zaman aşımına uğradı. Biraz sonra tekrar deneyin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检查超时。请稍后重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "檢查逾時。請稍後再試。"
+          }
+        }
+      }
+    },
+    "The proxy must accept connections from this device." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Proxy muss Verbindungen von diesem Gerät annehmen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El proxy debe aceptar conexiones de este dispositivo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Välityspalvelimen täytyy hyväksyä yhteydet tältä laitteelta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le proxy doit accepter les connexions de cet appareil."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il proxy deve accettare connessioni da questo dispositivo."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O proxy precisa aceitar conexões deste dispositivo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прокси должен принимать подключения с этого устройства."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy bu cihazdan gelen bağlantıları kabul etmelidir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代理必须接受来自此设备的连接。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代理必須接受來自此裝置的連線。"
+          }
+        }
+      }
+    },
+    "The proxy works, but traffic doesn’t leave through Tor. Check the address, or choose Other SOCKS5 Proxy." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Proxy funktioniert, aber der Datenverkehr läuft nicht über Tor. Prüfe die Adresse oder wähle „Anderer SOCKS5-Proxy“."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El proxy funciona, pero el tráfico no sale por Tor. Comprueba la dirección o elige “Otro proxy SOCKS5”."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Välityspalvelin toimii, mutta liikenne ei kulje Torin kautta. Tarkista osoite tai valitse Muu SOCKS5-välityspalvelin."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le proxy fonctionne, mais le trafic ne sort pas par Tor. Vérifiez l’adresse ou choisissez « Autre proxy SOCKS5 »."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il proxy funziona, ma il traffico non esce tramite Tor. Controlla l’indirizzo o scegli “Altro proxy SOCKS5”."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O proxy funciona, mas o tráfego não sai pelo Tor. Verifique o endereço ou escolha “Outro proxy SOCKS5”."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прокси работает, но трафик выходит не через Tor. Проверьте адрес или выберите «Другой прокси SOCKS5»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy çalışıyor ama trafik Tor üzerinden çıkmıyor. Adresi kontrol edin veya Diğer SOCKS5 Proxy’yi seçin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代理可用，但流量并未经由 Tor 传出。请检查地址，或选择“其他 SOCKS5 代理”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代理可用，但流量並未經由 Tor 傳出。請檢查位址，或選擇「其他 SOCKS5 代理」。"
+          }
+        }
+      }
+    },
+    "The proxy works." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Proxy funktioniert."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El proxy funciona."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Välityspalvelin toimii."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le proxy fonctionne."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il proxy funziona."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O proxy funciona."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прокси работает."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy çalışıyor."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代理可用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代理可用。"
+          }
+        }
+      }
+    },
+    "The username and password are too long together." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Benutzername und Passwort sind zusammen zu lang."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El nombre de usuario y la contraseña son demasiado largos juntos."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Käyttäjänimi ja salasana ovat yhdessä liian pitkiä."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le nom d’utilisateur et le mot de passe sont trop longs une fois combinés."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nome utente e password insieme sono troppo lunghi."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O nome de usuário e a senha juntos são longos demais."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Имя пользователя и пароль вместе слишком длинные."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kullanıcı adı ve parola birlikte çok uzun."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用户名和密码合计过长。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用者名稱和密碼合計過長。"
+          }
+        }
+      }
+    },
+    "The username or password has a character that can’t be used." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Benutzername oder Passwort enthält ein Zeichen, das nicht verwendet werden kann."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El nombre de usuario o la contraseña tiene un carácter que no se puede usar."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Käyttäjänimessä tai salasanassa on merkki, jota ei voi käyttää."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le nom d’utilisateur ou le mot de passe contient un caractère non autorisé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il nome utente o la password contiene un carattere non utilizzabile."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O nome de usuário ou a senha tem um caractere que não pode ser usado."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Имя пользователя или пароль содержит недопустимый символ."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kullanıcı adında veya parolada kullanılamayan bir karakter var."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用户名或密码包含无法使用的字符。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用者名稱或密碼包含無法使用的字元。"
+          }
+        }
+      }
+    },
+    "These settings can’t be used." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Einstellungen können nicht verwendet werden."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estos ajustes no se pueden usar."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Näitä asetuksia ei voi käyttää."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ces réglages ne peuvent pas être utilisés."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Queste impostazioni non possono essere usate."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Essas configurações não podem ser usadas."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Эти настройки нельзя использовать."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu ayarlar kullanılamaz."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法使用这些设置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法使用這些設定。"
+          }
+        }
+      }
+    },
+    "This device no longer has the key that protects a saved proxy login, so a login can’t be saved. Save without a login, or use Erase App Data to start over." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf diesem Gerät ist der Schlüssel, der gespeicherte Proxy-Zugangsdaten schützt, nicht mehr vorhanden, daher können keine Zugangsdaten gespeichert werden. Speichere ohne Zugangsdaten oder verwende „App-Daten löschen“, um neu zu beginnen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este dispositivo ya no tiene la clave que protege las credenciales guardadas del proxy, así que no se pueden guardar credenciales. Guarda sin credenciales o usa “Borrar datos de la app” para empezar de nuevo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tällä laitteella ei enää ole avainta, joka suojaa tallennettuja välityspalvelimen kirjautumistietoja, joten kirjautumistietoja ei voi tallentaa. Tallenna ilman kirjautumistietoja tai aloita alusta toiminnolla Tyhjennä sovelluksen tiedot."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cet appareil n’a plus la clé qui protège les identifiants enregistrés du proxy ; aucun identifiant ne peut donc être enregistré. Enregistrez sans identifiants, ou utilisez « Effacer les données de l’app » pour recommencer."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo dispositivo non ha più la chiave che protegge le credenziali salvate del proxy, quindi non è possibile salvare credenziali. Salva senza credenziali o usa “Cancella i dati dell’app” per ricominciare."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este dispositivo não tem mais a chave que protege as credenciais salvas do proxy, então não é possível salvar credenciais. Salve sem credenciais ou use “Apagar dados do app” para começar de novo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На этом устройстве больше нет ключа, который защищает сохранённые учётные данные прокси, поэтому сохранить учётные данные нельзя. Сохраните без учётных данных или используйте «Стереть данные приложения», чтобы начать заново."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu cihazda kayıtlı proxy kimlik bilgilerini koruyan anahtar artık yok, bu yüzden kimlik bilgileri kaydedilemez. Kimlik bilgileri olmadan kaydedin veya baştan başlamak için Uygulama Verilerini Sil’i kullanın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备上已没有保护已保存代理登录凭据的密钥，因此无法保存登录凭据。请在不使用登录凭据的情况下保存，或使用“抹除应用数据”重新开始。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此裝置上已沒有保護已儲存代理登入憑證的金鑰，因此無法儲存登入憑證。請在不使用登入憑證的情況下儲存，或使用「清除 App 資料」重新開始。"
+          }
+        }
+      }
+    },
+    "To test or change the proxy, enter the username and password again; White Noise can’t show them. To save without a login, turn off Login." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um den Proxy zu testen oder zu ändern, gib Benutzernamen und Passwort erneut ein; White Noise kann sie nicht anzeigen. Um ohne Zugangsdaten zu speichern, schalte „Zugangsdaten“ aus."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para probar o cambiar el proxy, vuelve a introducir el nombre de usuario y la contraseña; White Noise no puede mostrarlos. Para guardar sin credenciales, desactiva “Credenciales”."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jos haluat testata tai muuttaa välityspalvelinta, anna käyttäjänimi ja salasana uudelleen; White Noise ei voi näyttää niitä. Jos haluat tallentaa ilman kirjautumistietoja, poista Kirjautumistiedot käytöstä."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pour tester ou modifier le proxy, saisissez de nouveau le nom d’utilisateur et le mot de passe ; White Noise ne peut pas les afficher. Pour enregistrer sans identifiants, désactivez « Identifiants »."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Per provare o modificare il proxy, inserisci di nuovo nome utente e password; White Noise non può mostrarli. Per salvare senza credenziali, disattiva “Credenziali”."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para testar ou alterar o proxy, digite o nome de usuário e a senha de novo; o White Noise não pode mostrá-los. Para salvar sem credenciais, desative “Credenciais”."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Чтобы проверить или изменить прокси, введите имя пользователя и пароль ещё раз: White Noise не может их показать. Чтобы сохранить без учётных данных, выключите «Учётные данные»."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy’yi test etmek veya değiştirmek için kullanıcı adını ve parolayı yeniden girin; White Noise bunları gösteremez. Kimlik bilgileri olmadan kaydetmek için Kimlik Bilgileri’ni kapatın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "若要测试或更改代理，请重新输入用户名和密码；White Noise 无法显示它们。若要在不使用登录凭据的情况下保存，请关闭“登录凭据”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "若要測試或更改代理，請重新輸入使用者名稱和密碼；White Noise 無法顯示它們。若要在不使用登入憑證的情況下儲存，請關閉「登入憑證」。"
+          }
+        }
+      }
+    },
+    "Use a numeric address with a port, such as 192.168.1.20:9050. Hostnames aren’t supported." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verwende eine numerische Adresse mit Port, z. B. 192.168.1.20:9050. Hostnamen werden nicht unterstützt."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa una dirección numérica con puerto, por ejemplo 192.168.1.20:9050. No se admiten nombres de host."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Käytä numeerista osoitetta ja porttia, esimerkiksi 192.168.1.20:9050. Isäntänimiä ei tueta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utilisez une adresse numérique avec un port, par exemple 192.168.1.20:9050. Les noms d’hôte ne sont pas pris en charge."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa un indirizzo numerico con porta, ad esempio 192.168.1.20:9050. I nomi host non sono supportati."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use um endereço numérico com porta, por exemplo, 192.168.1.20:9050. Nomes de host não são compatíveis."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Укажите числовой адрес с портом, например 192.168.1.20:9050. Имена хостов не поддерживаются."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bağlantı noktasıyla birlikte sayısal bir adres kullanın, örneğin 192.168.1.20:9050. Ana bilgisayar adları desteklenmez."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请使用带端口的数字地址，例如 192.168.1.20:9050。不支持主机名。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請使用帶連接埠的數字位址，例如 192.168.1.20:9050。不支援主機名稱。"
+          }
+        }
+      }
+    },
+    "Use the login your proxy requires. It reaches the proxy unencrypted, so don’t reuse a password." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verwende die Zugangsdaten, die dein Proxy verlangt. Sie erreichen den Proxy unverschlüsselt, verwende also kein Passwort, das du auch anderswo verwendest."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa las credenciales que exige tu proxy. Llegan al proxy sin cifrar, así que no reutilices ninguna contraseña."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Käytä kirjautumistietoja, joita välityspalvelimesi vaatii. Ne kulkevat välityspalvelimelle salaamattomina, joten älä käytä samaa salasanaa muualla."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utilisez les identifiants exigés par votre proxy. Ils parviennent au proxy sans chiffrement : n’utilisez pas un mot de passe déjà utilisé ailleurs."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa le credenziali richieste dal tuo proxy. Arrivano al proxy senza crittografia, quindi non usare una password già usata altrove."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use as credenciais que o seu proxy exige. Elas chegam ao proxy sem criptografia, então não use uma senha que você já usa em outro lugar."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Используйте учётные данные, которые требует ваш прокси. Они передаются прокси без шифрования, поэтому не используйте пароль, который уже используете где-то ещё."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy’nizin istediği kimlik bilgilerini kullanın. Proxy’ye şifrelenmeden ulaşırlar, bu yüzden başka yerde kullandığınız bir parolayı kullanmayın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用你的代理要求的登录凭据。凭据会以未加密的方式发送到代理，因此请勿重复使用密码。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用你的代理要求的登入憑證。憑證會以未加密的方式傳送到代理，因此請勿重複使用密碼。"
+          }
+        }
+      }
+    },
+    "Use Tor’s SOCKS port, for example Tor on a computer in your network. White Noise connects only through it and stays offline while it can’t reach it." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verwende den SOCKS-Port von Tor, zum Beispiel von Tor auf einem Computer in deinem Netzwerk. White Noise verbindet sich nur darüber und bleibt offline, solange es ihn nicht erreicht."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa el puerto SOCKS de Tor, por ejemplo, Tor en un equipo de tu red. White Noise solo se conecta a través de él y se queda sin conexión mientras no pueda alcanzarlo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Käytä Torin SOCKS-porttia, esimerkiksi verkkosi tietokoneella toimivaa Toria. White Noise muodostaa yhteyden vain sen kautta ja pysyy offline-tilassa, kun se ei tavoita sitä."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utilisez le port SOCKS de Tor, par exemple Tor sur un ordinateur de votre réseau. White Noise se connecte uniquement par ce port et reste hors ligne tant qu’il ne peut pas l’atteindre."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa la porta SOCKS di Tor, ad esempio Tor su un computer della tua rete. White Noise si connette solo tramite essa e resta offline finché non riesce a raggiungerla."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use a porta SOCKS do Tor, por exemplo, o Tor em um computador da sua rede. O White Noise se conecta somente por ela e fica offline enquanto não conseguir alcançá-la."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Укажите SOCKS-порт Tor, например Tor на компьютере в вашей сети. White Noise подключается только через него и остаётся офлайн, пока он недоступен."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tor’un SOCKS bağlantı noktasını kullanın, örneğin ağınızdaki bir bilgisayarda çalışan Tor’u. White Noise yalnızca bunun üzerinden bağlanır ve ona ulaşamadığı sürece çevrimdışı kalır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用 Tor 的 SOCKS 端口，例如你网络中某台电脑上运行的 Tor。White Noise 只通过它连接，无法访问它时会保持离线。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用 Tor 的 SOCKS 連接埠，例如你網路中某台電腦上執行的 Tor。White Noise 只透過它連線，無法連到它時會保持離線。"
+          }
+        }
+      }
+    },
+    "Username" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Benutzername"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nombre de usuario"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Käyttäjänimi"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nom d’utilisateur"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nome utente"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nome de usuário"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Имя пользователя"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kullanıcı adı"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用户名"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用者名稱"
+          }
+        }
+      }
+    },
+    "White Noise connects directly. Relays and media servers can see your IP address." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise verbindet sich direkt. Relais und Medienserver können deine IP-Adresse sehen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise se conecta directamente. Los relés y los servidores de medios pueden ver tu dirección IP."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise muodostaa yhteyden suoraan. Releet ja mediapalvelimet näkevät IP-osoitteesi."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise se connecte directement. Les relais et les serveurs de médias peuvent voir votre adresse IP."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise si connette direttamente. Relay e server multimediali possono vedere il tuo indirizzo IP."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O White Noise se conecta diretamente. Os relés e os servidores de mídia podem ver seu endereço IP."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise подключается напрямую. Реле и медиасерверы видят ваш IP-адрес."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise doğrudan bağlanır. Röleler ve medya sunucuları IP adresinizi görebilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise 直接连接。中继和媒体服务器可以看到你的 IP 地址。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise 直接連線。中繼站和媒體伺服器可以看到你的 IP 位址。"
+          }
+        }
+      }
+    },
+    "White Noise connects only through the proxy and stays offline while it can’t reach it. This network’s DNS looks up server names, so choose Tor if the proxy is Tor." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise verbindet sich nur über den Proxy und bleibt offline, solange es ihn nicht erreicht. Das DNS dieses Netzwerks löst Servernamen auf, wähle also Tor, wenn der Proxy Tor ist."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise solo se conecta a través del proxy y se queda sin conexión mientras no pueda alcanzarlo. El DNS de esta red resuelve los nombres de servidor, así que elige Tor si el proxy es Tor."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise muodostaa yhteyden vain välityspalvelimen kautta ja pysyy offline-tilassa, kun se ei tavoita sitä. Tämän verkon DNS selvittää palvelinten nimet, joten valitse Tor, jos välityspalvelin on Tor."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise se connecte uniquement par le proxy et reste hors ligne tant qu’il ne peut pas l’atteindre. Le DNS de ce réseau résout les noms de serveur : choisissez Tor si le proxy est Tor."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise si connette solo tramite il proxy e resta offline finché non riesce a raggiungerlo. Il DNS di questa rete risolve i nomi dei server, quindi scegli Tor se il proxy è Tor."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O White Noise se conecta somente pelo proxy e fica offline enquanto não conseguir alcançá-lo. O DNS desta rede resolve os nomes dos servidores, então escolha Tor se o proxy for Tor."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise подключается только через прокси и остаётся офлайн, пока прокси недоступен. Имена серверов определяет DNS этой сети, поэтому выберите Tor, если прокси — это Tor."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise yalnızca proxy üzerinden bağlanır ve ona ulaşamadığı sürece çevrimdışı kalır. Sunucu adlarını bu ağın DNS’i çözümler; proxy Tor ise Tor’u seçin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise 只通过代理连接，无法访问代理时会保持离线。服务器名称由此网络的 DNS 解析，因此如果代理是 Tor，请选择 Tor。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise 只透過代理連線，無法連到代理時會保持離線。伺服器名稱由此網路的 DNS 解析，因此如果代理是 Tor，請選擇 Tor。"
+          }
+        }
+      }
+    },
+    "White Noise is busy, so the saved proxy setting couldn’t be read. Close Proxy and open it again in a moment." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise ist gerade beschäftigt, daher konnte die gespeicherte Proxy-Einstellung nicht gelesen werden. Schließe „Proxy“ und öffne es gleich noch einmal."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise está ocupado, así que no se pudo leer el ajuste del proxy guardado. Cierra “Proxy” y vuelve a abrirlo en un momento."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise on varattu, joten tallennettua välityspalvelinasetusta ei voitu lukea. Sulje Välityspalvelin ja avaa se uudelleen hetken kuluttua."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise est occupé ; le réglage du proxy enregistré n’a donc pas pu être lu. Fermez « Proxy » et rouvrez-le dans un instant."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise è occupato, quindi non è stato possibile leggere l’impostazione del proxy salvata. Chiudi “Proxy” e riaprilo tra poco."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O White Noise está ocupado, então não foi possível ler a configuração do proxy salva. Feche “Proxy” e abra de novo em instantes."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise занят, поэтому не удалось прочитать сохранённую настройку прокси. Закройте «Прокси» и откройте снова чуть позже."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise meşgul olduğu için kayıtlı proxy ayarı okunamadı. Proxy’yi kapatıp biraz sonra yeniden açın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise 正忙，因此无法读取已保存的代理设置。请关闭“代理”，稍后再打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise 正忙，因此無法讀取已儲存的代理設定。請關閉「代理」，稍後再開啟。"
+          }
+        }
+      }
+    },
+    "With Tor, a login keeps White Noise on circuits of its own. It reaches the proxy unencrypted, so don’t reuse a password." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit Tor sorgen Zugangsdaten dafür, dass White Noise eigene Tor-Kanäle nutzt. Sie erreichen den Proxy unverschlüsselt, verwende also kein Passwort, das du auch anderswo verwendest."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Con Tor, las credenciales hacen que White Noise tenga sus propios circuitos. Llegan al proxy sin cifrar, así que no reutilices ninguna contraseña."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Torin kanssa kirjautumistiedot pitävät White Noisen omissa piireissään. Ne kulkevat välityspalvelimelle salaamattomina, joten älä käytä samaa salasanaa muualla."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avec Tor, des identifiants réservent à White Noise ses propres circuits. Ils parviennent au proxy sans chiffrement : n’utilisez pas un mot de passe déjà utilisé ailleurs."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Con Tor, le credenziali fanno usare a White Noise circuiti propri. Arrivano al proxy senza crittografia, quindi non usare una password già usata altrove."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Com o Tor, credenciais fazem o White Noise usar circuitos próprios. Elas chegam ao proxy sem criptografia, então não use uma senha que você já usa em outro lugar."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "С Tor учётные данные позволяют White Noise использовать собственные цепочки. Они передаются прокси без шифрования, поэтому не используйте пароль, который уже используете где-то ещё."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tor ile kimlik bilgileri, White Noise’un kendi devrelerini kullanmasını sağlar. Proxy’ye şifrelenmeden ulaşırlar, bu yüzden başka yerde kullandığınız bir parolayı kullanmayın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用 Tor 时，登录凭据可让 White Noise 使用自己的线路。凭据会以未加密的方式发送到代理，因此请勿重复使用密码。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用 Tor 時，登入憑證可讓 White Noise 使用自己的迴路。憑證會以未加密的方式傳送到代理，因此請勿重複使用密碼。"
           }
         }
       }

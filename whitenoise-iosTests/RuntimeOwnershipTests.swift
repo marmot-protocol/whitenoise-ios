@@ -206,6 +206,25 @@ struct RuntimeOwnershipTests {
         await appState.startRuntimeSuspension().value
     }
 
+    @Test func aProxyChosenOnWelcomeIsSavedOnceAtTheExitBeforeTheRuntimeOpens() async throws {
+        let factory = ScriptedRuntimeFactory(busyFailures: 0)
+        let events = EventLog()
+        let settings = NetworkSettingsStore.test(calls: loggingPolicyCalls(events, result: .installed))
+        let appState = emptyRootLaunch(factory, networkSettings: settings, events: events)
+        appState.setAppSceneActive(true)
+        await appState.bootstrap()
+
+        // Two Saves on Welcome only change the draft.
+        settings.keepForWelcomeExit(NetworkChoice(kind: .tor, endpoint: "192.168.1.2:9050"))
+        settings.keepForWelcomeExit(NetworkChoice(kind: .tor, endpoint: "192.168.1.20:9050"))
+        #expect(events.all.isEmpty)
+
+        #expect(await appState.openRuntimeForWelcomeExit() == .ready)
+
+        #expect(events.all == ["save proxy", "construct"])
+        await appState.startRuntimeSuspension().value
+    }
+
     @Test func pendingRestartKeepsTheWelcomeExitFromOpeningARuntime() async throws {
         let factory = ScriptedRuntimeFactory(busyFailures: 0)
         let events = EventLog()
