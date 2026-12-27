@@ -30,6 +30,10 @@ private actor ScriptedRuntimeFactory {
         runtimeBusyFailuresRemaining = 0
     }
 
+    func failNextConstruction(with error: MarmotKitError) {
+        failures.append(error)
+    }
+
     func allowNextConstructionToSucceed() {
         failures.removeAll()
         runtimeBusyFailuresRemaining = 0
@@ -223,6 +227,95 @@ struct RuntimeOwnershipTests {
 
         #expect(events.all == ["save proxy", "construct"])
         await appState.startRuntimeSuspension().value
+    }
+
+    private func launch(failingWith error: MarmotKitError) -> AppState {
+        AppState.test(
+            client: nil,
+            notifications: runtimeOwnershipDeniedNotifications(),
+            runtimeClientFactory: { _, _, _, _ in throw error }
+        )
+    }
+
+    @Test func aStartupStoppedByTheSavedProxyOffersToReplaceIt() async {
+        let appState = launch(failingWith: .NetworkPolicyUnavailable(
+            details: "the network policy key is missing from the keyring; reset this root"
+        ))
+        appState.setAppSceneActive(true)
+
+        await appState.bootstrap()
+
+        guard case .failed(let message) = appState.phase else {
+            Issue.record("expected the startup failure screen, got \(appState.phase)")
+            return
+        }
+        #expect(appState.startupNetworkPolicyFailure == .loginKeyLost)
+        #expect(message == ProxySettingsPresentation.startupMessage(.loginKeyLost))
+        // With the failed runtime released, the free calls can replace the policy.
+        #expect(appState.canEditNetworkPolicy)
+        guard case .root = appState.networkPolicyTarget else {
+            Issue.record("expected the root target")
+            return
+        }
+
+        appState.setPhase(.bootstrapping)
+        #expect(appState.startupNetworkPolicyFailure == nil)
+    }
+
+    @Test func aRebuildStoppedByTheSavedProxyOffersToReplaceIt() async {
+        let factory = ScriptedRuntimeFactory(busyFailures: 0)
+        let appState = AppState.test(
+            client: nil,
+            notifications: runtimeOwnershipDeniedNotifications(),
+            runtimeClientFactory: { rootPath, relayUrls, cursorPersistence, telemetryConfig in
+                try await factory.make(
+                    rootPath: rootPath,
+                    relayUrls: relayUrls,
+                    cursorPersistence: cursorPersistence,
+                    telemetryConfig: telemetryConfig
+                )
+            }
+        )
+        appState.setAppSceneActive(true)
+        await appState.bootstrap()
+        await appState.startRuntimeSuspension().value
+
+        await factory.failNextConstruction(with: .InvalidNetworkPolicy(details: "stored endpoint"))
+        await appState.startForegroundActivation().value
+
+        guard case .failed = appState.phase else {
+            Issue.record("expected the startup failure screen, got \(appState.phase)")
+            return
+        }
+        #expect(appState.startupNetworkPolicyFailure == .invalid)
+        #expect(appState.canEditNetworkPolicy)
+    }
+
+    @Test func aProcessRoutingByAnotherPolicyAsksForAReopen() async {
+        let appState = launch(failingWith: .NetworkPolicyUnavailable(
+            details: "this process routes by a different network policy; restart to open this root"
+        ))
+        appState.setAppSceneActive(true)
+
+        await appState.bootstrap()
+
+        #expect(appState.startupNeedsRestart)
+        #expect(appState.startupNetworkPolicyFailure == nil)
+        appState.setPhase(.bootstrapping)
+        #expect(!appState.startupNeedsRestart)
+    }
+
+    @Test func otherStartupFailuresDontOfferTheProxyScreen() async {
+        let appState = launch(failingWith: .NetworkPolicyUnavailable(details: "a client is open on this root"))
+        appState.setAppSceneActive(true)
+
+        await appState.bootstrap()
+
+        guard case .failed = appState.phase else {
+            Issue.record("expected the startup failure screen, got \(appState.phase)")
+            return
+        }
+        #expect(appState.startupNetworkPolicyFailure == nil)
     }
 
     @Test func pendingRestartKeepsTheWelcomeExitFromOpeningARuntime() async throws {

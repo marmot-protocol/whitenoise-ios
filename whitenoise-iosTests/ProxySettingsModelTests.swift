@@ -83,6 +83,45 @@ struct ProxySettingsModelTests {
         #expect(scripted.saved.withLock { $0.count } == 1)
     }
 
+    @Test func offAfterAnUnreadablePolicyNeedsAClearYes() async {
+        let scripted = ScriptedPolicyCalls(
+            [], saved: .failure(.NetworkPolicyUnavailable(details: "the network policy key is missing from the keyring"))
+        )
+        let model = model(scripted)
+        await model.load()
+
+        // Off is only where the screen starts; the policy may have been Tor.
+        #expect(model.draft.kind == .direct)
+        #expect(model.savingConnectsDirectlyUnasked)
+
+        chooseTor(model)
+        #expect(!model.savingConnectsDirectlyUnasked)
+    }
+
+    @Test func offNeedsNoQuestionWhenItWasReadOrChosen() async {
+        let readable = model(ScriptedPolicyCalls([]))
+        await readable.load()
+        #expect(!readable.savingConnectsDirectlyUnasked)
+
+        // Unreadable, but the route in use is Tor: picking Off is a choice.
+        let unreadable = model(ScriptedPolicyCalls(
+            [], live: torStatus, saved: .failure(.NetworkPolicyUnavailable(details: "stored credential does not open"))
+        ))
+        await unreadable.load()
+        unreadable.setKind(.direct)
+        #expect(!unreadable.savingConnectsDirectlyUnasked)
+    }
+
+    @Test func aSaveReportsWhatMDKAnswered() async {
+        let model = model(ScriptedPolicyCalls([.success(.savedForRestart)]))
+        await model.load()
+        chooseTor(model)
+
+        #expect(await model.save())
+
+        #expect(model.savedResult == .savedForRestart)
+    }
+
     @Test func aHeldRootSaysSoAndOffersNothingToSave() async {
         let scripted = ScriptedPolicyCalls(
             [], live: torStatus, saved: .failure(.NetworkPolicyUnavailable(details: "a client is open on this root"))

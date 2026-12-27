@@ -128,6 +128,18 @@ nonisolated enum ProxySettingsPresentation {
         }
     }
 
+    /// Why startup stopped at the saved proxy setting.
+    static func startupMessage(_ failure: NetworkPolicyFailure) -> String {
+        switch failure {
+        case .loginKeyLost:
+            L10n.string("White Noise can’t open the saved proxy login, because this device no longer has the key that protects it. Change the proxy setting to continue.")
+        case .invalid:
+            L10n.string("White Noise can’t use its saved proxy setting. Change the proxy setting to continue.")
+        case .busy, .unavailable, .loginNeeded:
+            L10n.string("White Noise couldn’t read its saved proxy setting. Change the proxy setting to continue.")
+        }
+    }
+
     /// Why Sign In or Sign Up couldn't save the proxy setting.
     static func welcomeExitMessage(_ failure: NetworkPolicyFailure) -> String {
         failure == .loginNeeded

@@ -456,6 +456,71 @@
         }
       }
     },
+    "Change Proxy Setting" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy-Einstellung ändern"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cambiar ajuste del proxy"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Muuta välityspalvelinasetusta"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modifier le réglage du proxy"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modifica impostazione proxy"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alterar configuração do proxy"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Изменить настройку прокси"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Proxy Ayarını Değiştir"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更改代理设置"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更改代理設定"
+          }
+        }
+      }
+    },
     "Close and reopen White Noise to use the new proxy setting." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -582,6 +647,136 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "關閉並重新開啟 White Noise 以使用已儲存的設定。"
+          }
+        }
+      }
+    },
+    "Connect Directly" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Direkt verbinden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conectar directamente"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yhdistä suoraan"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se connecter directement"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connetti direttamente"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conectar diretamente"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подключиться напрямую"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Doğrudan Bağlan"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直接连接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直接連線"
+          }
+        }
+      }
+    },
+    "Connect Directly?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Direkt verbinden?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Conectar directamente?"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yhdistetäänkö suoraan?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se connecter directement ?"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connettersi direttamente?"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conectar diretamente?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подключиться напрямую?"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Doğrudan Bağlanılsın mı?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要直接连接吗？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要直接連線嗎？"
           }
         }
       }
@@ -2489,6 +2684,71 @@
         }
       }
     },
+    "The saved proxy setting couldn’t be read, so Off is selected. Relays and media servers will see your IP address." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die gespeicherte Proxy-Einstellung konnte nicht gelesen werden, daher ist „Aus“ ausgewählt. Relais und Medienserver sehen dann deine IP-Adresse."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo leer el ajuste del proxy guardado, así que está seleccionado “Desactivado”. Los relés y los servidores de medios verán tu dirección IP."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tallennettua välityspalvelinasetusta ei voitu lukea, joten Pois on valittuna. Releet ja mediapalvelimet näkevät IP-osoitteesi."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le réglage du proxy enregistré n’a pas pu être lu ; « Désactivé » est donc sélectionné. Les relais et les serveurs de médias verront votre adresse IP."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non è stato possibile leggere l’impostazione del proxy salvata, quindi è selezionato “Disattivato”. Relay e server multimediali vedranno il tuo indirizzo IP."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível ler a configuração do proxy salva, então “Desativado” está selecionado. Os relés e os servidores de mídia verão seu endereço IP."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось прочитать сохранённую настройку прокси, поэтому выбрано «Выкл.». Реле и медиасерверы будут видеть ваш IP-адрес."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kayıtlı proxy ayarı okunamadığı için Kapalı seçili. Röleler ve medya sunucuları IP adresinizi görecek."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取已保存的代理设置，因此已选择“关闭”。中继和媒体服务器将看到你的 IP 地址。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法讀取已儲存的代理設定，因此已選擇「關閉」。中繼站和媒體伺服器將看到你的 IP 位址。"
+          }
+        }
+      }
+    },
     "The username and password are too long together." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3074,6 +3334,136 @@
         }
       }
     },
+    "White Noise can’t open the saved proxy login, because this device no longer has the key that protects it. Change the proxy setting to continue." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise kann die gespeicherten Proxy-Zugangsdaten nicht öffnen, weil der Schlüssel, der sie schützt, auf diesem Gerät nicht mehr vorhanden ist. Ändere die Proxy-Einstellung, um fortzufahren."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise no puede abrir las credenciales guardadas del proxy porque este dispositivo ya no tiene la clave que las protege. Cambia el ajuste del proxy para continuar."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise ei voi avata tallennettuja välityspalvelimen kirjautumistietoja, koska tällä laitteella ei enää ole niitä suojaavaa avainta. Jatka muuttamalla välityspalvelinasetusta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise ne peut pas ouvrir les identifiants enregistrés du proxy, car cet appareil n’a plus la clé qui les protège. Modifiez le réglage du proxy pour continuer."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise non può aprire le credenziali salvate del proxy, perché questo dispositivo non ha più la chiave che le protegge. Modifica l’impostazione del proxy per continuare."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O White Noise não consegue abrir as credenciais salvas do proxy, porque este dispositivo não tem mais a chave que as protege. Altere a configuração do proxy para continuar."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise не может открыть сохранённые учётные данные прокси: на этом устройстве больше нет ключа, который их защищает. Измените настройку прокси, чтобы продолжить."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kayıtlı proxy kimlik bilgilerini koruyan anahtar artık bu cihazda olmadığı için White Noise bu bilgileri açamıyor. Devam etmek için proxy ayarını değiştirin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备上已没有保护已保存代理登录凭据的密钥，因此 White Noise 无法打开这些凭据。请更改代理设置以继续。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此裝置上已沒有保護已儲存代理登入憑證的金鑰，因此 White Noise 無法開啟這些憑證。請更改代理設定以繼續。"
+          }
+        }
+      }
+    },
+    "White Noise can’t use its saved proxy setting. Change the proxy setting to continue." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise kann die gespeicherte Proxy-Einstellung nicht verwenden. Ändere die Proxy-Einstellung, um fortzufahren."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise no puede usar el ajuste del proxy guardado. Cambia el ajuste del proxy para continuar."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise ei voi käyttää tallennettua välityspalvelinasetusta. Jatka muuttamalla välityspalvelinasetusta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise ne peut pas utiliser le réglage du proxy enregistré. Modifiez le réglage du proxy pour continuer."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise non può usare l’impostazione del proxy salvata. Modifica l’impostazione del proxy per continuare."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O White Noise não consegue usar a configuração do proxy salva. Altere a configuração do proxy para continuar."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise не может использовать сохранённую настройку прокси. Измените настройку прокси, чтобы продолжить."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise kayıtlı proxy ayarını kullanamıyor. Devam etmek için proxy ayarını değiştirin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise 无法使用已保存的代理设置。请更改代理设置以继续。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise 無法使用已儲存的代理設定。請更改代理設定以繼續。"
+          }
+        }
+      }
+    },
     "White Noise connects directly. Relays and media servers can see your IP address." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3204,6 +3594,71 @@
         }
       }
     },
+    "White Noise couldn’t read its saved proxy setting. Change the proxy setting to continue." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise konnte die gespeicherte Proxy-Einstellung nicht lesen. Ändere die Proxy-Einstellung, um fortzufahren."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise no pudo leer el ajuste del proxy guardado. Cambia el ajuste del proxy para continuar."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise ei voinut lukea tallennettua välityspalvelinasetusta. Jatka muuttamalla välityspalvelinasetusta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise n’a pas pu lire le réglage du proxy enregistré. Modifiez le réglage du proxy pour continuer."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise non è riuscito a leggere l’impostazione del proxy salvata. Modifica l’impostazione del proxy per continuare."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O White Noise não conseguiu ler a configuração do proxy salva. Altere a configuração do proxy para continuar."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise не удалось прочитать сохранённую настройку прокси. Измените настройку прокси, чтобы продолжить."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise kayıtlı proxy ayarını okuyamadı. Devam etmek için proxy ayarını değiştirin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise 无法读取已保存的代理设置。请更改代理设置以继续。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise 無法讀取已儲存的代理設定。請更改代理設定以繼續。"
+          }
+        }
+      }
+    },
     "White Noise is busy, so the saved proxy setting couldn’t be read. Close Proxy and open it again in a moment." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3265,6 +3720,71 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "White Noise 正忙，因此無法讀取已儲存的代理設定。請關閉「代理」，稍後再開啟。"
+          }
+        }
+      }
+    },
+    "White Noise still uses the earlier proxy setting until you close and reopen it." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise verwendet die bisherige Proxy-Einstellung, bis du die App schließt und wieder öffnest."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise seguirá usando el ajuste del proxy anterior hasta que lo cierres y vuelvas a abrirlo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise käyttää aiempaa välityspalvelinasetusta, kunnes suljet sen ja avaat sen uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise utilise toujours l’ancien réglage du proxy jusqu’à ce que vous le fermiez puis le rouvriez."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise usa ancora l’impostazione del proxy precedente finché non lo chiudi e lo riapri."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O White Noise continua usando a configuração do proxy anterior até você fechá-lo e abri-lo de novo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise использует прежнюю настройку прокси, пока вы не закроете и снова не откроете приложение."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "White Noise, siz kapatıp yeniden açana kadar önceki proxy ayarını kullanmaya devam eder."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在你关闭并重新打开 White Noise 之前，它仍会使用之前的代理设置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在你關閉並重新開啟 White Noise 之前，它仍會使用之前的代理設定。"
           }
         }
       }

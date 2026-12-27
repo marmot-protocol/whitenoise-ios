@@ -198,7 +198,12 @@ final class RuntimeLifecycle {
     /// `phaseOwnsLiveRuntime` folds it in.
     private(set) var runtimeDeferredUntilWelcomeExit = false
 
-    @ObservationIgnored private var bootstrapTask: Task<Void, Never>?
+    @ObservationIgnored private var bootstrapTask: Task<Void, Never>? {
+        didSet { isBootstrapping = bootstrapTask != nil }
+    }
+    /// A bootstrap is building the runtime. The phase can stay `.failed`
+    /// through a Retry, so the proxy screen checks this before its free calls.
+    private(set) var isBootstrapping = false
     @ObservationIgnored private var bootstrapTaskID = UUID()
     @ObservationIgnored private var foregroundActivationTask: Task<Void, Never>?
     @ObservationIgnored private var foregroundActivationTaskID = UUID()
@@ -719,7 +724,7 @@ final class RuntimeLifecycle {
                 )
             }
             await releaseRuntimeAfterStartupFailure()
-            appState.setPhase(.failed(UserFacingError.message(for: error)))
+            appState.failStartup(error)
         }
     }
 
@@ -1314,7 +1319,7 @@ final class RuntimeLifecycle {
                     if ownsForegroundActivation(id: activationID) {
                         appState?.stopNotificationSubscription()
                         await appState?.cancelNativePushRegistrationTask()
-                        appState?.setPhase(.failed(UserFacingError.message(for: error)))
+                        appState?.failStartup(error)
                     }
                     return
                 }
@@ -1347,7 +1352,7 @@ final class RuntimeLifecycle {
                     self.attachmentPolicyBridge.detach(client: restored)
                     try? await runtimeCloser(restored)
                     if ownsForegroundActivation(id: activationID), !(error is CancellationError) {
-                        appState?.setPhase(.failed(UserFacingError.message(for: error)))
+                        appState?.failStartup(error)
                     }
                     return
                 }
@@ -1383,7 +1388,7 @@ final class RuntimeLifecycle {
                 if ownsForegroundActivation(id: activationID) {
                     appState?.stopNotificationSubscription()
                     await appState?.cancelNativePushRegistrationTask()
-                    appState?.setPhase(.failed(UserFacingError.message(for: error)))
+                    appState?.failStartup(error)
                 }
                 return
             }

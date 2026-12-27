@@ -65,6 +65,32 @@ nonisolated enum NetworkPolicyFailure: Error, Equatable {
     /// returns, so it can't be saved again until the user enters it.
     case loginNeeded
 
+    /// The failure behind a runtime that couldn't start because of its saved
+    /// policy; `nil` for any other startup error, including a held root.
+    init?(startupError error: Error) {
+        switch error {
+        case MarmotKitError.NetworkPolicyUnavailable(let details)
+            where !details.contains("a client is open") && !details.contains("holds this root")
+                && !Self.needsRestart(details):
+            self.init(error)
+        case MarmotKitError.InvalidNetworkPolicy:
+            self.init(error)
+        default:
+            return nil
+        }
+    }
+
+    /// The runtime couldn't open because this process already routes by
+    /// another policy; only reopening White Noise helps.
+    static func startupNeedsRestart(_ error: Error) -> Bool {
+        if case MarmotKitError.NetworkPolicyUnavailable(let details) = error { return needsRestart(details) }
+        return false
+    }
+
+    private static func needsRestart(_ details: String) -> Bool {
+        details.contains("restart to open this root")
+    }
+
     init(_ error: Error) {
         switch error {
         case MarmotKitError.NetworkPolicyUnavailable(let details) where details.contains("a client is open"):

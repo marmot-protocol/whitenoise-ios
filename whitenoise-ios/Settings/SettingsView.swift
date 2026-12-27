@@ -10,6 +10,7 @@ private enum SettingsDestination: String, CaseIterable, Hashable {
     case privacyAndSecurity
     case dataAndStorage
     case relays
+    case proxy
     case aiAgents
     case support
     case donate
@@ -25,6 +26,7 @@ private enum SettingsDestination: String, CaseIterable, Hashable {
         case .privacyAndSecurity: "Privacy & Security"
         case .dataAndStorage: "Data & Storage"
         case .relays: "Relays"
+        case .proxy: "Proxy"
         case .aiAgents: "AI Agents"
         case .support: "Chat with support"
         case .donate: "Donate"
@@ -42,6 +44,7 @@ private enum SettingsDestination: String, CaseIterable, Hashable {
         case .privacyAndSecurity: "hand.raised"
         case .dataAndStorage: "externaldrive"
         case .relays: "antenna.radiowaves.left.and.right"
+        case .proxy: "network.badge.shield.half.filled"
         case .aiAgents: "sparkles"
         case .support: "message"
         case .donate: "heart"
@@ -84,6 +87,7 @@ struct SettingsView: View {
     @State private var showActiveProfile = false
     @State private var isQuantumChatReady = false
     @State private var showQuantumChatTooltip = false
+    @State private var showsProxySettings = false
     /// Regular width: Devices and Share and Connect open in the detail column
     /// instead of pushing within the sidebar. Nil where the list is a phone stack.
     var onShowInDetail: ((SettingsDetailDestination) -> Void)? = nil
@@ -110,8 +114,11 @@ struct SettingsView: View {
                 .privacyAndSecurity,
                 .dataAndStorage,
                 .relays,
+                .proxy,
                 .aiAgents,
-            ])
+            ], footer: appState.networkSettings.restartPending
+                ? L10n.string("White Noise still uses the earlier proxy setting until you close and reopen it.")
+                : nil)
 
             destinationSection([.support, .donate, .developerTools])
 
@@ -341,12 +348,14 @@ struct SettingsView: View {
         }
     }
 
-    private func destinationSection(_ destinations: [SettingsDestination]) -> some View {
+    private func destinationSection(_ destinations: [SettingsDestination], footer: String? = nil) -> some View {
         Section {
             ForEach(destinations, id: \.self) { destination in
                 Group {
                     if destination == .support {
                         supportRow
+                    } else if destination == .proxy {
+                        proxyRow
                     } else if destination == .devices, let onShowInDetail {
                         Button {
                             selectedRow = .destination(.devices)
@@ -379,6 +388,58 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier("settings.\(destination.rawValue)")
             }
+        } footer: {
+            if let footer {
+                Text(verbatim: footer)
+            }
+        }
+    }
+
+    /// Opens the same proxy screen as Welcome, as a sheet, so Cancel and Save
+    /// work alike and the typed login is cleared before it closes.
+    private var proxyRow: some View {
+        Button {
+            selectedRow = .destination(.proxy)
+            showsProxySettings = true
+        } label: {
+            HStack {
+                Label("Proxy", systemImage: SettingsDestination.proxy.symbol)
+                    .foregroundStyle(SidebarPalette.label)
+                Spacer()
+                Text(verbatim: ProxySettingsPresentation.entryValue(appState.networkSettings.savedKind))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(.rect)
+        }
+        .accessibilityLabel(L10n.string("Proxy"))
+        .accessibilityValue(ProxySettingsPresentation.entryValue(appState.networkSettings.savedKind))
+        .listRowBackground(rowBackground(.destination(.proxy)))
+        .disabled(!appState.canEditNetworkPolicy)
+        .task(id: appState.canEditNetworkPolicy) {
+            guard appState.canEditNetworkPolicy else { return }
+            await appState.networkSettings.refreshSavedKind(on: appState.networkPolicyTarget)
+        }
+        .sheet(isPresented: $showsProxySettings, onDismiss: {
+            if appState.networkSettings.restartPending {
+                AccessibilityNotification.Announcement(
+                    L10n.string("Close and reopen White Noise to use the new proxy setting.")
+                ).post()
+            }
+        }) {
+            NavigationStack {
+                ProxySettingsView(model: ProxySettingsModel(
+                    store: appState.networkSettings,
+                    keepsDraftUntilWelcomeExit: false,
+                    target: { appState.networkPolicyTarget }
+                ))
+            }
+            .tint(colorScheme == .dark ? .white : .black)
+            .appAppearance()
         }
     }
 
@@ -434,6 +495,7 @@ struct SettingsView: View {
         case .privacyAndSecurity: PrivacySecuritySettingsView()
         case .dataAndStorage: DataAndStorageView()
         case .relays: RelaysView()
+        case .proxy: EmptyView() // The proxy row opens a sheet.
         case .aiAgents: AIAgentsSettingsView()
         case .support: EmptyView() // Support resolves its destination before pushing.
         case .donate:

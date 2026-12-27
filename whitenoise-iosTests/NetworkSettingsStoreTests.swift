@@ -138,6 +138,18 @@ struct NetworkSettingsStoreTests {
     }
 
     @Test(arguments: [
+        (MarmotKitError.NetworkPolicyUnavailable(details: "stored credential does not open"), NetworkPolicyFailure?.some(.unavailable)),
+        (.InvalidNetworkPolicy(details: "endpoint"), .invalid),
+        (.NetworkPolicyUnavailable(details: "a client is open on this root; use it"), nil),
+        (.NetworkPolicyUnavailable(details: "a client or a reset holds this root"), nil),
+        (.NetworkPolicyUnavailable(details: "this process routes by a different network policy; restart to open this root"), nil),
+        (.StorageClosed(details: "app storage is closed"), nil),
+    ])
+    func onlyAPolicyProblemStopsStartupAtTheProxy(error: MarmotKitError, expected: NetworkPolicyFailure?) {
+        #expect(NetworkPolicyFailure(startupError: error) == expected)
+    }
+
+    @Test(arguments: [
         (MarmotKitError.NetworkPolicyUnavailable(details: "a client is open on this root; use it so closing it waits"), NetworkPolicyFailure.busy),
         (.NetworkPolicyUnavailable(details: "the network policy key is missing from the keyring; reset this root"), .loginKeyLost),
         (.NetworkPolicyUnavailable(details: "stored credential does not open"), .unavailable),

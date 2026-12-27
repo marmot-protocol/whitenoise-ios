@@ -23,7 +23,7 @@ extension AppState {
             return .client(client.marmot)
         }
         let noRuntimeYet: Bool = switch phase {
-        case .failed: true
+        case .failed: !runtimeLifecycle.isBootstrapping
         case .onboarding: runtimeLifecycle.runtimeDeferredUntilWelcomeExit
         case .bootstrapping, .ready: false
         }
@@ -38,7 +38,7 @@ extension AppState {
     var canEditNetworkPolicy: Bool {
         if client != nil { return isCurrentClientStarted && canUseLiveRuntime }
         return switch phase {
-        case .failed: true
+        case .failed: !runtimeLifecycle.isBootstrapping
         case .onboarding: runtimeLifecycle.runtimeDeferredUntilWelcomeExit
         case .bootstrapping, .ready: false
         }

@@ -189,6 +189,25 @@ final class AppState {
     /// the router; `phase` stays `private(set)` so feature code can't write it.
     func setPhase(_ newPhase: Phase) {
         phase = newPhase
+        if case .failed = newPhase {} else {
+            startupNetworkPolicyFailure = nil
+            startupNeedsRestart = false
+        }
+    }
+
+    /// Why startup failed, when the saved proxy setting was the cause; the
+    /// failure screen then offers to replace it.
+    private(set) var startupNetworkPolicyFailure: NetworkPolicyFailure?
+
+    /// The runtime couldn't open because this process routes by another
+    /// proxy setting; the failure screen asks for a reopen instead of Retry.
+    private(set) var startupNeedsRestart = false
+
+    /// Shows the startup failure screen for `error`.
+    func failStartup(_ error: Error) {
+        startupNetworkPolicyFailure = NetworkPolicyFailure(startupError: error)
+        startupNeedsRestart = NetworkPolicyFailure.startupNeedsRestart(error)
+        phase = .failed(UserFacingError.message(for: error))
     }
 
     /// Account list + active selection. Owned by `AccountStore`; these forwarders

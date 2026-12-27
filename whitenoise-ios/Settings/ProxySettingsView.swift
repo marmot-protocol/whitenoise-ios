@@ -7,11 +7,17 @@ struct ProxySettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var model: ProxySettingsModel
     @FocusState private var focusedField: Field?
+    @State private var confirmsDirect = false
 
     private enum Field: Hashable { case address, username, password }
 
-    init(model: ProxySettingsModel) {
+    /// Told what MDK answered when Save stored the setting, before the sheet
+    /// closes.
+    private let onSaved: (NetworkPolicySaveFfi) -> Void
+
+    init(model: ProxySettingsModel, onSaved: @escaping (NetworkPolicySaveFfi) -> Void = { _ in }) {
         _model = State(initialValue: model)
+        self.onSaved = onSaved
     }
 
     var body: some View {
@@ -42,8 +48,10 @@ struct ProxySettingsView: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button {
                     focusedField = nil
-                    Task {
-                        if await model.save() { close() }
+                    if model.savingConnectsDirectlyUnasked {
+                        confirmsDirect = true
+                    } else {
+                        save()
                     }
                 } label: {
                     Text("Save")
@@ -53,10 +61,24 @@ struct ProxySettingsView: View {
                 .wnPrimaryButtonStyle()
                 .disabled(!model.canSave)
                 .accessibilityIdentifier("proxy.save")
+                .confirmationDialog("Connect Directly?", isPresented: $confirmsDirect, titleVisibility: .visible) {
+                    Button("Connect Directly") { save() }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("The saved proxy setting couldn’t be read, so Off is selected. Relays and media servers will see your IP address.")
+                }
             }
         }
         .interactiveDismissDisabled(model.isSaving)
         .task { await model.load() }
+    }
+
+    private func save() {
+        Task {
+            guard await model.save() else { return }
+            if let saved = model.savedResult { onSaved(saved) }
+            close()
+        }
     }
 
     private static let noticeID = "proxy.notice"

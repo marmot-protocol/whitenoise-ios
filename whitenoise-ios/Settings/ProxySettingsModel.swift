@@ -40,6 +40,9 @@ final class ProxySettingsModel {
     private(set) var lastCheck: CheckResult?
     private(set) var isSaving = false
     private(set) var saveFailure: NetworkPolicyFailure?
+    /// What MDK answered to this screen's last save; `nil` before one, and
+    /// for a choice kept for the Welcome exit.
+    private(set) var savedResult: NetworkPolicySaveFfi?
 
     @ObservationIgnored let store: NetworkSettingsStore
     @ObservationIgnored private let target: @MainActor () -> NetworkPolicyTarget
@@ -66,6 +69,12 @@ final class ProxySettingsModel {
         case .savedUnreadable: return true
         case .loading, .busy: return false
         }
+    }
+
+    /// Off is only the starting point when the saved policy couldn't be read,
+    /// which may have been a proxy; saving it then needs a clear yes.
+    var savingConnectsDirectlyUnasked: Bool {
+        loadState == .savedUnreadable && draft.kind == .direct && !hasChanges
     }
 
     var canCheck: Bool {
@@ -173,9 +182,10 @@ final class ProxySettingsModel {
         let result = await store.save(draft, on: target())
         isSaving = false
         switch result {
-        case .success:
+        case .success(let saved):
             original = draft
             loadState = .loaded
+            savedResult = saved
             return true
         case .failure(let failure):
             saveFailure = failure

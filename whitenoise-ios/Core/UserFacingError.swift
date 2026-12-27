@@ -47,6 +47,12 @@ struct UserFacingError: Equatable {
         if let mediaMessage = mediaMessage(for: error) { return mediaMessage }
         if let stickerMessage = stickerMessage(for: error) { return stickerMessage }
         if let emojiSetMessage = emojiSetMessage(for: error) { return emojiSetMessage }
+        if NetworkPolicyFailure.startupNeedsRestart(error) {
+            return L10n.string("Close and reopen White Noise to use the saved setting.")
+        }
+        if let policyFailure = NetworkPolicyFailure(startupError: error) {
+            return ProxySettingsPresentation.startupMessage(policyFailure)
+        }
         if let fetchError = error as? PinnedHTTPSFetcher.FetchError, case .httpStatus = fetchError {
             return URLError(.badServerResponse).localizedDescription
         }
