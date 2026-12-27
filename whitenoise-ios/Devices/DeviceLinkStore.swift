@@ -184,9 +184,10 @@ final class DeviceLinkStore {
 
     func pendingCompromiseModal(for appState: AppState) -> CompromiseWarningModal? {
         guard !appState.blocksAccountWork,
-              !appState.isAccountExitInProgress,
+              let activeAccount = appState.activeAccount,
+              !appState.isAccountExiting(accountIdHex: activeAccount.accountIdHex, accountRef: activeAccount.label),
               let modal = pendingCompromiseModal,
-              modal.accountIdHex == appState.activeAccount?.accountIdHex,
+              modal.accountIdHex == activeAccount.accountIdHex,
               modal.runtimeGeneration == appState.runtimeGeneration else {
             return nil
         }
@@ -1056,7 +1057,7 @@ final class DeviceLinkStore {
         using appState: AppState
     ) -> Bool {
         appState.canUseLiveRuntime
-            && !appState.isAccountExitInProgress
+            && !appState.isAccountExiting(accountIdHex: accountIdHex, accountRef: accountRef)
             && appState.runtimeGeneration == runtimeGeneration
             && !appState.isAccountUnlinked(accountIdHex: accountIdHex, accountRef: accountRef)
             && appState.accounts.contains {

@@ -346,6 +346,126 @@ struct ChatSplitSelectionTests {
             hasOpenChat: false
         ))
     }
+
+    @MainActor
+    @Test func compactDevicesRouteResetsPushedDeviceDetailToDevicesList() async throws {
+        let model = CompactDevicesRouteHarnessModel()
+        let host = UIHostingController(rootView: CompactDevicesRouteHarnessView(model: model))
+        host.traitOverrides.horizontalSizeClass = .compact
+        try await withHostedWindow(host, frame: CGRect(x: 0, y: 0, width: 390, height: 844)) { window in
+            try await eventually(timeout: .seconds(5)) {
+                window.layoutIfNeeded()
+                return model.navigationController != nil && model.openDevices != nil
+            }
+            model.openDevices?()
+            try await eventually(timeout: .seconds(5)) {
+                window.layoutIfNeeded()
+                return model.devicesListVisible && model.navigationController?.viewControllers.count == 2
+            }
+
+            model.openDeviceDetail?()
+            try await eventually(timeout: .seconds(5)) {
+                window.layoutIfNeeded()
+                return model.deviceDetailVisible && model.navigationController?.viewControllers.count == 3
+            }
+
+            model.pendingDevicesRoute = LocalDevicesNotificationRoute(
+                accountIdHex: "acct-1",
+                accountRef: "account-1",
+                kind: .signIn
+            )
+            model.consumePendingDevicesRoute?()
+
+            try await eventually(timeout: .seconds(2)) {
+                window.layoutIfNeeded()
+                return model.pendingDevicesRoute == nil
+                    && model.devicesListVisible
+                    && !model.deviceDetailVisible
+                    && model.navigationController?.viewControllers.count == 2
+            }
+        }
+    }
+}
+
+@MainActor
+@Observable
+private final class CompactDevicesRouteHarnessModel {
+    var pendingDevicesRoute: LocalDevicesNotificationRoute?
+    var devicesListVisible = false
+    var deviceDetailVisible = false
+    @ObservationIgnored var openDevices: (() -> Void)?
+    @ObservationIgnored var openDeviceDetail: (() -> Void)?
+    @ObservationIgnored var consumePendingDevicesRoute: (() -> Void)?
+    @ObservationIgnored weak var navigationController: UINavigationController?
+}
+
+private struct CompactDevicesRouteHarnessView: View {
+    @Bindable var model: CompactDevicesRouteHarnessModel
+    @State private var path: [String] = []
+    @State private var showDevices = false
+    @State private var settingsDetailResetGeneration = 0
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            Text("Chats")
+                .background {
+                    NavigationControllerObserver { model.navigationController = $0 }
+                }
+                .onAppear {
+                    model.openDevices = { showDevices = true }
+                    model.consumePendingDevicesRoute = { consumePendingDevicesRoute() }
+                }
+                .navigationDestination(isPresented: $showDevices) {
+                    CompactDevicesListStub(model: model)
+                        .background {
+                            SplitDetailNavigationStackReset(token: settingsDetailResetGeneration)
+                                .accessibilityHidden(true)
+                        }
+                }
+        }
+    }
+
+    private func consumePendingDevicesRoute() {
+        guard model.pendingDevicesRoute != nil else { return }
+        let needsUnwind = ChatSplitSelection.compactDevicesRouteNeedsUnwind(
+            hasObstructingSheet: false,
+            showSettings: false,
+            showRelays: false,
+            showMediaLibrary: false,
+            hasOpenChat: !path.isEmpty
+        )
+        if needsUnwind {
+            path = []
+            return
+        }
+        model.pendingDevicesRoute = nil
+        if showDevices {
+            settingsDetailResetGeneration += 1
+        } else {
+            showDevices = true
+        }
+    }
+}
+
+private struct CompactDevicesListStub: View {
+    @Bindable var model: CompactDevicesRouteHarnessModel
+    @State private var showDetail = false
+
+    var body: some View {
+        Text("Devices")
+            .onAppear {
+                model.devicesListVisible = true
+                model.openDeviceDetail = { showDetail = true }
+            }
+            .onDisappear {
+                model.devicesListVisible = false
+            }
+            .navigationDestination(isPresented: $showDetail) {
+                Text("Device Detail")
+                    .onAppear { model.deviceDetailVisible = true }
+                    .onDisappear { model.deviceDetailVisible = false }
+            }
+    }
 }
 
 @MainActor

@@ -1659,10 +1659,22 @@ extension DeviceLinkStoreTests {
             }
             try await exitStarted.wait()
             #expect(exitState.isAccountExitInProgress)
+            #expect(exitState.isAccountExiting(
+                accountIdHex: exitFixture.primary.accountIdHex,
+                accountRef: exitFixture.primary.label
+            ))
+            #expect(!exitState.isAccountExiting(
+                accountIdHex: exitFixture.secondary.accountIdHex,
+                accountRef: exitFixture.secondary.label
+            ))
             #expect(!exitState.blocksAccountWork)
             #expect(exitStore.pendingCompromiseModal(for: exitState) == nil)
             exitRelease.signal()
             _ = await signOutTask.value
+            #expect(!exitState.isAccountExiting(
+                accountIdHex: exitFixture.primary.accountIdHex,
+                accountRef: exitFixture.primary.label
+            ))
         }
     }
 
@@ -1748,6 +1760,164 @@ extension DeviceLinkStoreTests {
             globalRelease.signal()
             await globalNotifyTask.value
             #expect(globalScheduled.withLock { $0.isEmpty })
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func removingInactiveProfileDoesNotSuppressActiveProfilesSecurityNotification() async throws {
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Inactive profile removal notification check timed out", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let inactiveAccount = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"],
+                bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+
+            let authEntered = TestLatch()
+            let authRelease = TestLatch()
+            defer { authRelease.signal() }
+            let exitEntered = TestLatch()
+            let exitRelease = TestLatch()
+            defer { exitRelease.signal() }
+            let scheduledIDs = Mutex<[String]>([])
+            let withdrawnIDs = Mutex<[String]>([])
+            let pausedRemovalLookup = Mutex(false)
+
+            let notifications = AppNotifications(
+                authorizationStatusProvider: {
+                    authEntered.signal()
+                    try? await authRelease.wait()
+                    return .authorized
+                },
+                pendingNotificationDescriptorsProvider: {
+                    let shouldPause = pausedRemovalLookup.withLock { flag -> Bool in
+                        guard !flag else { return false }
+                        flag = true
+                        return true
+                    }
+                    if shouldPause {
+                        exitEntered.signal()
+                        try? await exitRelease.wait()
+                    }
+                    return []
+                },
+                deliveredNotificationDescriptorsProvider: { [] },
+                localNotificationsEnabledProvider: { _ in true },
+                pendingNotificationRequestsRemover: { ids in
+                    withdrawnIDs.withLock { $0.append(contentsOf: ids) }
+                },
+                deliveredNotificationIdentifiersRemover: { ids in
+                    withdrawnIDs.withLock { $0.append(contentsOf: ids) }
+                },
+                notificationRequestScheduler: { request in
+                    scheduledIDs.withLock { $0.append(request.identifier) }
+                }
+            )
+            let draftDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: draftDirectory) }
+            let draftStore = SignUpDraftStore(directory: draftDirectory)
+            let suiteName = "DeviceLinkInactiveRemovalTests.\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: suiteName))
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+
+            let state = AppState.test(
+                client: client,
+                notifications: notifications,
+                signUpDraftStore: draftStore,
+                accountDefaults: defaults,
+                preferenceDefaults: defaults
+            )
+            notifications.configure(appState: state)
+            let f = DeviceLinkStoreFixture(client: client, state: state)
+            let activeAccount = f.primary
+            state.setPhase(.ready)
+            state.setAppSceneActive(true)
+            state.accountStore.accounts = [activeAccount, inactiveAccount]
+            state.activeAccountRef = activeAccount.label
+            #expect(inactiveAccount.localSigning)
+            #expect(state.activeAccountRef != inactiveAccount.label)
+
+            var draft = SignUpDraft()
+            draft.stage = .setup
+            draft.accountID = inactiveAccount.accountIdHex
+            draft.accountRef = inactiveAccount.label
+            await state.signUpModel.configurePersistence(store: draftStore, restored: draft)
+
+            f.signInsByAccount[activeAccount.label] = [
+                unrecognizedSignIn(slot: hex("d1"), beforeThisDevice: false, signedIn: true, state: .prompt)
+            ]
+            f.warningsByAccount[activeAccount.label] = [
+                CompromiseWarningItemFfi(
+                    reason: .rejectedSignIn,
+                    slotIdHex: hex("d2"),
+                    keyPackageRefHex: nil,
+                    occurredAt: 700
+                )
+            ]
+            let store = f.makeStore()
+
+            // Start active profile A's security notification and pause it mid-authorization.
+            let activeNotifyTask = Task { @MainActor in
+                await store.refresh(using: state)
+            }
+            try await authEntered.wait()
+
+            // Start removing inactive profile B while A stays active, pausing mid-exit while `isSigningOut == true`.
+            #expect(state.isUnfinishedSignUpAccount(inactiveAccount.accountIdHex))
+            let removeFailure = Mutex<(any Error)?>(nil)
+            let removeInactiveTask = Task { @MainActor in
+                do {
+                    try await state.removeUnfinishedSignUpAccount(inactiveAccount)
+                } catch {
+                    removeFailure.withLock { $0 = error }
+                    exitEntered.signal()
+                    throw error
+                }
+            }
+            try await exitEntered.wait()
+            if let error = removeFailure.withLock({ $0 }) {
+                throw error
+            }
+            #expect(state.isAccountExitInProgress)
+            #expect(state.isAccountExiting(
+                accountIdHex: inactiveAccount.accountIdHex,
+                accountRef: inactiveAccount.label
+            ))
+            #expect(!state.isAccountExiting(
+                accountIdHex: activeAccount.accountIdHex,
+                accountRef: activeAccount.label
+            ))
+            #expect(state.activeAccountRef == activeAccount.label)
+
+            // Resume active profile A's security notifications during B's exit: both sign-in and
+            // compromise notifications (and the unseen compromise modal) stay eligible for A.
+            authRelease.signal()
+            await activeNotifyTask.value
+
+            let expectedSignInID = LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                accountIdHex: activeAccount.accountIdHex,
+                kind: .signIn
+            )
+            let expectedCompromiseID = LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                accountIdHex: activeAccount.accountIdHex,
+                kind: .compromise
+            )
+            #expect(Set(scheduledIDs.withLock { $0 }) == Set([expectedSignInID, expectedCompromiseID]))
+            #expect(!withdrawnIDs.withLock { $0 }.contains(expectedSignInID))
+            #expect(!withdrawnIDs.withLock { $0 }.contains(expectedCompromiseID))
+            #expect(store.pendingCompromiseModal(for: state) != nil)
+            #expect(
+                DeviceSecurityAlertLedger.record(for: activeAccount.accountIdHex, defaults: f.isolatedDefaults)
+                    .announcedSignInSlots == [hex("d1")]
+            )
+
+            exitRelease.signal()
+            try await removeInactiveTask.value
+            #expect(!state.isAccountExiting(
+                accountIdHex: inactiveAccount.accountIdHex,
+                accountRef: inactiveAccount.label
+            ))
         }
     }
 }

@@ -457,6 +457,8 @@ final class AppState {
     /// account whose registration sign-out just cleared (#320, residual of
     /// #7/#111). MainActor-owned; mutated only on the MainActor.
     private var isSigningOut = false
+    private var exitingAccountRef: String?
+    private var exitingAccountIdHex: String?
     @ObservationIgnored private var accountExitWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     @ObservationIgnored private var isCreatingIdentity = false
     /// Account refs with an activation already running. Set before signed-out
@@ -1007,7 +1009,7 @@ final class AppState {
         // signed-out account (#320, residual of #7/#111). The `defer` clears
         // the flag on every exit path, including the early wipe failure return
         // below.
-        isSigningOut = true
+        beginAccountExit(accountRef: signingOut, accountIdHex: signingOutAccountIdHex)
         notifications.cancelForegroundBatches(accountRef: signingOut)
         defer { finishAccountExit() }
         guard let exitingClient = client else {
@@ -1293,11 +1295,15 @@ final class AppState {
         // Same #320 guard the normal sign-out uses: block any APNS-token-driven
         // push reschedule for the whole teardown; cleared before routing so a
         // reschedule for the *new* active account is not suppressed.
-        isSigningOut = true
+        beginAccountExit(accountRef: wipingRef, accountIdHex: wipingAccountIdHex)
         notifications.cancelForegroundBatches(accountRef: wipingRef)
         defer { finishAccountExit() }
         guard let exitingClient = client else { throw ForegroundRuntimeMutationError.runtimeUnavailable }
-        if requiringUnlinked { _ = try await requireUnlinked(wipingRef, using: exitingClient) }
+        if requiringUnlinked {
+            let unlinked = try await requireUnlinked(wipingRef, using: exitingClient)
+            exitingAccountRef = unlinked.label
+            exitingAccountIdHex = unlinked.accountIdHex
+        }
         await foregroundFollowups.cancelAndWait()
         try await wipeAccount(wipingRef, accountIdHex: wipingAccountIdHex, using: exitingClient, routesAway: true)
     }
@@ -1408,7 +1414,7 @@ final class AppState {
         }
         erasureState.begin()
         isErasingAppData = true
-        isSigningOut = true
+        beginAccountExit()
         // Detach the attachment bridge synchronously before the first `await` so
         // `NWPathMonitor` network changes cannot grant permissions mid-drain.
         let attachmentPolicyTail = attachmentPolicyBridge.detach(client: erasingClient)
@@ -1607,6 +1613,33 @@ final class AppState {
 
     var isAccountExitInProgress: Bool { isSigningOut }
 
+    /// Whether the given profile is currently exiting (or global app-data
+    /// erasure is in progress). Removing an inactive profile only marks that
+    /// profile as exiting so unrelated active profiles continue receiving
+    /// security alerts normally.
+    func isAccountExiting(accountIdHex: String?, accountRef: String?) -> Bool {
+        guard isSigningOut else { return false }
+        if isErasingAppData { return true }
+        let exitingID = exitingAccountIdHex.flatMap { $0.isEmpty ? nil : $0 }
+        let exitingRef = exitingAccountRef.flatMap { $0.isEmpty ? nil : $0 }
+        guard exitingID != nil || exitingRef != nil else { return true }
+        if let exitingID, let accountIdHex, !accountIdHex.isEmpty,
+           exitingID.caseInsensitiveCompare(accountIdHex) == .orderedSame {
+            return true
+        }
+        if let exitingRef, let accountRef, !accountRef.isEmpty, exitingRef == accountRef {
+            return true
+        }
+        return false
+    }
+
+    @MainActor
+    private func beginAccountExit(accountRef: String? = nil, accountIdHex: String? = nil) {
+        isSigningOut = true
+        exitingAccountRef = accountRef
+        exitingAccountIdHex = accountIdHex
+    }
+
     /// Background suspension terminal-closes the shared runtime before waiting
     /// here. Account exit retains its captured, now-spent client and finishes
     /// with a typed storage error instead of reopening or trapping on globals.
@@ -1623,6 +1656,8 @@ final class AppState {
     private func finishAccountExit() {
         guard isSigningOut else { return }
         isSigningOut = false
+        exitingAccountRef = nil
+        exitingAccountIdHex = nil
         let waiters = Array(accountExitWaiters.values)
         accountExitWaiters.removeAll()
         for waiter in waiters {
@@ -1858,13 +1893,18 @@ final class AppState {
         guard !isSigningOut else { throw ForegroundRuntimeMutationError.runtimeUnavailable }
         let lease = try runtimeLifecycle.beginForegroundRuntimeMutation()
         defer { runtimeLifecycle.endForegroundRuntimeMutation(lease) }
-        isSigningOut = true
+        beginAccountExit(
+            accountRef: account?.label ?? accountRef,
+            accountIdHex: account?.accountIdHex ?? accountRef
+        )
         notifications.cancelForegroundBatches(accountRef: account?.label ?? accountRef)
         defer {
             finishAccountExit()
             scheduleNativePushRegistrationIfEnabled()
         }
         let unlinked = try await requireUnlinked(account?.label ?? accountRef, using: lease.client)
+        exitingAccountRef = unlinked.label
+        exitingAccountIdHex = unlinked.accountIdHex
         // As for the active wipe: a sign-in's notification defaults must not
         // register push again after the wipe clears it.
         await foregroundFollowups.cancelAndWait()
@@ -2279,7 +2319,7 @@ final class AppState {
         }
         let lease = try runtimeLifecycle.beginForegroundRuntimeMutation()
         defer { runtimeLifecycle.endForegroundRuntimeMutation(lease) }
-        isSigningOut = true
+        beginAccountExit(accountRef: account.label, accountIdHex: account.accountIdHex)
         defer {
             finishAccountExit()
             scheduleNativePushRegistrationIfEnabled()
@@ -2326,7 +2366,7 @@ final class AppState {
         guard !isSigningOut, activeAccountRef != account.label else {
             throw MarmotKitError.OnboardingActionUnavailable
         }
-        isSigningOut = true
+        beginAccountExit(accountRef: account.label, accountIdHex: account.accountIdHex)
         defer {
             finishAccountExit()
             scheduleNativePushRegistrationIfEnabled()

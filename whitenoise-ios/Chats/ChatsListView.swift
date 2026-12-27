@@ -247,6 +247,10 @@ struct ChatsListView: View {
                         }
                         .navigationDestination(isPresented: $showDevices) {
                             LinkedDevicesView()
+                                .background {
+                                    SplitDetailNavigationStackReset(token: settingsDetailResetGeneration)
+                                        .accessibilityHidden(true)
+                                }
                         }
                         .navigationDestination(isPresented: $showRelays) {
                             RelaysView()
@@ -1659,7 +1663,11 @@ struct ChatsListView: View {
         }
 
         appState.clearPendingDevicesRoute()
-        showDevices = true
+        if showDevices {
+            settingsDetailResetGeneration += 1
+        } else {
+            showDevices = true
+        }
     }
 
     /// Only Settings and the chat list swap the split sidebar. Opening Devices or

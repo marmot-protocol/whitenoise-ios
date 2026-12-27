@@ -206,9 +206,26 @@ struct SplitDetailNavigationStackReset<Token: Equatable>: UIViewControllerRepres
             }
 
             needsReset = false
-            if navigationController.viewControllers.count > 1 {
+            if let target = stackTargetViewController(in: navigationController) {
+                if navigationController.topViewController !== target {
+                    navigationController.popToViewController(target, animated: false)
+                }
+            } else if navigationController.viewControllers.count > 1 {
                 navigationController.popToRootViewController(animated: false)
             }
+        }
+
+        private func stackTargetViewController(
+            in navigationController: UINavigationController
+        ) -> UIViewController? {
+            var current: UIViewController? = self
+            while let parent = current?.parent, parent !== navigationController {
+                current = parent
+            }
+            guard let current, navigationController.viewControllers.contains(current) else {
+                return nil
+            }
+            return current
         }
 
         private func deferReset(after coordinator: any UIViewControllerTransitionCoordinator) {
