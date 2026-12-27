@@ -608,6 +608,8 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
     let onSendSharedUser: (String?, String) -> Void
     let onAddContactCard: (CNContact) -> Void
     let onSendGiphyResult: (GiphySearchResult) -> Void
+    let onSendSticker: (StickerFfi) -> Void
+    let onSendPoll: (PollDraft.Submission, PollComposerSession) async throws -> Void
     let onRequestComposerFocus: () -> Void
     let onFileImporterResult: (Result<[URL], Error>) -> Void
     let onResolveDraftConflict: (Bool) -> Void
@@ -695,18 +697,7 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
             }
             .sheet(item: $composer.pollComposerSession) { session in
                 PollComposerView(
-                    onSend: { submission in
-                        guard let viewModel,
-                              session.isCurrent(
-                                activeAccountRef: appState.activeAccountRef,
-                                activeSessionID: composer.pollComposerSession?.id
-                              )
-                        else { throw PollActionError.unavailable }
-                        try await viewModel.createPoll(submission)
-                        if composer.pollComposerSession?.id == session.id {
-                            composer.pollComposerSession = nil
-                        }
-                    },
+                    onSend: { try await onSendPoll($0, session) },
                     onCancel: {
                         if composer.pollComposerSession?.id == session.id {
                             composer.pollComposerSession = nil
@@ -735,12 +726,9 @@ private struct ConversationComposerSheetsModifier: ViewModifier {
             }
             .sheet(isPresented: $composer.showStickerPicker) {
                 if let viewModel {
-                    StickerPickerSheet(library: viewModel.stickerLibrary) { sticker in
-                        guard onAdmitSendOrWarn() else { return }
-                        Task { await viewModel.sendSticker(sticker) }
-                    }
-                    .environment(\.stickerAssets, viewModel.stickerAssets)
-                    .appAppearance()
+                    StickerPickerSheet(library: viewModel.stickerLibrary, onSend: onSendSticker)
+                        .environment(\.stickerAssets, viewModel.stickerAssets)
+                        .appAppearance()
                 }
             }
             .sheet(item: $composer.customEmojiPicker, onDismiss: onRequestComposerFocus) { picker in
@@ -1475,6 +1463,8 @@ struct ConversationView: View {
                 onSendSharedUser: sending.sendSharedUser,
                 onAddContactCard: attachments.addContactCard,
                 onSendGiphyResult: sending.sendGiphyResult,
+                onSendSticker: sending.sendSticker,
+                onSendPoll: sending.sendPoll,
                 onRequestComposerFocus: requestComposerFocus,
                 onFileImporterResult: attachments.addFileImporterResult,
                 onResolveDraftConflict: drafts.resolveConflict
@@ -2243,7 +2233,7 @@ struct ConversationView: View {
                         ScrollView {
                             VStack(spacing: 0) {
                                 LazyVStack(alignment: .leading, spacing: density.metrics.timelineRowSpacing) {
-                                    olderTimelineTrigger(viewModel: viewModel)
+                                    olderTimelineProgress(viewModel: viewModel)
                                     ForEach(viewModel.timeline) { item in
                                         // One view per message: a lazy stack has to build every
                                         // message to count its views when one can produce several.
@@ -2522,6 +2512,16 @@ struct ConversationView: View {
                         .modifier(TimelinePaginationApproach(
                             edge: .older,
                             isEnabled: canRequestOlderTimelinePage(viewModel: viewModel) && userMovedAwayFromTimelineBottom,
+                            retryToken: viewModel.paginationRetryToken
+                        ) {
+                            requestTimelinePage(.older, viewModel: viewModel)
+                        })
+                        // The last resort goes by the list's position, not by the row there: when the newest messages come
+                        // in while the list goes to its end, iOS 27 still counts their first row as visible after that.
+                        .modifier(TimelinePaginationApproach(
+                            edge: .older,
+                            viewports: 0,
+                            isEnabled: canRequestOlderTimelinePage(viewModel: viewModel),
                             retryToken: viewModel.paginationRetryToken
                         ) {
                             requestTimelinePage(.older, viewModel: viewModel)
@@ -3203,7 +3203,7 @@ struct ConversationView: View {
     }
 
     @ViewBuilder
-    private func olderTimelineTrigger(viewModel: ConversationViewModel) -> some View {
+    private func olderTimelineProgress(viewModel: ConversationViewModel) -> some View {
         if viewModel.hasMoreBefore || viewModel.isLoadingOlder {
             HStack {
                 Spacer()
@@ -3213,12 +3213,6 @@ struct ConversationView: View {
                 Spacer()
             }
             .frame(height: 28)
-            .modifier(TimelinePaginationVisibility(
-                isEnabled: canRequestOlderTimelinePage(viewModel: viewModel),
-                retryToken: viewModel.paginationRetryToken
-            ) {
-                requestTimelinePage(.older, viewModel: viewModel)
-            })
         }
     }
 
@@ -4208,9 +4202,14 @@ struct ConversationView: View {
 
     /// A page requested before the jump can still land under it and move the
     /// rows it was aimed at. Aims again once they render, or ends the jump if
-    /// its row is gone.
+    /// its row is gone. A sent message takes the list to the end before the
+    /// newest messages are there, and they can be taller than the ones it saw.
     private func reaimTimelineJump(proxy: ScrollViewProxy, viewModel: ConversationViewModel) {
-        guard let jump = timelineJumpAwaitingRow, jump.rowID != Self.timelineBottomID else { return }
+        guard let jump = timelineJumpAwaitingRow else { return }
+        guard jump.rowID != Self.timelineBottomID else {
+            scheduleScrollToBottom(proxy: proxy, animated: true, reason: .layoutChange, targetID: viewModel.timeline.last?.id)
+            return
+        }
         guard viewModel.timeline.contains(where: { $0.id == jump.rowID }) else {
             finishTimelineJump()
             return

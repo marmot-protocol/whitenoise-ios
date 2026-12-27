@@ -27,11 +27,13 @@ private final class OpenedChats {
 private struct ChatStack: View {
     @Bindable var chats: OpenedChats
     let state: AppState
+    var target: String?
 
     var body: some View {
         NavigationStack(path: $chats.path) {
             Text(verbatim: "Chat list").navigationDestination(for: String.self) { chat in
-                ConversationView(chat: group(name: "", id: chat), accountRef: nil, initialAppState: state,
+                ConversationView(chat: group(name: "", id: chat), accountRef: state.activeAccountRef,
+                                 initialTargetMessageIdHex: target, initialAppState: state,
                                  onChatListRowUpdated: chats.onChatListRowUpdated(for: chat))
             }
         }
@@ -53,6 +55,42 @@ struct ConversationViewTests {
               accessibilityElement(labeled: L10n.string("Scroll down"), in: window) == nil
         else { return false }
         return message.accessibilityFrame.maxY <= composer.accessibilityFrame.minY
+    }
+
+    private func descendants(_ view: UIView) -> [UIView] {
+        [view] + view.subviews.flatMap(descendants)
+    }
+
+    /// Sends a user from the + menu, as the reader does. Returns the name on the card.
+    private func sendUser(_ accountIdHex: String, in window: UIWindow) async throws -> String {
+        try await press(L10n.string("Add attachment"), in: window)
+        var entry: UIAction?
+        try await eventually {
+            for case let interaction as UIContextMenuInteraction in descendants(window).flatMap(\.interactions) {
+                interaction.updateVisibleMenu { menu in
+                    let entries = menu.children.compactMap { $0 as? UIAction }
+                    // Until the chat can send, the menu has no stickers, and this entry only shows a warning.
+                    if entries.contains(where: { $0.title == L10n.string("Stickers") }) {
+                        entry = entries.first { $0.title == L10n.string("User") }
+                    }
+                    return menu
+                }
+            }
+            return entry != nil
+        }
+        entry?.performWithSender(nil, target: nil)
+
+        var search: UITextField?
+        try await eventually {
+            search = descendants(window).lazy.compactMap { $0 as? UITextField }.first
+            return search != nil && window.rootViewController?.presentedViewController?.isBeingPresented == false
+        }
+        search?.insertText(try #require(IdentityPresentation.canonicalNpub(accountIdHex: accountIdHex)))
+        let name = IdentityPresentation.text(accountIdHex: accountIdHex)
+        // The row also reads the letter in its avatar.
+        try await press("N, \(name)", in: window)
+        try await eventually { window.rootViewController?.presentedViewController == nil }
+        return name
     }
 
     /// With what the app puts around a chat.
@@ -83,9 +121,13 @@ struct ConversationViewTests {
         }
     }
 
+    /// What the reader sends from far back, or nothing and presses the arrow. A user goes out from the + menu, where the
+    /// chat starts to follow before it has a bubble.
+    enum Sent: CaseIterable { case nothing, text, user }
+
     /// A page that the chat asks for on its way to the newest message, or once there, makes it stay at a row instead.
-    @Test(.marmotRuntimeConcurrencyLimit, arguments: [false, true])
-    func theChatFollowsTheNewestMessageAgain(afterSending sends: Bool) async throws {
+    @Test(.marmotRuntimeConcurrencyLimit, arguments: Sent.allCases)
+    func theChatFollowsTheNewestMessageAgain(afterSending sent: Sent) async throws {
         try await withTestClient { client in
             let state = AppState.test(client: client)
             state.setPhase(.ready)
@@ -113,31 +155,49 @@ struct ConversationViewTests {
             try await waitForTheNextSecond()
             for index in 0..<110 { _ = try await send("message \(index)") }
             try await waitForTheNextSecond()
+            if sent == .user {
+                // With tall messages last, iOS 27 still counts their first row as visible once the list is at its end.
+                for index in 0..<10 { _ = try await send("tall \(index)" + String(repeating: "\nline", count: 10)) }
+                try await waitForTheNextSecond()
+            }
             _ = try await send("newest")
 
             // In a tall window, the newest message is close enough to the older edge of its page to ask for another one.
             // After a send, a low one shows the fault more often.
-            let size = CGSize(width: 400, height: sends ? 850 : 1_300)
-            let screen = host(NavigationStack {
-                ConversationView(chat: group(name: "Newest", id: chat), accountRef: account.label,
-                                 initialTargetMessageIdHex: oldest, initialAppState: state)
-            }, state: state)
+            let size = CGSize(width: 400, height: sent == .nothing ? 1_300 : 850)
+            let chats = OpenedChats()
+            let screen = host(ChatStack(chats: chats, state: state, target: oldest), state: state)
             try await withHostedWindow(screen, frame: CGRect(origin: .zero, size: size)) { window in
-                if sends {
-                    try await eventually { shows(L10n.string("Scroll down"), in: window) }
-                    let composer = accessibilityElement(labeled: L10n.string("Message"), in: window)
-                    try #require(composer as? UITextView).insertText("my own")
-                    try await press(L10n.string("Send"), in: window)
-                } else {
+                chats.path = [chat]
+                try await eventually { shows(L10n.string("Scroll down"), in: window) }
+                var last = "newest"
+                switch sent {
+                case .nothing:
                     try await press(L10n.string("Scroll down"), in: window)
                     // Again while MDK still looks for the newest messages.
                     _ = accessibilityElement(labeled: L10n.string("Scroll down"), in: window)?.accessibilityActivate()
+                case .text:
+                    last = "my own"
+                    let composer = accessibilityElement(labeled: L10n.string("Message"), in: window)
+                    try #require(composer as? UITextView).insertText(last)
+                    try await press(L10n.string("Send"), in: window)
+                case .user:
+                    last = try await sendUser(hex("c3"), in: window)
                 }
-                try await eventually { isAtTheEnd(with: sends ? "my own" : "newest", in: window) }
+                // Before the newest messages come in, a sent one is below the older ones.
+                try await eventually { shows("newest", in: window) && isAtTheEnd(with: last, in: window) }
                 // One or two could come in before a page of older messages lands.
                 for index in 0..<6 {
                     _ = try await send("new \(index)")
                     try await eventually { isAtTheEnd(with: "new \(index)", in: window) }
+                }
+
+                // Where the newest messages don't fill the screen, nobody can scroll up to older ones.
+                let list = try #require(descendants(window).lazy.compactMap { $0 as? UIScrollView }.first { !($0 is UITextView) })
+                window.frame.size.height = 4_000
+                try await eventually {
+                    window.layoutIfNeeded()
+                    return list.contentSize.height > window.frame.height
                 }
             }
         }
