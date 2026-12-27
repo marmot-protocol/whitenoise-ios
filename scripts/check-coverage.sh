@@ -12,6 +12,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 exec python3 - "$@" <<'PY'
+from __future__ import annotations
+
 import json
 import os
 import pathlib
@@ -21,7 +23,24 @@ import sys
 
 SOURCE_ROOTS = ("whitenoise-ios", "Shared", "NotificationServiceExtension")
 IGNORE_MARKER = "// coverage:ignore-file"
-ROOTS_RE = re.compile(r"/((?:" + "|".join(re.escape(r) for r in SOURCE_ROOTS) + r")/.*)$")
+# Greedy `.*` anchors to the innermost source root so checkouts under paths
+# containing `whitenoise-ios` (e.g. `/Users/runner/work/whitenoise-ios/whitenoise-ios/Shared/...`)
+# resolve to `Shared/...` rather than `whitenoise-ios/Shared/...`.
+ROOTS_RE = re.compile(r".*/((?:" + "|".join(re.escape(r) for r in SOURCE_ROOTS) + r")/.*)$")
+
+
+def to_repo_relative(raw_path: str, repo_root: pathlib.Path) -> str | None:
+    if ".xcassets/" in raw_path:
+        return None
+    for candidate in (pathlib.Path(raw_path), pathlib.Path(os.path.realpath(raw_path))):
+        try:
+            rel = candidate.relative_to(repo_root).as_posix()
+        except ValueError:
+            continue
+        if rel.split("/", 1)[0] in SOURCE_ROOTS:
+            return rel
+    match = ROOTS_RE.match(raw_path)
+    return match.group(1) if match else None
 
 
 def print_error(msg: str) -> None:
@@ -83,6 +102,7 @@ def main(argv: list[str]) -> int:
         return 1
 
     report = json.loads(proc.stdout)
+    repo_root = pathlib.Path.cwd().resolve()
     reported: set[str] = set()
     uncovered: list[str] = []
     covered = 0
@@ -93,12 +113,9 @@ def main(argv: list[str]) -> int:
             continue
         for entry in target.get("files", []):
             raw_path = entry.get("path") or ""
-            if ".xcassets/" in raw_path:
+            rel = to_repo_relative(raw_path, repo_root)
+            if not rel:
                 continue
-            match = ROOTS_RE.search(raw_path)
-            if not match:
-                continue
-            rel = match.group(1)
             if has_ignore_marker(pathlib.Path(rel)):
                 continue
             reported.add(rel)

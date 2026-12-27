@@ -39,18 +39,21 @@ class CheckCoverageTests(unittest.TestCase):
             )
 
     def test_computes_percentage_skips_test_targets_and_writes_warnings(self):
+        # Simulate GitHub Actions runner path where the checkout directory itself
+        # contains `whitenoise-ios/whitenoise-ios/...`.
+        ci_root = "/Users/runner/work/whitenoise-ios/whitenoise-ios"
         report = {
             "targets": [
                 {
                     "name": "Whitenoise.app",
                     "files": [
                         {
-                            "path": f"{ROOT}/whitenoise-ios/Core/AppState.swift",
+                            "path": f"{ci_root}/whitenoise-ios/Core/AppState.swift",
                             "coveredLines": 75,
                             "executableLines": 100,
                         },
                         {
-                            "path": f"{ROOT}/Shared/LocalNotificationProjection.swift",
+                            "path": f"{ci_root}/Shared/LocalNotificationProjection.swift",
                             "coveredLines": 0,
                             "executableLines": 100,
                         },
@@ -60,7 +63,7 @@ class CheckCoverageTests(unittest.TestCase):
                     "name": "whitenoise-iosTests.xctest",
                     "files": [
                         {
-                            "path": f"{ROOT}/whitenoise-ios/Core/IgnoredTestTarget.swift",
+                            "path": f"{ci_root}/whitenoise-ios/Core/IgnoredTestTarget.swift",
                             "coveredLines": 100,
                             "executableLines": 100,
                         }
