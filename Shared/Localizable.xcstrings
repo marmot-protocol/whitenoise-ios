@@ -45209,7 +45209,7 @@
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Confirmar palavra-passe"
+            "value" : "Confirmar senha"
           }
         },
         "ru" : {
@@ -75173,7 +75173,7 @@
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Exportar sem palavra-passe?"
+            "value" : "Exportar sem senha?"
           }
         },
         "ru" : {
@@ -119672,7 +119672,7 @@
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Palavra-passe"
+            "value" : "Senha"
           }
         },
         "ru" : {
@@ -119808,7 +119808,7 @@
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "As palavras-passe não coincidem."
+            "value" : "As senhas não coincidem."
           }
         },
         "ru" : {
@@ -181636,7 +181636,7 @@
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Use uma palavra-passe longa e única. Vai precisar dela para abrir a cópia de segurança encriptada. O White Noise nunca a guarda."
+            "value" : "Use uma senha longa e exclusiva. Você vai precisar dela para abrir o backup criptografado. O White Noise nunca a armazena."
           }
         },
         "ru" : {
@@ -186990,7 +186990,7 @@
         "pt" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Recomendamos exportar com uma palavra-passe para proteger a sua chave privada. Sem ela, qualquer pessoa que tenha a chave exportada pode usar o seu perfil. Guarde-a em segurança e não a partilhe."
+            "value" : "Recomendamos exportar com uma senha para proteger sua chave privada. Sem ela, qualquer pessoa com a chave exportada pode usar seu perfil. Guarde-a em segurança e não a compartilhe."
           }
         },
         "ru" : {
