@@ -179,6 +179,7 @@ struct DeviceLinkApprovalView: View {
                         gateState.markLinkReady(capturedKey: approvalCodeKey, currentKey: currentCodeKey)
                     }
                     WNButton(title: "They Don’t Match", emphasis: .secondary, size: .standard) {
+                        store.recordEmojiMismatchRefusal(promptID: promptID, using: appState)
                         showsMismatchAlert = true
                     }
                 }

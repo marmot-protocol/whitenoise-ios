@@ -362,6 +362,74 @@ struct DeviceLinkStoreTests {
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
+    func approvingDeviceEmojiMismatchSelectionSurvivesPromptDisappearingBeforeOKAndIsIdempotent() async throws {
+        try await withTestClient { client in
+            let f = DeviceLinkStoreFixture(client: client)
+            let store = f.makeStore()
+
+            // 1. User opens the approval sheet and taps "They Don't Match" (which
+            //    records the refusal synchronously before showing the OK alert).
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("mismatch-vanished-1", .comparing(code: linkCode()))]
+            )
+            await store.refresh(using: f.appState)
+            store.present(.approve(promptID: "mismatch-vanished-1"))
+            #expect(store.sheet == .approve(promptID: "mismatch-vanished-1"))
+
+            store.recordEmojiMismatchRefusal(promptID: "mismatch-vanished-1", using: f.appState)
+            // While the approval sheet is open, no banner is shown (and a single
+            // refused request alone never raises the repeated-request warning).
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == nil)
+
+            // 2. Snapshot omits the prompt before the user taps "OK", closing the sheet
+            //    and discarding the informational alert.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [])
+            await store.refresh(using: f.appState)
+            #expect(store.sheet == nil)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == nil)
+
+            // 3. A subsequent distinct waiting request for the same profile raises the
+            //    repeated-request warning, while another profile stays isolated.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("mismatch-vanished-2", .preparing)]
+            )
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
+
+            f.appState.activeAccountRef = f.secondary.label
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("secondary-req-1", .preparing)]
+            )
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: "secondary-req-1"))
+
+            // 4. Normal path: tapping "They Don't Match" followed by "OK"
+            //    (`reportEmojiMismatch`) declines the prompt without double-counting it.
+            f.appState.activeAccountRef = f.primary.label
+            store.resetForErasure()
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("mismatch-ok-1", .comparing(code: linkCode()))]
+            )
+            await store.refresh(using: f.appState)
+            var declinedIDs: [String] = []
+            f.decline = { _, promptID in
+                declinedIDs.append(promptID)
+                return deviceLinkSnapshot(prompts: [linkPrompt(promptID, .comparing(code: linkCode()))])
+            }
+            store.recordEmojiMismatchRefusal(promptID: "mismatch-ok-1", using: f.appState)
+            await store.reportEmojiMismatch(promptID: "mismatch-ok-1", using: f.appState)
+            #expect(declinedIDs == ["mismatch-ok-1"])
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: "mismatch-ok-1"))
+
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("mismatch-ok-2", .preparing)]
+            )
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
     func newDeviceEmojiMismatchCountsAsRefusalWhileOrdinaryCancelDoesNot() async throws {
         try await withTestClient { client in
             let f = DeviceLinkStoreFixture(client: client)

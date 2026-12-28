@@ -798,16 +798,25 @@ final class DeviceLinkStore {
         apply(next)
     }
 
-    /// Existing device: user reported that the emoji didn't match.
-    /// Records the refusal even if the prompt ended before `decline` ran,
-    /// while still asking MDK to close the prompt when active.
-    func reportEmojiMismatch(promptID: String, using appState: AppState) async {
+    /// Existing device: records an explicit emoji-mismatch refusal immediately
+    /// when the user selects "They Don’t Match", before the informational alert
+    /// is acknowledged, so a snapshot update omitting the prompt before "OK"
+    /// cannot lose the refusal.
+    func recordEmojiMismatchRefusal(promptID: String, using appState: AppState) {
         guard !isSuppressed(promptID: promptID) else { return }
         if let scope = try? actionScope(using: appState), !appState.blocksAccountWork {
             updateRepeatedRequestTracker(for: scope.accountIdHex) { tracker in
                 tracker.recordRefused(promptID: promptID)
             }
         }
+    }
+
+    /// Existing device: user reported that the emoji didn't match.
+    /// Records the refusal idempotently even if the prompt ended before `decline`
+    /// ran, while still asking MDK to close the prompt when active.
+    func reportEmojiMismatch(promptID: String, using appState: AppState) async {
+        guard !isSuppressed(promptID: promptID) else { return }
+        recordEmojiMismatchRefusal(promptID: promptID, using: appState)
         try? await decline(promptID: promptID, using: appState)
     }
 
