@@ -1963,13 +1963,13 @@ extension DeviceLinkStoreTests {
             f.signInsReadByAccount = { account in
                 guard account == secondaryLabel else { return [] }
                 signInReadEntered.signal()
-                try? await signInReadRelease.wait()
+                await signInReadRelease.hold()
                 return [secondarySignIn]
             }
             f.compromiseReadByAccount = { account in
                 guard account == secondaryLabel else { return [] }
                 compromiseReadEntered.signal()
-                try? await compromiseReadRelease.wait()
+                await compromiseReadRelease.hold()
                 return [secondaryWarning]
             }
 
@@ -2023,29 +2023,28 @@ extension DeviceLinkStoreTests {
 
             let globalReadEntered = TestLatch()
             let globalReadRelease = TestLatch()
-            let globalReadFinished = TestLatch()
             defer { globalReadRelease.signal() }
             let globalSecondaryLabel = globalFixture.secondary.label
             globalFixture.signInsReadByAccount = { account in
                 guard account == globalSecondaryLabel else { return [] }
                 globalReadEntered.signal()
-                try? await globalReadRelease.wait()
-                globalReadFinished.signal()
+                await globalReadRelease.hold()
                 return [secondarySignIn]
             }
-            globalStore.observe(
-                .unrecognizedSignInsChanged(
-                    accountIdHex: globalFixture.secondary.accountIdHex,
-                    accountLabel: globalSecondaryLabel
-                ),
-                using: globalState
-            )
+            let refreshTask = Task { @MainActor in
+                await globalStore.refresh(using: globalState)
+            }
             try await globalReadEntered.wait()
             globalStore.clear()
             globalReadRelease.signal()
-            try await globalReadFinished.wait()
-            await Task.yield()
+            await refreshTask.value
             #expect(globalScheduled.withLock { $0 }.isEmpty)
+            #expect(
+                DeviceSecurityAlertLedger.record(
+                    for: globalFixture.secondary.accountIdHex,
+                    defaults: globalFixture.isolatedDefaults
+                ).announcedSignInSlots.isEmpty
+            )
         }
     }
 }
