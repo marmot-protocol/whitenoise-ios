@@ -375,16 +375,40 @@ final class AppState {
         )
     }
 
+    var notificationQuickReactionEmoji: String {
+        NotificationQuickReactionStore.eligibleEmoji(from: quickReactions)
+    }
+
+    var publishesNotificationQuickReaction: Bool {
+        preferenceDefaults === UserDefaults.standard
+    }
+
     func addRecentReaction(_ emoji: String) {
         var list = recentReactions.filter { $0 != emoji }
         list.insert(emoji, at: 0)
         recentReactions = Array(list.prefix(12))
         preferenceDefaults.set(recentReactions, forKey: Self.recentReactionsKey)
+        if customizedQuickReactions == nil {
+            syncNotificationQuickReaction()
+        }
     }
 
     func setQuickReactions(_ choices: [String]) {
         let normalized = QuickReactionPreferences.save(choices, to: preferenceDefaults)
         customizedQuickReactions = normalized
+        syncNotificationQuickReaction()
+    }
+
+    private func syncNotificationQuickReaction() {
+        guard publishesNotificationQuickReaction || notifications.hasIsolatedQuickReactionStore else {
+            return
+        }
+        let targetEmoji = notificationQuickReactionEmoji
+        if notifications.lastScheduledQuickReactionEmoji == targetEmoji,
+           notifications.storedQuickReactionEmoji() == targetEmoji {
+            return
+        }
+        notifications.registerNotificationCategories()
     }
 
     func resetQuickReactions() {
@@ -1484,11 +1508,14 @@ final class AppState {
             MediaQualityStore.setQuality(.standard)
             RemoteGIFLoadingStore.shared.resetToDefault()
             LinkPreviewSettingsStore.shared.resetToDefault()
+            await notifications.drainNotificationCenterMutations()
+            notifications.resetScheduledQuickReactionState()
             if let bundleID = Bundle.main.bundleIdentifier {
                 UserDefaults.standard.removePersistentDomain(forName: bundleID)
             }
             UserDefaults(suiteName: AppContainerConfig.appGroupIdentifier)?
                 .removePersistentDomain(forName: AppContainerConfig.appGroupIdentifier)
+            notifications.registerNotificationCategories(includeLiveNotifications: false)
             try DonationKeychainAccessStore.eraseAllAppData()
             signInAttempts.reset()
             nativePushRestoreIntents.reset()

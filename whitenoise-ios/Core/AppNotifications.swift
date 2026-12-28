@@ -30,6 +30,10 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     private let localNotificationsEnabledProvider: ((String) async -> Bool)?
     private let pendingNotificationRequestsRemover: @Sendable ([String]) -> Void
     private let deliveredNotificationIdentifiersRemover: @Sendable ([String]) -> Void
+    private let notificationCategoriesSetter: @Sendable (Set<UNNotificationCategory>) -> Void
+    private let activeNotificationCategoryIdentifiersProvider: @Sendable () -> [String]?
+    @ObservationIgnored nonisolated private let retainedLiveNotificationEmojis = Mutex<[String]>([])
+    private let quickReactionDefaultsSuiteName: String?
     /// Notification Center mutations make a synchronous XPC round trip, so they
     /// run on this serial queue instead of the main thread, in call order.
     /// Requests are added through it too, so a removal can't land after a
@@ -55,6 +59,11 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     private(set) var apnsTokenHex: String?
     private(set) var lastRegistrationError: String?
+    @ObservationIgnored private(set) var lastScheduledQuickReactionEmoji: String?
+
+    var hasIsolatedQuickReactionStore: Bool {
+        quickReactionDefaultsSuiteName != nil
+    }
 
     init(
         center: UNUserNotificationCenter = .current(),
@@ -69,6 +78,9 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         localNotificationsEnabledProvider: ((String) async -> Bool)? = nil,
         pendingNotificationRequestsRemover: (@Sendable ([String]) -> Void)? = nil,
         deliveredNotificationIdentifiersRemover: (@Sendable ([String]) -> Void)? = nil,
+        notificationCategoriesSetter: (@Sendable (Set<UNNotificationCategory>) -> Void)? = nil,
+        activeNotificationCategoryIdentifiersProvider: (@Sendable () -> [String]?)? = nil,
+        quickReactionDefaultsSuiteName: String? = nil,
         notificationRequestScheduler: ((UNNotificationRequest) async throws -> Void)? = nil,
         notificationClock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         actionClock: @escaping @MainActor () -> ContinuousClock.Instant = { .now }
@@ -91,6 +103,19 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         self.deliveredNotificationIdentifiersRemover = deliveredNotificationIdentifiersRemover ?? { identifiers in
             centerReference.value.removeDeliveredNotifications(withIdentifiers: identifiers)
         }
+        self.notificationCategoriesSetter = notificationCategoriesSetter ?? { categories in
+            centerReference.value.setNotificationCategories(categories)
+        }
+        if let activeNotificationCategoryIdentifiersProvider {
+            self.activeNotificationCategoryIdentifiersProvider = activeNotificationCategoryIdentifiersProvider
+        } else if notificationCategoriesSetter != nil {
+            self.activeNotificationCategoryIdentifiersProvider = { [] }
+        } else {
+            self.activeNotificationCategoryIdentifiersProvider = {
+                Self.fetchActiveNotificationCategoryIdentifiers(from: centerReference)
+            }
+        }
+        self.quickReactionDefaultsSuiteName = quickReactionDefaultsSuiteName
         super.init()
     }
 
@@ -118,30 +143,185 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         flushPendingActionOperations()
     }
 
-    func registerNotificationCategories() {
-        let centerReference = centerReference
-        let categories = Mutex<Set<UNNotificationCategory>>([Self.messageNotificationCategory()])
+    func storedQuickReactionEmoji() -> String? {
+        if let suiteName = quickReactionDefaultsSuiteName {
+            return UserDefaults(suiteName: suiteName).flatMap {
+                NotificationQuickReactionStore.storedEmoji(defaults: $0)
+            }
+        }
+        return NotificationQuickReactionStore.storedEmoji()
+    }
+
+    func resetScheduledQuickReactionState() {
+        lastScheduledQuickReactionEmoji = nil
+    }
+
+    func registerNotificationCategories(includeLiveNotifications: Bool = true) {
+        let notificationCategoriesSetter = notificationCategoriesSetter
+        let activeCategoryIdentifiersProvider = activeNotificationCategoryIdentifiersProvider
+        let suiteName = quickReactionDefaultsSuiteName
+        let currentEmoji = appState?.notificationQuickReactionEmoji
+        let shouldPublish = appState?.publishesNotificationQuickReaction == true || suiteName != nil
+        let publishQuickReaction = shouldPublish ? currentEmoji : nil
+        lastScheduledQuickReactionEmoji = currentEmoji
+        let replyTitle = L10n.string("Reply")
+        let sendTitle = L10n.string("Send")
+        let messagePlaceholder = L10n.string("Message")
+        let markReadTitle = L10n.string("Mark as read")
+        let locale = AppLanguage.current.locale ?? .autoupdatingCurrent
+        let baseBundle = Bundle.main
         centerMutationQueue.async {
-            categories.withLock { centerReference.value.setNotificationCategories($0) }
+            let isolatedDefaults = suiteName.flatMap { UserDefaults(suiteName: $0) }
+            let persistedEmojis = isolatedDefaults.map {
+                NotificationQuickReactionStore.registeredEmojis(current: currentEmoji, defaults: $0)
+            } ?? NotificationQuickReactionStore.registeredEmojis(current: currentEmoji)
+            let liveEmojis: [String]
+            if !includeLiveNotifications {
+                self.retainedLiveNotificationEmojis.withLock { $0.removeAll() }
+                liveEmojis = []
+            } else if let activeCategoryIdentifiers = activeCategoryIdentifiersProvider() {
+                let resolved = NotificationQuickReactionStore.liveNotificationEmojis(
+                    fromCategoryIdentifiers: activeCategoryIdentifiers,
+                    excluding: persistedEmojis
+                )
+                self.retainedLiveNotificationEmojis.withLock { $0 = resolved }
+                liveEmojis = resolved
+            } else {
+                liveEmojis = self.retainedLiveNotificationEmojis.withLock { existing in
+                    existing.filter { !persistedEmojis.contains($0) }
+                }
+            }
+            let emojis = persistedEmojis + liveEmojis
+            var categorySet: Set<UNNotificationCategory> = [
+                Self.makeMessageNotificationCategory(
+                    identifier: NotificationActionCategory.message,
+                    quickReactionEmoji: nil,
+                    replyTitle: replyTitle,
+                    sendTitle: sendTitle,
+                    messagePlaceholder: messagePlaceholder,
+                    markReadTitle: markReadTitle,
+                    reactTitle: nil
+                ),
+            ]
+            for emoji in emojis {
+                let safeEmoji = NotificationQuickReactionStore.validatedEmoji(emoji)
+                    ?? NotificationQuickReactionStore.defaultEmoji
+                let reactTitle = L10n.formatted(
+                    "React %@",
+                    arguments: [safeEmoji],
+                    locale: locale,
+                    baseBundle: baseBundle
+                )
+                categorySet.insert(
+                    Self.makeMessageNotificationCategory(
+                        identifier: NotificationActionCategory.messageWithReaction(emoji: safeEmoji),
+                        quickReactionEmoji: safeEmoji,
+                        replyTitle: replyTitle,
+                        sendTitle: sendTitle,
+                        messagePlaceholder: messagePlaceholder,
+                        markReadTitle: markReadTitle,
+                        reactTitle: reactTitle
+                    )
+                )
+            }
+            notificationCategoriesSetter(categorySet)
+            if let publishQuickReaction {
+                if let isolatedDefaults {
+                    _ = NotificationQuickReactionStore.setEmoji(
+                        from: [publishQuickReaction],
+                        defaults: isolatedDefaults
+                    )
+                } else {
+                    _ = NotificationQuickReactionStore.setEmoji(from: [publishQuickReaction])
+                }
+            }
         }
     }
 
+    /// Reads category identifiers from pending and delivered notifications on
+    /// `centerMutationQueue` with a bounded wait so already-delivered
+    /// notifications keep their actions even after their emoji ages out of the
+    /// persisted 12-item MRU list. Reads pending before delivered so a request
+    /// transitioning between the two is still captured. Returns `nil` when
+    /// either lookup times out so callers preserve previously retained live
+    /// categories instead of pruning on a partial view.
+    private nonisolated static func fetchActiveNotificationCategoryIdentifiers(
+        from centerReference: NotificationCenterReference
+    ) -> [String]? {
+        let deadline = DispatchTime.now() + .milliseconds(500)
+        let collected = Mutex<[String]>([])
+
+        let pendingDone = DispatchSemaphore(value: 0)
+        centerReference.value.getPendingNotificationRequests { requests in
+            let ids = requests.map(\.content.categoryIdentifier)
+            collected.withLock { $0.append(contentsOf: ids) }
+            pendingDone.signal()
+        }
+        guard pendingDone.wait(timeout: deadline) == .success else { return nil }
+
+        let deliveredDone = DispatchSemaphore(value: 0)
+        centerReference.value.getDeliveredNotifications { notifications in
+            let ids = notifications.map(\.request.content.categoryIdentifier)
+            collected.withLock { $0.append(contentsOf: ids) }
+            deliveredDone.signal()
+        }
+        guard deliveredDone.wait(timeout: deadline) == .success else { return nil }
+
+        return collected.withLock { $0 }
+    }
+
     static func messageNotificationCategory() -> UNNotificationCategory {
+        makeMessageNotificationCategory(
+            identifier: NotificationActionCategory.message,
+            quickReactionEmoji: nil
+        )
+    }
+
+    static func messageWithReactionNotificationCategory(
+        emoji: String = NotificationQuickReactionStore.defaultEmoji
+    ) -> UNNotificationCategory {
+        let safeEmoji = NotificationQuickReactionStore.validatedEmoji(emoji)
+            ?? NotificationQuickReactionStore.defaultEmoji
+        return makeMessageNotificationCategory(
+            identifier: NotificationActionCategory.messageWithReaction(emoji: safeEmoji),
+            quickReactionEmoji: safeEmoji
+        )
+    }
+
+    private nonisolated static func makeMessageNotificationCategory(
+        identifier: String,
+        quickReactionEmoji: String?,
+        replyTitle: String? = nil,
+        sendTitle: String? = nil,
+        messagePlaceholder: String? = nil,
+        markReadTitle: String? = nil,
+        reactTitle: String? = nil
+    ) -> UNNotificationCategory {
         let reply = UNTextInputNotificationAction(
             identifier: NotificationActionCategory.replyActionIdentifier,
-            title: L10n.string("Reply"),
+            title: replyTitle ?? L10n.string("Reply"),
             options: [],
-            textInputButtonTitle: L10n.string("Send"),
-            textInputPlaceholder: L10n.string("Message")
+            textInputButtonTitle: sendTitle ?? L10n.string("Send"),
+            textInputPlaceholder: messagePlaceholder ?? L10n.string("Message")
         )
         let markRead = UNNotificationAction(
             identifier: NotificationActionCategory.markReadActionIdentifier,
-            title: L10n.string("Mark as read"),
+            title: markReadTitle ?? L10n.string("Mark as read"),
             options: []
         )
+        var actions: [UNNotificationAction] = [reply]
+        if let quickReactionEmoji {
+            let react = UNNotificationAction(
+                identifier: NotificationActionCategory.reactActionIdentifier,
+                title: reactTitle ?? L10n.formatted("React %@", quickReactionEmoji),
+                options: [.authenticationRequired]
+            )
+            actions.append(react)
+        }
+        actions.append(markRead)
         return UNNotificationCategory(
-            identifier: NotificationActionCategory.message,
-            actions: [reply, markRead],
+            identifier: identifier,
+            actions: actions,
             intentIdentifiers: [],
             options: []
         )
@@ -291,6 +471,8 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         // overrides the kind:0 sender name in the foreground-presented alert,
         // matching what the in-app UI and the NSE render.
         let previewMode = NotificationPreviewStore.mode()
+        let quickReactionEmoji = appState?.notificationQuickReactionEmoji
+            ?? NotificationQuickReactionStore.emoji()
         let contactNicknames = ContactNicknameStore.nicknamesByKey()
         guard var presentation = LocalNotificationProjection.makePresentation(
             for: update,
@@ -302,7 +484,8 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
                 )
             },
             knownName: { knownNames[$0] },
-            previewMode: previewMode
+            previewMode: previewMode,
+            quickReactionEmoji: quickReactionEmoji
         ) else {
             return
         }
@@ -432,13 +615,16 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
+        let userInfo = response.notification.request.content.userInfo
         guard let route = LocalNotificationProjection.route(
-            from: response.notification.request.content.userInfo
+            from: userInfo
         ) else { return }
         guard let operation = NotificationActionRouting.operation(
             actionIdentifier: response.actionIdentifier,
             userText: (response as? UNTextInputNotificationResponse)?.userText,
-            route: route
+            route: route,
+            accountIdHex: LocalNotificationProjection.accountIdHex(from: userInfo),
+            reactionEmoji: LocalNotificationProjection.quickReactionEmoji(from: userInfo)
         ) else { return }
         await dispatchActionResponse(operation)
     }
@@ -447,7 +633,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         switch operation {
         case .openChat(let route):
             handle(route: route)
-        case .reply, .rejectedReply, .markRead:
+        case .reply, .rejectedReply, .react, .markRead:
             // Await completion: returning from the async delegate method ends
             // the system's response-handling grace period.
             await performOrBufferAction(operation)
@@ -805,7 +991,7 @@ nonisolated struct DeliveredNotificationDescriptor: Equatable, Sendable {
         self.init(
             identifier: request.identifier,
             route: route,
-            isMessageNotification: content.categoryIdentifier == NotificationActionCategory.message,
+            isMessageNotification: NotificationActionCategory.isMessageCategory(content.categoryIdentifier),
             isActionFailure: LocalNotificationProjection.isActionFailure(from: content.userInfo),
             accountIdHex: LocalNotificationProjection.accountIdHex(from: content.userInfo),
             accountRef: content.userInfo[LocalNotificationProjection.accountRefKey] as? String
