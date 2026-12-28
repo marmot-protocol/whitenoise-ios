@@ -206,11 +206,10 @@ nonisolated struct NotificationConversationExistenceRead: Sendable {
     var exists: @MainActor (MarmotClient, NotificationUpdateFfi) async -> Bool
 
     static let live = NotificationConversationExistenceRead { client, update in
-        guard let rows = try? await client.chatList(
+        (try? await client.chatListRow(
             accountRef: update.accountRef,
-            includeArchived: true
-        ) else { return false }
-        return rows.contains { $0.groupIdHex.caseInsensitiveCompare(update.groupIdHex) == .orderedSame }
+            groupIdHex: update.groupIdHex
+        )) != nil
     }
 }
 

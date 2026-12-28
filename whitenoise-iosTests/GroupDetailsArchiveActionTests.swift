@@ -1247,9 +1247,9 @@ struct GroupDetailsArchiveActionTests {
 
         await model.deleteLocal(using: appState, dismiss: {})
 
-        let expected = Set(["pending-msg-a", "delivered-msg-a", "delivered-invite-a", "delivered-removed-notice-a"])
-        #expect(Set(removedPending.withLock { $0 }) == expected)
-        #expect(Set(removedDelivered.withLock { $0 }) == expected)
+        #expect(Set(removedPending.withLock { $0 }) == Set(["pending-msg-a"]))
+        let expectedDelivered = Set(["pending-msg-a", "delivered-msg-a", "delivered-invite-a", "delivered-removed-notice-a"])
+        #expect(Set(removedDelivered.withLock { $0 }) == expectedDelivered)
     }
 
     @Test func deleteLocalFailurePreservesChatNotifications() async throws {

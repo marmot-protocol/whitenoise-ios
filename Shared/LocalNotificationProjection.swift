@@ -8,6 +8,34 @@ nonisolated struct LocalNotificationRoute: Equatable, Hashable {
     let messageIdHex: String?
 }
 
+/// Session-scoped cleanup generation stamped onto app-scheduled notifications so
+/// current-session recreated chats survive an in-flight deletion sweep without
+/// letting notifications from prior app launches collide with a reset epoch.
+nonisolated struct ConversationCleanupStamp: Equatable, Hashable, Sendable {
+    let sessionID: String
+    let generation: UInt64
+
+    var encoded: String { "\(sessionID):\(generation)" }
+
+    init(sessionID: String, generation: UInt64) {
+        self.sessionID = sessionID
+        self.generation = generation
+    }
+
+    init?(encoded: String) {
+        guard let separator = encoded.lastIndex(of: ":") else { return nil }
+        let session = String(encoded[..<separator])
+        let generationRaw = encoded[encoded.index(after: separator)...]
+        guard !session.isEmpty, let generation = UInt64(generationRaw) else { return nil }
+        self.sessionID = session
+        self.generation = generation
+    }
+
+    func protects(against sweep: ConversationCleanupStamp) -> Bool {
+        sessionID == sweep.sessionID && generation >= sweep.generation
+    }
+}
+
 nonisolated struct LocalNotificationPresentation: Equatable {
     let identifier: String
     let threadIdentifier: String
@@ -217,9 +245,9 @@ nonisolated enum LocalNotificationProjection {
         stringValue(userInfo[aggregateOverflowSummaryKey]) == "1"
     }
 
-    static func conversationCleanupGeneration(from userInfo: [AnyHashable: Any]) -> UInt64? {
+    static func conversationCleanupStamp(from userInfo: [AnyHashable: Any]) -> ConversationCleanupStamp? {
         guard let raw = stringValue(userInfo[conversationCleanupGenerationKey]) else { return nil }
-        return UInt64(raw)
+        return ConversationCleanupStamp(encoded: raw)
     }
 
     static func route(from userInfo: [AnyHashable: Any]) -> LocalNotificationRoute? {

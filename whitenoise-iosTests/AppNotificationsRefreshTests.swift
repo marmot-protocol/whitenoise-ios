@@ -998,6 +998,158 @@ struct AppNotificationsRefreshTests {
         #expect(removedPending.withLock { $0 }.isEmpty)
         let survivingPending = Set(pendingRequests.withLock { Array($0.keys) })
         #expect(survivingPending == Set([preDeleteID, recreatedNewID]))
+
+        // 5. A second deletion (sweep gen 2) removes both gen-1 recreated notifications.
+        removedPending.withLock { $0.removeAll() }
+        removedDelivered.withLock { $0.removeAll() }
+        let secondCleanup = Task {
+            await notifications.removeNotifications(
+                forGroupIdHex: "group-a",
+                accountRef: "account-a",
+                accountIdHex: "owner-a"
+            )
+        }
+        await secondCleanup.value
+        #expect(Set(removedPending.withLock { $0 }) == Set([preDeleteID, recreatedNewID]))
+        #expect(pendingRequests.withLock { $0.isEmpty })
+    }
+
+    @Test func priorLaunchAndMetadataFreeNotificationsAreRemovedAfterRelaunchWhilePreservingOtherAccounts() async throws {
+        // Launch 1: delete once (gen 1) and recreate chat so notifications carry Launch 1's session + high generation.
+        let persistedPending = Mutex<[String: UNNotificationRequest]>([:])
+        let persistedDelivered = Mutex<[String: UNNotificationRequest]>([:])
+        let launch1 = AppNotifications(
+            pendingNotificationDescriptorsProvider: { [] },
+            deliveredNotificationDescriptorsProvider: { [] },
+            notificationRequestScheduler: { request in
+                persistedDelivered.withLock { $0[request.identifier] = request }
+            },
+            cleanupSessionID: "launch-1"
+        )
+        await launch1.removeNotifications(forGroupIdHex: "group-a", accountRef: "account-a", accountIdHex: "owner-a")
+        await launch1.removeNotifications(forGroupIdHex: "group-other", accountRef: "account-a", accountIdHex: "owner-a")
+        // Post notification in Launch 1 at generation 2 (higher than Launch 2's first sweep gen 1).
+        await launch1.present(
+            update: Self.messageUpdate("m-launch1", accountRef: "account-a", accountIdHex: "owner-a")
+        )
+        let launch1Req = try #require(persistedDelivered.withLock { $0.values.first })
+        persistedPending.withLock { $0["pending-launch1"] = UNNotificationRequest(
+            identifier: "pending-launch1",
+            content: launch1Req.content,
+            trigger: nil
+        ) }
+
+        // Add an NSE/metadata-free notification for the same chat + an untouched other-profile notification.
+        let nseContent = UNMutableNotificationContent()
+        nseContent.userInfo = LocalNotificationProjection.userInfo(for: LocalNotificationRoute(
+            accountRef: "account-a",
+            groupIdHex: "group-a",
+            notificationKey: "nse-no-stamp",
+            messageIdHex: "m-nse"
+        )).merging([LocalNotificationProjection.accountIdHexKey: "owner-a"], uniquingKeysWith: { _, new in new })
+        persistedDelivered.withLock {
+            $0["nse-no-stamp"] = UNNotificationRequest(identifier: "nse-no-stamp", content: nseContent, trigger: nil)
+        }
+        let otherAccountContent = UNMutableNotificationContent()
+        otherAccountContent.userInfo = LocalNotificationProjection.userInfo(for: LocalNotificationRoute(
+            accountRef: "account-b",
+            groupIdHex: "group-a",
+            notificationKey: "other-account",
+            messageIdHex: "m-other"
+        )).merging([LocalNotificationProjection.accountIdHexKey: "owner-b"], uniquingKeysWith: { _, new in new })
+        persistedDelivered.withLock {
+            $0["other-account"] = UNNotificationRequest(identifier: "other-account", content: otherAccountContent, trigger: nil)
+        }
+
+        // Launch 2: fresh AppNotifications session starts epoch back at 0 -> first delete sweep is generation 1.
+        let removedPending = Mutex<[String]>([])
+        let removedDelivered = Mutex<[String]>([])
+        let launch2 = AppNotifications(
+            pendingNotificationDescriptorsProvider: {
+                persistedPending.withLock { $0.values.map(DeliveredNotificationDescriptor.init(request:)) }
+            },
+            deliveredNotificationDescriptorsProvider: {
+                persistedDelivered.withLock { $0.values.map(DeliveredNotificationDescriptor.init(request:)) }
+            },
+            pendingNotificationRequestsRemover: { ids in removedPending.withLock { $0.append(contentsOf: ids) } },
+            deliveredNotificationIdentifiersRemover: { ids in removedDelivered.withLock { $0.append(contentsOf: ids) } },
+            cleanupSessionID: "launch-2"
+        )
+        await launch2.removeNotifications(forGroupIdHex: "group-a", accountRef: "account-a", accountIdHex: "owner-a")
+
+        #expect(Set(removedPending.withLock { $0 }) == Set(["pending-launch1"]))
+        #expect(Set(removedDelivered.withLock { $0 }) == Set(["pending-launch1", launch1Req.identifier, "nse-no-stamp"]))
+        #expect(!removedDelivered.withLock { $0 }.contains("other-account"))
+    }
+
+    @Test func midSweepRecreatedForegroundBatchReusingDeliveredIdentifierSurvivesStalePendingSnapshot() async throws {
+        let readingDelivered = TestLatch()
+        let allowDeliveredRead = TestLatch()
+        defer { allowDeliveredRead.signal() }
+        let pendingRequests = Mutex<[String: UNNotificationRequest]>([:])
+        let deliveredRequests = Mutex<[String: UNNotificationRequest]>([:])
+        let removedPending = Mutex<[String]>([])
+        let removedDelivered = Mutex<[String]>([])
+
+        let notifications = AppNotifications(
+            pendingNotificationDescriptorsProvider: {
+                pendingRequests.withLock { $0.values.map(DeliveredNotificationDescriptor.init(request:)) }
+            },
+            deliveredNotificationDescriptorsProvider: {
+                readingDelivered.signal()
+                await allowDeliveredRead.hold()
+                return deliveredRequests.withLock { $0.values.map(DeliveredNotificationDescriptor.init(request:)) }
+            },
+            pendingNotificationRequestsRemover: { ids in
+                removedPending.withLock { $0.append(contentsOf: ids) }
+                pendingRequests.withLock { store in
+                    for id in ids { store.removeValue(forKey: id) }
+                }
+            },
+            deliveredNotificationIdentifiersRemover: { ids in
+                removedDelivered.withLock { $0.append(contentsOf: ids) }
+                deliveredRequests.withLock { store in
+                    for id in ids { store.removeValue(forKey: id) }
+                }
+            },
+            notificationRequestScheduler: { request in
+                pendingRequests.withLock { $0[request.identifier] = request }
+            },
+            notificationClock: { 10 }
+        )
+
+        // Pre-delete notification is already delivered (not in pending).
+        await notifications.present(
+            update: Self.messageUpdate("m-delivered-before", accountRef: "account-a", accountIdHex: "owner-a")
+        )
+        let batchID = try #require(pendingRequests.withLock { $0.keys.first })
+        let deliveredReq = try #require(pendingRequests.withLock { $0.removeValue(forKey: batchID) })
+        deliveredRequests.withLock { $0[batchID] = deliveredReq }
+
+        // Start sweep: reads empty pending snapshot, then pauses before reading delivered.
+        let sweepTask = Task {
+            await notifications.removeNotifications(
+                forGroupIdHex: "group-a",
+                accountRef: "account-a",
+                accountIdHex: "owner-a"
+            )
+        }
+        try await readingDelivered.wait()
+        await notifications.drainNotificationCenterMutations()
+        removedPending.withLock { $0.removeAll() }
+
+        // While delivered read is paused, chat is recreated and schedules a new gen-1 pending batch reusing batchID.
+        await notifications.present(
+            update: Self.messageUpdate("m-recreated-mid-sweep", accountRef: "account-a", accountIdHex: "owner-a")
+        )
+        #expect(pendingRequests.withLock { $0[batchID] } != nil)
+
+        // Sweep finishes: removes stale gen-0 delivered notification, does NOT cancel gen-1 pending replacement.
+        allowDeliveredRead.signal()
+        await sweepTask.value
+        #expect(removedDelivered.withLock { $0 } == [batchID])
+        #expect(removedPending.withLock { $0 }.isEmpty)
+        #expect(pendingRequests.withLock { $0[batchID] } != nil)
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
@@ -1132,7 +1284,7 @@ struct AppNotificationsRefreshTests {
                 }
             }
             #expect(unfinished == ["group-2"])
-            #expect(Set(removedPending.withLock { $0 }) == Set(["a-g1-pending", "a-g1-delivered"]))
+            #expect(Set(removedPending.withLock { $0 }) == Set(["a-g1-pending"]))
             #expect(Set(removedDelivered.withLock { $0 }) == Set(["a-g1-pending", "a-g1-delivered"]))
 
             // Switching to profile B while profile A's group-2 delete is in flight still clears profile A's group-2 only.
@@ -1141,7 +1293,7 @@ struct AppNotificationsRefreshTests {
             shouldFailGroup2 = false
             switchOnDelete = { appState.activeAccountRef = profileB.label }
             _ = try await appState.deleteGroupLocal(accountRef: profileA.label, groupIdHex: "group-2")
-            #expect(Set(removedPending.withLock { $0 }) == Set(["a-g2-pending", "a-g2-delivered"]))
+            #expect(Set(removedPending.withLock { $0 }) == Set(["a-g2-pending"]))
             #expect(Set(removedDelivered.withLock { $0 }) == Set(["a-g2-pending", "a-g2-delivered"]))
         }
     }
