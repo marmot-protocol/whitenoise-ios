@@ -1006,11 +1006,19 @@ final class GroupDetailsViewModel {
                     return
                 }
             }
-            _ = try await marmotCalls.deleteGroupLocal(appState, accountRef, groupIdHex)
+            var preparedStamp: ConversationCleanupStamp?
+            _ = try await marmotCalls.deleteGroupLocal(appState, accountRef, groupIdHex) {
+                preparedStamp = appState.notifications.beginConversationCleanup(
+                    forGroupIdHex: groupIdHex,
+                    accountRef: accountRef,
+                    accountIdHex: accountIdHex
+                )
+            }
             await appState.notifications.removeNotifications(
                 forGroupIdHex: groupIdHex,
                 accountRef: accountRef,
-                accountIdHex: accountIdHex
+                accountIdHex: accountIdHex,
+                preparedStamp: preparedStamp
             )
             appState.attachmentPolicyBridge.refreshContactsIfChanged()
             // Once deletion has committed, complete UI dismissal for the same

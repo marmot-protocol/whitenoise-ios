@@ -109,6 +109,12 @@ final class GroupDetailsMarmotDouble {
         Issue.record("unexpected local group delete")
         return false
     }
+
+    var deleteGroupLocalWithCallback: (@MainActor (
+        _ accountRef: String,
+        _ groupIdHex: String,
+        _ onDeleted: @escaping @MainActor () -> Void
+    ) async throws -> Bool)?
 }
 
 /// A group-details model whose Marmot calls go to `marmot`.
@@ -160,7 +166,14 @@ func groupDetailsModel(marmot: GroupDetailsMarmotDouble) -> GroupDetailsViewMode
         groupManagementState: { _, accountRef, groupIdHex in
             try await marmot.groupManagementState(accountRef, groupIdHex)
         },
-        deleteGroupLocal: { _, accountRef, groupIdHex in try await marmot.deleteGroupLocal(accountRef, groupIdHex) },
+        deleteGroupLocal: { _, accountRef, groupIdHex, onDeleted in
+            if let deleteGroupLocalWithCallback = marmot.deleteGroupLocalWithCallback {
+                return try await deleteGroupLocalWithCallback(accountRef, groupIdHex, onDeleted)
+            }
+            let deleted = try await marmot.deleteGroupLocal(accountRef, groupIdHex)
+            if deleted { onDeleted() }
+            return deleted
+        },
         cancelLeave: { _, accountRef, groupIdHex in
             try await marmot.cancelLeave(accountRef, groupIdHex)
         }

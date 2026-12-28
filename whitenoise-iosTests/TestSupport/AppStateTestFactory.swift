@@ -52,8 +52,12 @@ extension AppState {
         readMediaRemovals: @escaping MessageRetentionSweeper.ReadMediaRemovals = MessageRetentionSweeper.liveMediaRemovals,
         accountRefreshReads: AccountRefreshReads = .live,
         nativePushRestoreOperations: NativePushRestoreOperations = .live,
-        groupLocalDeleter: @escaping AppState.GroupLocalDeleter = { client, accountRef, groupIdHex in
-            try await client.deleteGroupLocal(accountRef: accountRef, groupIdHex: groupIdHex)
+        groupLocalDeleter: @escaping AppState.GroupLocalDeleter = { client, accountRef, groupIdHex, onDeleted in
+            try await client.deleteGroupLocal(
+                accountRef: accountRef,
+                groupIdHex: groupIdHex,
+                onDeleted: onDeleted
+            )
         }
     ) -> AppState {
         let resources = AppStateTestResources()

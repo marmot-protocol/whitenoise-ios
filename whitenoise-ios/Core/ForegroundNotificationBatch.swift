@@ -7,6 +7,7 @@ nonisolated struct ForegroundNotificationBatch {
         let group: String
     }
     struct Window {
+        let identifier: String
         let deadline: TimeInterval
         var keys: Set<String>
         var count = 0
@@ -21,22 +22,39 @@ nonisolated struct ForegroundNotificationBatch {
     static let interval: TimeInterval = 2
     static let maximumConversations = 32
 
-    static func identifier(account: String, group: String) -> String {
-        "foreground-chat:\(account.utf8.count):\(account):\(group)"
+    static func identifier(
+        account: String,
+        group: String,
+        cleanupStamp: ConversationCleanupStamp? = nil
+    ) -> String {
+        let base = "foreground-chat:\(account.utf8.count):\(account):\(group)"
+        guard let cleanupStamp, cleanupStamp.generation > 0 else { return base }
+        return "\(base):\(cleanupStamp.encoded)"
     }
 
     mutating func schedule(
         _ incoming: LocalNotificationPresentation,
         now: TimeInterval,
-        previewMode: NotificationPreviewMode
+        previewMode: NotificationPreviewMode,
+        cleanupStamp: ConversationCleanupStamp? = nil
     ) -> Plan {
         windows = windows.filter { $0.value.deadline > now }
         var base = incoming
         let key = Key(account: base.route.accountRef, group: base.route.groupIdHex)
-        let identifier = Self.identifier(account: key.account, group: key.group)
-        var window = windows[key] ?? Window(deadline: now + Self.interval, keys: [], containsMention: false)
+        let identifier = Self.identifier(
+            account: key.account,
+            group: key.group,
+            cleanupStamp: cleanupStamp
+        )
+        let existingWindow = windows[key].flatMap { $0.identifier == identifier ? $0 : nil }
+        var window = existingWindow ?? Window(
+            identifier: identifier,
+            deadline: now + Self.interval,
+            keys: [],
+            containsMention: false
+        )
         // Bound host state even during a pathological multi-conversation flood.
-        let canRetain = windows[key] != nil || windows.count < Self.maximumConversations
+        let canRetain = existingWindow != nil || windows.count < Self.maximumConversations
         if !window.keys.contains(base.route.notificationKey) {
             window.count = window.count == Int.max ? Int.max : window.count + 1
             if window.keys.count < 512 { window.keys.insert(base.route.notificationKey) }
@@ -79,7 +97,13 @@ nonisolated struct ForegroundNotificationBatch {
             guard let readMessages else { return true }
             return windows[key]?.latest?.route.messageIdHex.map(readMessages.contains) ?? false
         }
-        for key in keys { windows[key] = nil }
-        return keys.map { Self.identifier(account: $0.account, group: $0.group) }
+        var cancelled: [String] = []
+        cancelled.reserveCapacity(keys.count)
+        for key in keys {
+            if let window = windows.removeValue(forKey: key) {
+                cancelled.append(window.identifier)
+            }
+        }
+        return cancelled
     }
 }

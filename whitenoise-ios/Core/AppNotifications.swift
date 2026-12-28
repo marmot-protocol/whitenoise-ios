@@ -514,18 +514,23 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             return
         }
 
+        let cleanupStamp = ConversationCleanupStamp(
+            sessionID: cleanupSessionID,
+            generation: cleanupGeneration
+        )
         var trigger: UNNotificationTrigger?
         if update.trigger == .newMessage {
-            let plan = foregroundBatches.schedule(presentation, now: notificationClock(), previewMode: previewMode)
+            let plan = foregroundBatches.schedule(
+                presentation,
+                now: notificationClock(),
+                previewMode: previewMode,
+                cleanupStamp: cleanupStamp
+            )
             presentation = plan.presentation
             if plan.delay > 0 { trigger = UNTimeIntervalNotificationTrigger(timeInterval: plan.delay, repeats: false) }
         }
         // Notification arrival never initiates remote HTTPS avatar fetches.
         let baseContent = NotificationContentDecorator.makeContent(for: presentation)
-        let cleanupStamp = ConversationCleanupStamp(
-            sessionID: cleanupSessionID,
-            generation: cleanupGeneration
-        )
         baseContent.userInfo[LocalNotificationProjection.conversationCleanupGenerationKey] = cleanupStamp.encoded
         let content = NotificationCommunicationDecorator.decorated(
             baseContent,
@@ -792,12 +797,26 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     func presentNotificationActionFailure(
         title: String,
         body: String,
-        route: LocalNotificationRoute
+        route: LocalNotificationRoute,
+        expectedConversationCleanupGeneration: UInt64? = nil
     ) async {
+        let resolvedAccountIdHex = appState?.accounts
+            .first(where: { $0.label == route.accountRef })?.accountIdHex
         guard !(appState?.isAccountUnlinked(
-            accountIdHex: nil,
+            accountIdHex: resolvedAccountIdHex,
             accountRef: route.accountRef
         ) ?? false) else { return }
+        let cleanupGeneration = expectedConversationCleanupGeneration
+            ?? conversationCleanupGeneration(
+                accountIdHex: resolvedAccountIdHex,
+                accountRef: route.accountRef,
+                groupIdHex: route.groupIdHex
+            )
+        guard conversationCleanupGeneration(
+            accountIdHex: resolvedAccountIdHex,
+            accountRef: route.accountRef,
+            groupIdHex: route.groupIdHex
+        ) == cleanupGeneration else { return }
         // Only present an in-app toast when a UI scene has actually reported
         // `.active`; a cold UI-less launch keeps the optimistic `isAppSceneActive`
         // default with no window to show a toast.
@@ -805,13 +824,6 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             appState?.present(.error(title, message: body))
             return
         }
-        let resolvedAccountIdHex = appState?.accounts
-            .first(where: { $0.label == route.accountRef })?.accountIdHex
-        let cleanupGeneration = conversationCleanupGeneration(
-            accountIdHex: resolvedAccountIdHex,
-            accountRef: route.accountRef,
-            groupIdHex: route.groupIdHex
-        )
         let cleanupStamp = ConversationCleanupStamp(
             sessionID: cleanupSessionID,
             generation: cleanupGeneration
@@ -935,16 +947,17 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         return keys
     }
 
-    /// Withdraws pending and delivered notifications (messages, invitations,
-    /// membership notices, action-failure alerts, and pending foreground
-    /// batches) belonging to one deleted or locally reset conversation without
-    /// touching other conversations or other profiles.
-    func removeNotifications(
+    /// Synchronously establishes the cleanup generation boundary for a deleted
+    /// or reset conversation and cancels any pending foreground batch for it.
+    /// Call immediately after MDK commits local removal, before awaiting
+    /// post-delete work such as decrypted-media purging.
+    @discardableResult
+    func beginConversationCleanup(
         forGroupIdHex groupIdHex: String,
         accountRef: String,
         accountIdHex: String? = nil
-    ) async {
-        guard !groupIdHex.isEmpty, !accountRef.isEmpty else { return }
+    ) -> ConversationCleanupStamp? {
+        guard !groupIdHex.isEmpty, !accountRef.isEmpty else { return nil }
         let resolvedAccountIdHex = accountIdHex
             ?? appState?.accounts.first(where: { $0.label == accountRef })?.accountIdHex
         let sweepGeneration = recordConversationCleanup(
@@ -953,15 +966,43 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             groupIdHex: groupIdHex
         )
         cancelForegroundBatches(accountRef: accountRef, groupIdHex: groupIdHex)
+        return ConversationCleanupStamp(
+            sessionID: cleanupSessionID,
+            generation: sweepGeneration
+        )
+    }
+
+    /// Withdraws pending and delivered notifications (messages, invitations,
+    /// membership notices, action-failure alerts, and pending foreground
+    /// batches) belonging to one deleted or locally reset conversation without
+    /// touching other conversations or other profiles.
+    func removeNotifications(
+        forGroupIdHex groupIdHex: String,
+        accountRef: String,
+        accountIdHex: String? = nil,
+        preparedStamp: ConversationCleanupStamp? = nil
+    ) async {
+        guard !groupIdHex.isEmpty, !accountRef.isEmpty else { return }
+        let resolvedAccountIdHex = accountIdHex
+            ?? appState?.accounts.first(where: { $0.label == accountRef })?.accountIdHex
+        let sweepStamp: ConversationCleanupStamp
+        if let preparedStamp, preparedStamp.sessionID == cleanupSessionID {
+            sweepStamp = preparedStamp
+        } else if let startedStamp = beginConversationCleanup(
+            forGroupIdHex: groupIdHex,
+            accountRef: accountRef,
+            accountIdHex: resolvedAccountIdHex
+        ) {
+            sweepStamp = startedStamp
+        } else {
+            return
+        }
+        let sweepGeneration = sweepStamp.generation
         // Read pending before delivered so a request transitioning between the
         // two reads is still caught by the second read.
         let pending = await pendingNotificationDescriptors()
         let delivered = await deliveredNotificationDescriptors()
         guard !Task.isCancelled else { return }
-        let sweepStamp = ConversationCleanupStamp(
-            sessionID: cleanupSessionID,
-            generation: sweepGeneration
-        )
         // Delivered notifications never transition back to pending, so only
         // pending snapshots contribute pending removals; delivered removals
         // still inspect pending + delivered so a request that transitioned
@@ -980,24 +1021,25 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             groupIdHex: groupIdHex,
             cleanupStamp: sweepStamp
         )
+        let admittedAtOrAfterSweep = Set(
+            latestAdmittedCleanupGenerationByIdentifier.compactMap { identifier, generation in
+                generation >= sweepGeneration ? identifier : nil
+            }
+        )
         let protectedPending = Set(
             pending.compactMap { descriptor in
                 descriptor.conversationCleanupStamp?.protects(against: sweepStamp) == true
                     ? descriptor.identifier
                     : nil
             }
-        ).union(
-            latestAdmittedCleanupGenerationByIdentifier.compactMap { identifier, generation in
-                generation >= sweepGeneration ? identifier : nil
-            }
-        )
+        ).union(admittedAtOrAfterSweep)
         let protectedDelivered = Set(
             delivered.compactMap { descriptor in
                 descriptor.conversationCleanupStamp?.protects(against: sweepStamp) == true
                     ? descriptor.identifier
                     : nil
             }
-        )
+        ).union(admittedAtOrAfterSweep)
         let pendingToRemove = pendingCandidates.filter { !protectedPending.contains($0) }
         let deliveredToRemove = deliveredCandidates.filter { !protectedDelivered.contains($0) }
         if !pendingToRemove.isEmpty {

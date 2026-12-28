@@ -264,6 +264,12 @@ extension AppState {
                 )
                 return
             }
+            let expectedConversationCleanupGeneration = notifications.conversationCleanupGeneration(
+                accountIdHex: expectedAccountIdHex
+                    ?? accounts.first(where: { $0.label == route.accountRef })?.accountIdHex,
+                accountRef: route.accountRef,
+                groupIdHex: route.groupIdHex
+            )
             await runNotificationAction(
                 route: route,
                 failureTitle: L10n.string("Couldn't react"),
@@ -351,7 +357,8 @@ extension AppState {
                         await notifications.presentNotificationActionFailure(
                             title: L10n.string("Couldn't react"),
                             body: L10n.string("Open the chat to react."),
-                            route: route
+                            route: route,
+                            expectedConversationCleanupGeneration: expectedConversationCleanupGeneration
                         )
                     }
                     return
@@ -484,6 +491,11 @@ extension AppState {
         guard !blocksAccountWork else { return }
         let actionID = UUID()
         let actionStartedAt = now()
+        let expectedConversationCleanupGeneration = notifications.conversationCleanupGeneration(
+            accountIdHex: accounts.first(where: { $0.label == route.accountRef })?.accountIdHex,
+            accountRef: route.accountRef,
+            groupIdHex: route.groupIdHex
+        )
         let gate = NotificationActionDeadlineGate()
         let backgroundTask = makeBackgroundTask("Notification action") {
             gate.resolve(.expired)
@@ -527,7 +539,8 @@ extension AppState {
             await notifications.presentNotificationActionFailure(
                 title: failureTitle,
                 body: L10n.string("Open the chat to try again."),
-                route: route
+                route: route,
+                expectedConversationCleanupGeneration: expectedConversationCleanupGeneration
             )
             return
         }
@@ -610,7 +623,8 @@ extension AppState {
             await notifications.presentNotificationActionFailure(
                 title: failureTitle,
                 body: L10n.string("Open the chat to try again."),
-                route: route
+                route: route,
+                expectedConversationCleanupGeneration: expectedConversationCleanupGeneration
             )
         }
     }

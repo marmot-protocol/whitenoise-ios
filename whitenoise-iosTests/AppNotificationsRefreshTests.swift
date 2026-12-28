@@ -3,6 +3,7 @@ import MarmotKit
 import Observation
 import Synchronization
 import Testing
+import UIKit
 @testable import whitenoise_ios
 import UserNotifications
 
@@ -962,11 +963,15 @@ struct AppNotificationsRefreshTests {
         await notifications.drainNotificationCenterMutations()
         removedPending.withLock { $0.removeAll() }
 
-        // 3. A fresh delivery recreates the local chat in the SAME batch bucket (reusing the identifier
-        //    in pending while delivered still holds the gen-0 request) plus a distinct non-batched alert.
+        // 3. A fresh delivery recreates the local chat (getting a new cleanup-stamped
+        //    foreground batch identifier distinct from preDeleteID) plus a distinct non-batched alert.
         await notifications.present(
             update: Self.messageUpdate("m-recreated-same-id", accountRef: "account-a", accountIdHex: "owner-a")
         )
+        let recreatedBatchID = try #require(
+            pendingRequests.withLock { store in store.keys.first(where: { $0 != preDeleteID }) }
+        )
+        #expect(recreatedBatchID.hasPrefix("foreground-chat:"))
         let recreatedInvite = NotificationUpdateFfi(
             notificationKey: "invite-recreated",
             conversationKey: "chat",
@@ -987,9 +992,7 @@ struct AppNotificationsRefreshTests {
             isFromSelf: false
         )
         await notifications.present(update: recreatedInvite)
-        let recreatedNewID = try #require(
-            pendingRequests.withLock { store in store.keys.first(where: { $0 != preDeleteID }) }
-        )
+        let recreatedInviteID = "invite-recreated"
 
         // 4. Sweep resumes: the gen-0 delivered request is removed, while both gen-1 pending requests survive.
         allowSweepToRead.signal()
@@ -997,7 +1000,7 @@ struct AppNotificationsRefreshTests {
         #expect(removedDelivered.withLock { $0 } == [preDeleteID])
         #expect(removedPending.withLock { $0 }.isEmpty)
         let survivingPending = Set(pendingRequests.withLock { Array($0.keys) })
-        #expect(survivingPending == Set([preDeleteID, recreatedNewID]))
+        #expect(survivingPending == Set([recreatedBatchID, recreatedInviteID]))
 
         // 5. A second deletion (sweep gen 2) removes both gen-1 recreated notifications.
         removedPending.withLock { $0.removeAll() }
@@ -1010,7 +1013,7 @@ struct AppNotificationsRefreshTests {
             )
         }
         await secondCleanup.value
-        #expect(Set(removedPending.withLock { $0 }) == Set([preDeleteID, recreatedNewID]))
+        #expect(Set(removedPending.withLock { $0 }) == Set([recreatedBatchID, recreatedInviteID]))
         #expect(pendingRequests.withLock { $0.isEmpty })
     }
 
@@ -1138,18 +1141,21 @@ struct AppNotificationsRefreshTests {
         await notifications.drainNotificationCenterMutations()
         removedPending.withLock { $0.removeAll() }
 
-        // While delivered read is paused, chat is recreated and schedules a new gen-1 pending batch reusing batchID.
+        // While delivered read is paused, chat is recreated and schedules a new gen-1 pending batch
+        // with a distinct cleanup-stamped identifier.
         await notifications.present(
             update: Self.messageUpdate("m-recreated-mid-sweep", accountRef: "account-a", accountIdHex: "owner-a")
         )
-        #expect(pendingRequests.withLock { $0[batchID] } != nil)
+        let recreatedBatchID = try #require(pendingRequests.withLock { $0.keys.first })
+        #expect(recreatedBatchID != batchID)
+        #expect(recreatedBatchID.hasPrefix("foreground-chat:"))
 
         // Sweep finishes: removes stale gen-0 delivered notification, does NOT cancel gen-1 pending replacement.
         allowDeliveredRead.signal()
         await sweepTask.value
         #expect(removedDelivered.withLock { $0 } == [batchID])
         #expect(removedPending.withLock { $0 }.isEmpty)
-        #expect(pendingRequests.withLock { $0[batchID] } != nil)
+        #expect(pendingRequests.withLock { $0[recreatedBatchID] } != nil)
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
@@ -1244,7 +1250,10 @@ struct AppNotificationsRefreshTests {
         let offlineState = AppState.test(
             client: nil,
             notifications: notifications,
-            groupLocalDeleter: { _, _, _ in true }
+            groupLocalDeleter: { _, _, _, onDeleted in
+                onDeleted()
+                return true
+            }
         )
         notifications.configure(appState: offlineState)
         offlineState.accountStore.accounts = [profileA, profileB]
@@ -1261,8 +1270,9 @@ struct AppNotificationsRefreshTests {
             let appState = AppState.test(
                 client: client,
                 notifications: notifications,
-                groupLocalDeleter: { _, _, id in
+                groupLocalDeleter: { _, _, id, onDeleted in
                     if id == "group-2", shouldFailGroup2 { throw DeleteFailure() }
+                    onDeleted()
                     switchOnDelete?()
                     return true
                 }
@@ -1295,6 +1305,321 @@ struct AppNotificationsRefreshTests {
             _ = try await appState.deleteGroupLocal(accountRef: profileA.label, groupIdHex: "group-2")
             #expect(Set(removedPending.withLock { $0 }) == Set(["a-g2-pending"]))
             #expect(Set(removedDelivered.withLock { $0 }) == Set(["a-g2-pending", "a-g2-delivered"]))
+        }
+    }
+
+    @Test func queuedRemovalFromEarlierDeletionCannotDeleteDeliveredReplacementBatch() async throws {
+        var now: TimeInterval = 10
+        let pendingStore = Mutex<[String: UNNotificationRequest]>([:])
+        let deliveredStore = Mutex<[String: UNNotificationRequest]>([:])
+        let removedPending = Mutex<[String]>([])
+        let removedDelivered = Mutex<[String]>([])
+        let sweepReadDelivered = TestLatch()
+        let resumeSweep = TestLatch()
+        let pauseDeliveredRead = Mutex(false)
+
+        let notifications = AppNotifications(
+            pendingNotificationDescriptorsProvider: {
+                pendingStore.withLock { $0.values.map(DeliveredNotificationDescriptor.init(request:)) }
+            },
+            deliveredNotificationDescriptorsProvider: {
+                let snapshot = deliveredStore.withLock { $0.values.map(DeliveredNotificationDescriptor.init(request:)) }
+                let shouldPause = pauseDeliveredRead.withLock { armed -> Bool in
+                    guard armed else { return false }
+                    armed = false
+                    return true
+                }
+                if shouldPause {
+                    sweepReadDelivered.signal()
+                    try? await resumeSweep.wait()
+                }
+                return snapshot
+            },
+            pendingNotificationRequestsRemover: { ids in
+                removedPending.withLock { $0.append(contentsOf: ids) }
+                pendingStore.withLock { store in
+                    for id in ids { store.removeValue(forKey: id) }
+                }
+            },
+            deliveredNotificationIdentifiersRemover: { ids in
+                removedDelivered.withLock { $0.append(contentsOf: ids) }
+                deliveredStore.withLock { store in
+                    for id in ids { store.removeValue(forKey: id) }
+                }
+            },
+            notificationRequestScheduler: { request in
+                // Simulate immediate delivery into Notification Center before any
+                // queued older removal executes.
+                deliveredStore.withLock { $0[request.identifier] = request }
+            },
+            notificationClock: { now }
+        )
+
+        // 1. Pre-deletion foreground batch is delivered into Notification Center.
+        await notifications.present(update: Self.messageUpdate("msg-old", accountRef: "account-a", accountIdHex: "owner-a", groupIdHex: "group-a"))
+        let oldBatchID = try #require(deliveredStore.withLock { Array($0.keys).first })
+        #expect(oldBatchID.hasPrefix("foreground-chat:"))
+
+        // 2. Deletion sweep snapshots the old delivered batch, then pauses before
+        //    enqueuing removeDeliveredNotifications.
+        pauseDeliveredRead.withLock { $0 = true }
+        let sweepTask = Task { @MainActor in
+            await notifications.removeNotifications(
+                forGroupIdHex: "group-a",
+                accountRef: "account-a",
+                accountIdHex: "owner-a"
+            )
+        }
+        try await sweepReadDelivered.wait()
+
+        // 3. Before the queued removal executes, the chat is recreated and a fresh
+        //    foreground batch is scheduled and ALREADY delivered.
+        now = 20
+        await notifications.present(update: Self.messageUpdate("msg-new", accountRef: "account-a", accountIdHex: "owner-a", groupIdHex: "group-a"))
+        let allIDsAfterRecreation = deliveredStore.withLock { Set($0.keys) }
+        let replacementBatchID = try #require(allIDsAfterRecreation.first { $0 != oldBatchID })
+        #expect(replacementBatchID.hasPrefix("foreground-chat:"))
+        #expect(replacementBatchID != oldBatchID)
+
+        // 4. Resume the earlier sweep: the old batch is removed, while the delivered
+        //    replacement survives because its cleanup-stamped identifier is distinct.
+        resumeSweep.signal()
+        await sweepTask.value
+
+        #expect(removedDelivered.withLock { $0 }.contains(oldBatchID))
+        #expect(!removedDelivered.withLock { $0 }.contains(replacementBatchID))
+        #expect(!removedPending.withLock { $0 }.contains(replacementBatchID))
+        #expect(deliveredStore.withLock { Set($0.keys) } == [replacementBatchID])
+
+        // 5. A second deletion DOES remove the first-recreation batch, and a
+        //    subsequent recreation gets yet another distinct identifier.
+        await notifications.removeNotifications(
+            forGroupIdHex: "group-a",
+            accountRef: "account-a",
+            accountIdHex: "owner-a"
+        )
+        #expect(deliveredStore.withLock { $0.isEmpty })
+
+        now = 30
+        await notifications.present(update: Self.messageUpdate("msg-third", accountRef: "account-a", accountIdHex: "owner-a", groupIdHex: "group-a"))
+        let thirdBatchID = try #require(deliveredStore.withLock { Array($0.keys).first })
+        #expect(thirdBatchID != oldBatchID)
+        #expect(thirdBatchID != replacementBatchID)
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func deleteGroupLocalEstablishesCleanupOwnershipBeforeMediaPurgeSoRecreatedChatSurvives() async throws {
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Delete media purge test did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"],
+                bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            let chat = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label,
+                name: "Transient Chat",
+                memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated().groupIdHex
+
+            var now: TimeInterval = 10
+            let pendingStore = Mutex<[String: UNNotificationRequest]>([:])
+            let deliveredStore = Mutex<[String: UNNotificationRequest]>([:])
+            let enteredMediaPurge = TestLatch()
+            let releaseMediaPurge = TestLatch()
+
+            let notifications = AppNotifications(
+                pendingNotificationDescriptorsProvider: {
+                    pendingStore.withLock { $0.values.map(DeliveredNotificationDescriptor.init(request:)) }
+                },
+                deliveredNotificationDescriptorsProvider: {
+                    deliveredStore.withLock { $0.values.map(DeliveredNotificationDescriptor.init(request:)) }
+                },
+                pendingNotificationRequestsRemover: { ids in
+                    pendingStore.withLock { store in
+                        for id in ids { store.removeValue(forKey: id) }
+                    }
+                },
+                deliveredNotificationIdentifiersRemover: { ids in
+                    deliveredStore.withLock { store in
+                        for id in ids { store.removeValue(forKey: id) }
+                    }
+                },
+                notificationRequestScheduler: { request in
+                    pendingStore.withLock { $0[request.identifier] = request }
+                    deliveredStore.withLock { $0[request.identifier] = request }
+                },
+                notificationClock: { now }
+            )
+
+            let appState = AppState.test(
+                client: client,
+                notifications: notifications,
+                groupLocalDeleter: { client, accountRef, groupIdHex, onDeleted in
+                    try await client.deleteGroupLocal(
+                        accountRef: accountRef,
+                        groupIdHex: groupIdHex,
+                        onDeleted: onDeleted,
+                        purgeDecryptedMedia: {
+                            enteredMediaPurge.signal()
+                            try? await releaseMediaPurge.wait()
+                        }
+                    )
+                }
+            )
+            notifications.configure(appState: appState)
+            appState.accountStore.accounts = [account]
+            appState.activeAccountRef = account.label
+
+            // Schedule a pre-deletion notification and capture the pre-delete generation.
+            let preDeleteGeneration = notifications.conversationCleanupGeneration(
+                accountIdHex: account.accountIdHex,
+                accountRef: account.label,
+                groupIdHex: chat
+            )
+            await notifications.present(update: Self.messageUpdate(
+                "msg-before-delete",
+                accountRef: account.label,
+                accountIdHex: account.accountIdHex,
+                groupIdHex: chat
+            ))
+            let oldIdentifier = try #require(deliveredStore.withLock { Array($0.keys).first })
+
+            // Start deletion; pause inside decrypted-media purge right after MDK commits.
+            let deleteTask = Task { @MainActor in
+                try await appState.deleteGroupLocal(accountRef: account.label, groupIdHex: chat)
+            }
+            try await enteredMediaPurge.wait()
+            await notifications.drainNotificationCenterMutations()
+
+            // Cleanup boundary was established BEFORE media purge: generation advanced
+            // and the old pending foreground batch was already cancelled.
+            let postDeleteGeneration = notifications.conversationCleanupGeneration(
+                accountIdHex: account.accountIdHex,
+                accountRef: account.label,
+                groupIdHex: chat
+            )
+            #expect(postDeleteGeneration > preDeleteGeneration)
+            #expect(pendingStore.withLock { $0[oldIdentifier] == nil })
+
+            // While media purge is still paused:
+            // 1. A stale pre-delete delivery carrying preDeleteGeneration is dropped.
+            await notifications.present(
+                update: Self.messageUpdate(
+                    "msg-stale-in-flight",
+                    accountRef: account.label,
+                    accountIdHex: account.accountIdHex,
+                    groupIdHex: chat
+                ),
+                expectedConversationCleanupGeneration: preDeleteGeneration
+            )
+            #expect(pendingStore.withLock { $0.isEmpty })
+
+            // 2. A fresh notification for the recreated chat arrives during media purge.
+            now = 25
+            await notifications.present(update: Self.messageUpdate(
+                "msg-after-recreate",
+                accountRef: account.label,
+                accountIdHex: account.accountIdHex,
+                groupIdHex: chat
+            ))
+            let freshIdentifier = try #require(pendingStore.withLock { Array($0.keys).first })
+            #expect(freshIdentifier != oldIdentifier)
+
+            // Finish media purge and notification sweep: old delivered alert is withdrawn,
+            // while the fresh recreated-chat alert survives intact.
+            releaseMediaPurge.signal()
+            let deleted = try await deleteTask.value
+            #expect(deleted)
+            #expect(deliveredStore.withLock { Set($0.keys) } == [freshIdentifier])
+            #expect(pendingStore.withLock { Set($0.keys) } == [freshIdentifier])
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func completedChatDeletionWhileNotificationActionIsInFlightSuppressesStaleFailureAlert() async throws {
+        try await withTestClient { client in
+            let scheduled = Mutex<[UNNotificationRequest]>([])
+            let notifications = AppNotifications(
+                pendingNotificationDescriptorsProvider: { [] },
+                deliveredNotificationDescriptorsProvider: { [] },
+                notificationRequestScheduler: { request in
+                    scheduled.withLock { $0.append(request) }
+                }
+            )
+            let appState = AppState.test(
+                client: nil,
+                notifications: notifications,
+                runtimeClientFactory: { _, _, _, _ in client },
+                runtimeStarter: { _ in },
+                runtimeCloser: { _ in }
+            )
+            notifications.configure(appState: appState)
+            let route = LocalNotificationRoute(
+                accountRef: "account-a",
+                groupIdHex: "group-a",
+                notificationKey: "notif-action",
+                messageIdHex: "msg-1"
+            )
+
+            struct ActionFailure: Error {}
+            let enteredAction = TestLatch()
+            let releaseAction = TestLatch()
+            defer { releaseAction.signal() }
+
+            // Start a background action (no active scene reported), then complete chat
+            // deletion while it is still running before it fails.
+            let actionTask = Task { @MainActor in
+                await appState.runNotificationAction(
+                    route: route,
+                    failureTitle: "Reply not sent",
+                    backgroundTimeRemaining: { 30 },
+                    makeBackgroundTask: { _, _ in
+                        BackgroundRuntimeSuspensionTask(
+                            name: "test",
+                            onExpiration: {},
+                            beginBackgroundTask: { _, _ in UIBackgroundTaskIdentifier(rawValue: 1) },
+                            endBackgroundTask: { _ in }
+                        )
+                    }
+                ) { _, _ in
+                    enteredAction.signal()
+                    try await releaseAction.wait()
+                    throw ActionFailure()
+                }
+            }
+            try await enteredAction.wait()
+
+            await notifications.removeNotifications(
+                forGroupIdHex: route.groupIdHex,
+                accountRef: route.accountRef
+            )
+            releaseAction.signal()
+            await actionTask.value
+
+            #expect(scheduled.withLock { $0.isEmpty })
+            #expect(appState.toastState.activeToast == nil)
+
+            // Control: when the chat is NOT deleted during a failing action, the
+            // failure notification is still posted normally.
+            await appState.runNotificationAction(
+                route: route,
+                failureTitle: "Reply not sent",
+                backgroundTimeRemaining: { 30 },
+                makeBackgroundTask: { _, _ in
+                    BackgroundRuntimeSuspensionTask(
+                        name: "test",
+                        onExpiration: {},
+                        beginBackgroundTask: { _, _ in UIBackgroundTaskIdentifier(rawValue: 2) },
+                        endBackgroundTask: { _ in }
+                    )
+                }
+            ) { _, _ in
+                throw ActionFailure()
+            }
+            #expect(scheduled.withLock { $0.count } == 1)
         }
     }
 

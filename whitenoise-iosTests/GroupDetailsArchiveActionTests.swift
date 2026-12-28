@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import UserNotifications
 @testable import whitenoise_ios
 @testable import MarmotKit
 
@@ -1492,6 +1493,119 @@ struct GroupDetailsArchiveActionTests {
         #expect(deleteRequested)
         #expect(dismissed)
         #expect(model.actionError == nil)
+    }
+
+    @Test func deleteLocalEstablishesCleanupOwnershipBeforeMediaPurgeFinishes() async throws {
+        let accountIdHex = "1111111111111111111111111111111111111111111111111111111111111111"
+        let groupIdHex = "group-recreate-during-purge"
+        var now: TimeInterval = 10
+        let pendingStore = Mutex<[String: UNNotificationRequest]>([:])
+        let deliveredStore = Mutex<[String: UNNotificationRequest]>([:])
+        let enteredPurge = TestLatch()
+        let releasePurge = TestLatch()
+
+        let notifications = AppNotifications(
+            pendingNotificationDescriptorsProvider: {
+                pendingStore.withLock { $0.values.map(DeliveredNotificationDescriptor.init(request:)) }
+            },
+            deliveredNotificationDescriptorsProvider: {
+                deliveredStore.withLock { $0.values.map(DeliveredNotificationDescriptor.init(request:)) }
+            },
+            pendingNotificationRequestsRemover: { ids in
+                pendingStore.withLock { store in
+                    for id in ids { store.removeValue(forKey: id) }
+                }
+            },
+            deliveredNotificationIdentifiersRemover: { ids in
+                deliveredStore.withLock { store in
+                    for id in ids { store.removeValue(forKey: id) }
+                }
+            },
+            notificationRequestScheduler: { request in
+                pendingStore.withLock { $0[request.identifier] = request }
+                deliveredStore.withLock { $0[request.identifier] = request }
+            },
+            notificationClock: { now }
+        )
+
+        let appState = AppState.test(notifications: notifications)
+        notifications.configure(appState: appState)
+        appState.accountStore.accounts = [
+            AccountSummaryFfi(
+                label: "account-a",
+                accountIdHex: accountIdHex,
+                localSigning: true,
+                externalSigning: false,
+                signedOut: false,
+                running: true,
+                unlinked: false
+            ),
+        ]
+        appState.activeAccountRef = "account-a"
+
+        func makeUpdate(_ id: String) -> NotificationUpdateFfi {
+            NotificationUpdateFfi(
+                notificationKey: id,
+                conversationKey: "chat",
+                trigger: .newMessage,
+                accountRef: "account-a",
+                accountIdHex: accountIdHex,
+                groupIdHex: groupIdHex,
+                groupName: "Team",
+                isDm: false,
+                isMention: false,
+                messageIdHex: id,
+                sender: NotificationUserFfi(accountIdHex: "sender", displayName: "Alice", pictureUrl: nil),
+                receiver: NotificationUserFfi(accountIdHex: accountIdHex, displayName: "Me", pictureUrl: nil),
+                previewText: "Hi",
+                reactionEmoji: nil,
+                reactedToPreview: nil,
+                timestampMs: 1,
+                isFromSelf: false
+            )
+        }
+
+        await notifications.present(update: makeUpdate("msg-old"))
+        let oldID = try #require(deliveredStore.withLock { Array($0.keys).first })
+
+        let conversation = ConversationViewModel(
+            appState: appState,
+            group: archiveTestGroup(
+                groupIdHex: groupIdHex,
+                archived: false,
+                selfMembership: .left,
+                leaveRequestPending: false
+            )
+        )
+        let marmot = GroupDetailsMarmotDouble()
+        let model = groupDetailsModel(marmot: marmot)
+        model.conversation = conversation
+        marmot.deleteGroupLocalWithCallback = { _, _, onDeleted in
+            onDeleted()
+            enteredPurge.signal()
+            try await releasePurge.wait()
+            return true
+        }
+
+        var dismissed = false
+        let deleteTask = Task { @MainActor in
+            await model.deleteLocal(using: appState, dismiss: { dismissed = true })
+        }
+        try await enteredPurge.wait()
+
+        // While decrypted-media purge is still paused, the recreated chat receives
+        // a fresh notification; it gets a new cleanup-stamped identifier and survives.
+        now = 25
+        await notifications.present(update: makeUpdate("msg-fresh"))
+        let freshID = try #require(pendingStore.withLock { Array($0.keys).first { $0 != oldID } })
+        #expect(freshID != oldID)
+
+        releasePurge.signal()
+        await deleteTask.value
+
+        #expect(dismissed)
+        #expect(deliveredStore.withLock { Set($0.keys) } == [freshID])
+        #expect(pendingStore.withLock { Set($0.keys) } == [freshID])
     }
 }
 

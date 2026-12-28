@@ -80,6 +80,53 @@ struct ForegroundNotificationBatchTests {
         #expect(batch.schedule(presentation("1", group: "overflow"), now: 0, previewMode: .generic).delay == 0)
         #expect(batch.cancel(account: "a").count == ForegroundNotificationBatch.maximumConversations)
     }
+
+    @Test func cleanupStampsIsolateBatchIdentifiersAcrossDeletionsAndSessions() {
+        var batch = ForegroundNotificationBatch()
+        let initial = batch.schedule(presentation("1"), now: 0, previewMode: .senderAndMessage)
+        let gen1 = ConversationCleanupStamp(sessionID: "session-a", generation: 1)
+        let gen2 = ConversationCleanupStamp(sessionID: "session-a", generation: 2)
+        let otherSession = ConversationCleanupStamp(sessionID: "session-b", generation: 1)
+
+        let afterFirstDelete = batch.schedule(
+            presentation("2"),
+            now: 0.2,
+            previewMode: .senderAndMessage,
+            cleanupStamp: gen1
+        )
+        let coalesced = batch.schedule(
+            presentation("3"),
+            now: 0.4,
+            previewMode: .senderAndMessage,
+            cleanupStamp: gen1
+        )
+        #expect(afterFirstDelete.presentation.identifier != initial.presentation.identifier)
+        #expect(afterFirstDelete.presentation.identifier.hasPrefix("foreground-chat:"))
+        #expect(coalesced.presentation.identifier == afterFirstDelete.presentation.identifier)
+        #expect(coalesced.presentation.body == L10n.plural("%lld new messages", Int64(2)))
+        #expect(batch.cancel(account: "a", group: "g") == [afterFirstDelete.presentation.identifier])
+
+        let afterSecondDelete = batch.schedule(
+            presentation("4"),
+            now: 0.6,
+            previewMode: .senderAndMessage,
+            cleanupStamp: gen2
+        )
+        let nextLaunch = batch.schedule(
+            presentation("5"),
+            now: 0.8,
+            previewMode: .senderAndMessage,
+            cleanupStamp: otherSession
+        )
+        #expect(
+            Set([
+                initial.presentation.identifier,
+                afterFirstDelete.presentation.identifier,
+                afterSecondDelete.presentation.identifier,
+                nextLaunch.presentation.identifier,
+            ]).count == 4
+        )
+    }
 }
 
 @MainActor
