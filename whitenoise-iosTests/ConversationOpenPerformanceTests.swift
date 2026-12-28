@@ -51,13 +51,15 @@ struct ConversationOpenPerformanceTests {
 
     @Test func emptyContentCountsButLoadingAndUnsettledContentDoNot() {
         #expect(ConversationOpenPerformance.localContentVisible(height: 200, hasWindow: true,
-            loading: false, empty: true, positionSettled: false))
+            loading: false, empty: .empty, positionSettled: false))
         #expect(!ConversationOpenPerformance.localContentVisible(height: 200, hasWindow: false,
-            loading: false, empty: true, positionSettled: false))
+            loading: false, empty: .empty, positionSettled: false))
         #expect(!ConversationOpenPerformance.localContentVisible(height: 200, hasWindow: true,
-            loading: true, empty: true, positionSettled: false))
+            loading: true, empty: .loading, positionSettled: false))
         #expect(!ConversationOpenPerformance.localContentVisible(height: 200, hasWindow: true,
-            loading: false, empty: false, positionSettled: false))
+            loading: false, empty: .lookingForOlder, positionSettled: false))
+        #expect(!ConversationOpenPerformance.localContentVisible(height: 200, hasWindow: true,
+            loading: false, empty: nil, positionSettled: false))
     }
 
     @Test func authoritativeUnavailableIsTerminalAndHiddenComposerWaits() {

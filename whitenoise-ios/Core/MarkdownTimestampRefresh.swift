@@ -16,6 +16,17 @@ final class MarkdownTimestampRenderClock {
     @ObservationIgnored nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private let notificationCenter: NotificationCenter
 
+    @ObservationIgnored private var systemTimeFormatter: DateFormatter?
+
+    func shortTime(_ date: Date, formatters: RelativeTimeFormatters? = nil) -> String {
+        // Observe the format even on a hit. Resolve the system hour cycle once per change.
+        _ = formatGeneration
+        if let systemTimeFormatter { return systemTimeFormatter.string(from: date) }
+        let formatter = (formatters ?? .shared).shortTimeFormatter(locale: .autoupdatingCurrent)
+        systemTimeFormatter = formatter
+        return formatter.string(from: date)
+    }
+
     static let formatNotifications: [Notification.Name] = [
         NSLocale.currentLocaleDidChangeNotification,
         .NSSystemTimeZoneDidChange,
@@ -55,6 +66,7 @@ final class MarkdownTimestampRenderClock {
 
     /// Locale, time zone or language changed: every rendering may differ.
     func invalidateFormat() {
+        systemTimeFormatter = nil
         formatGeneration &+= 1
         generation &+= 1
     }

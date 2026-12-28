@@ -13,6 +13,11 @@ final class ChatListProjectionDouble: ChatListProjectionClient {
         return nil
     }
 
+    var presentedList: @MainActor (_ accountRef: String, _ includeArchived: Bool) async throws -> PresentedChatListSnapshotFfi = { _, _ in
+        Issue.record("unexpected complete chat list read")
+        throw CancellationError()
+    }
+
     var openWindow: @MainActor (_ accountRef: String, _ view: ChatListViewFfi) async throws -> any ChatListWindowFeed = { _, _ in
         Issue.record("unexpected chat-list window open")
         throw CancellationError()
@@ -30,6 +35,10 @@ final class ChatListProjectionDouble: ChatListProjectionClient {
 
     func presentedChatListRow(accountRef: String, groupIdHex: String) async throws -> PresentedChatRowFfi? {
         try await presentedRow(accountRef, groupIdHex)
+    }
+
+    func presentedChatList(accountRef: String, includeArchived: Bool) async throws -> PresentedChatListSnapshotFfi {
+        try await presentedList(accountRef, includeArchived)
     }
 
     func openChatListWindowFeed(accountRef: String, view: ChatListViewFfi) async throws -> any ChatListWindowFeed {

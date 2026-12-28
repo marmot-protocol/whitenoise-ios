@@ -35,6 +35,21 @@ struct ChatsListProjectionTests {
         #expect(try await viewModel.incomingFileDestinations() == nil)
     }
 
+    /// The Send To list also offers chats the chat list hasn't loaded.
+    @Test func aChatThatIsNotLoadedShowsItsPictureInTheSendToList() async throws {
+        let (viewModel, projection, appState) = try await boundChatList(rows: [])
+        var all = presentedChatSnapshot([chatListRow(groupIdHex: hex("a1"), archived: true, title: "Hiking")])
+        all.rows[0].avatarAsset = AvatarAssetFfi(
+            target: "target", reference: "reference", availability: .ready, acquisition: nil,
+            contentRevision: 1, byteCount: 10)
+        projection.presentedList = { _, _ in all }
+
+        let destinations = try #require(try await viewModel.incomingFileDestinations())
+
+        #expect(destinations.items.map(\.avatarAsset) == all.rows.map(\.avatarAsset))
+        withExtendedLifetime(appState) {}
+    }
+
     @Test func projectedRowsDriveActiveArchivedUnreadAndOrdering() throws {
         let viewModel = ChatsListViewModel(appState: AppState.test())
         let older = chatListRow(

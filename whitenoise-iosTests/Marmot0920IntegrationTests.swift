@@ -53,7 +53,7 @@ struct Marmot0920IntegrationTests {
         #expect(GroupRecoveryModel.hasContent(status: quiet, errorMessage: nil, syncParked: false, hasCommitRefusal: true))
     }
 
-    @Test func visibilityTimingNeedsConsentAndLayoutAndSurvivesLocalIDReplacement() async throws {
+    @Test func visibilityTimingNeedsConsentAndLayout() async throws {
         var now: UInt64 = 1_000_000
         let tracker = MessageVisibilityPerformance(capacity: 2, now: { now })
         let recorder = ProductAnalyticsRecorder()
@@ -64,10 +64,9 @@ struct Marmot0920IntegrationTests {
         tracker.begin(rowID: "local", operation: .outboundMessageVisible, ticket: recorder.ticket())
         now += 5_000_000
         tracker.begin(rowID: "local", operation: .outboundMessageVisible, ticket: recorder.ticket())
-        tracker.move(from: "local", to: "durable")
-        let sample = try #require(tracker.takeVisible(["durable"]).first)
+        let sample = try #require(tracker.takeVisible(["local"]).first)
         #expect(sample.milliseconds == 5)
-        #expect(tracker.takeVisible(["durable"]).isEmpty)
+        #expect(tracker.takeVisible(["local"]).isEmpty)
         await recorder.recordPerformance(sample.operation, milliseconds: sample.milliseconds, ticket: sample.ticket)?.value
         #expect(durations.withLock { $0 } == [5])
         tracker.begin(rowID: "already-visible", operation: .outboundMessageVisible, ticket: recorder.ticket())

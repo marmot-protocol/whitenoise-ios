@@ -38,8 +38,6 @@ nonisolated struct ProductAnalyticsBuildConfig: Equatable, Sendable {
         )
     }
 
-    var operatorDisplayName: String { operatorLabel == "white_noise" ? "White Noise" : operatorLabel }
-
     var localizedRetentionDisclosure: String? {
         switch retentionDisclosure {
         case "Usage analytics are scheduled for automatic deletion after 180 days.":

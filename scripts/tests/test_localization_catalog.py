@@ -436,14 +436,18 @@ class InfoPlistCatalogTests(FixtureCase):
 class RepositoryCatalogTests(unittest.TestCase):
     """The committed catalogs pass; deliberately broken copies fail."""
 
-    def setUp(self):
-        self.shared = json.loads((ROOT / "Shared/Localizable.xcstrings").read_text(encoding="utf-8"))
-        self.infoplist = json.loads((ROOT / "whitenoise-ios/InfoPlist.xcstrings").read_text(encoding="utf-8"))
+    @classmethod
+    def setUpClass(cls):
+        cls.shared = json.loads((ROOT / "Shared/Localizable.xcstrings").read_text(encoding="utf-8"))
+        cls.infoplist = json.loads((ROOT / "whitenoise-ios/InfoPlist.xcstrings").read_text(encoding="utf-8"))
 
-    def broken(self, mutate):
-        shared = copy.deepcopy(self.shared)
-        mutate(shared["strings"])
-        return CHECK.check_strings_catalog(shared)
+    def broken(self, mutate, *, clone_keys=()):
+        strings = dict(self.shared["strings"])
+        for key in clone_keys:
+            if key in strings:
+                strings[key] = copy.deepcopy(strings[key])
+        mutate(strings)
+        return CHECK.check_strings_catalog({**self.shared, "strings": strings})
 
     def test_repository_catalogs_pass(self):
         self.assertEqual(CHECK.check_repo(ROOT), [])
@@ -454,7 +458,7 @@ class RepositoryCatalogTests(unittest.TestCase):
                 localization.pop("substitutions", None)
                 localization.pop("variations", None)
                 localization["stringUnit"] = {"state": "translated", "value": "%lld"}
-        errors = self.broken(flatten)
+        errors = self.broken(flatten, clone_keys=("%lld members",))
         self.assertIn("en: '%lld members' needs plural variations", errors)
         self.assertIn("de: '%lld members' needs plural variations", errors)
 
@@ -464,33 +468,34 @@ class RepositoryCatalogTests(unittest.TestCase):
     def test_sign_in_left_in_english_breaks_its_pin(self):
         def english(strings):
             strings["Sign In"]["localizations"]["de"]["stringUnit"]["value"] = "Sign In"
-        errors = self.broken(english)
+        errors = self.broken(english, clone_keys=("Sign In",))
         self.assertIn("de: 'Sign In' is 'Sign In', pinned 'Anmelden'", errors)
 
     def test_any_key_left_as_english_copy_fails(self):
         def english(strings):
             strings["Playback speed"]["localizations"]["tr"]["stringUnit"]["value"] = "Playback speed"
-        self.assertIn("tr: 'Playback speed' still shows the English copy", self.broken(english))
+        self.assertIn("tr: 'Playback speed' still shows the English copy", self.broken(english, clone_keys=("Playback speed",)))
 
     def test_specifier_type_swap_in_a_real_entry_fails(self):
         def swap(strings):
             strings["%1$lld of %2$lld"]["localizations"]["de"]["stringUnit"]["value"] = "%1$lld von %2$@"
         self.assertIn("de: specifiers ['%1$lld', '%2$@'] for '%1$lld of %2$lld' expect ['%1$lld', '%2$lld']",
-                      self.broken(swap))
+                      self.broken(swap, clone_keys=("%1$lld of %2$lld",)))
 
     def test_broken_russian_plural_and_missing_locale_fail(self):
         def damage(strings):
             strings["%lld members"]["localizations"]["ru"]["substitutions"]["count"]["variations"]["plural"].pop("few")
             del strings["Settings"]["localizations"]["fr"]
-        errors = self.broken(damage)
+        errors = self.broken(damage, clone_keys=("%lld members", "Settings"))
         self.assertIn("ru: '%lld members' needs one/few/many/other plural forms", errors)
         self.assertIn("fr: missing localization for 'Settings'", errors)
 
     def test_broken_infoplist_catalog_fails(self):
-        broken = copy.deepcopy(self.infoplist)
-        broken["strings"]["NSMicrophoneUsageDescription"]["localizations"]["tr"]["stringUnit"]["value"] = ""
-        del broken["strings"]["CFBundleName"]
-        self.assertEqual(CHECK.check_infoplist_catalog(broken), [
+        strings = dict(self.infoplist["strings"])
+        strings["NSMicrophoneUsageDescription"] = copy.deepcopy(strings["NSMicrophoneUsageDescription"])
+        strings["NSMicrophoneUsageDescription"]["localizations"]["tr"]["stringUnit"]["value"] = ""
+        del strings["CFBundleName"]
+        self.assertEqual(CHECK.check_infoplist_catalog({**self.infoplist, "strings": strings}), [
             "missing required InfoPlist key CFBundleName",
             "tr: empty InfoPlist value for NSMicrophoneUsageDescription",
         ])

@@ -24,7 +24,8 @@ final class ToastState {
     private struct QueuedToast {
         let toast: Toast
         let accountID: String
-        let change: DiscardedChange
+        /// Nil for a notice with nothing to acknowledge.
+        let change: DiscardedChange?
         let onSeen: @MainActor () -> Void
     }
 
@@ -45,7 +46,18 @@ final class ToastState {
         onSeen: @escaping @MainActor () -> Void
     ) {
         let change = DiscardedChange(groupID: groupID, commitID: commitID)
-        queued.append(QueuedToast(toast: toast, accountID: accountID, change: change, onSeen: onSeen))
+        enqueue(QueuedToast(toast: toast, accountID: accountID, change: change, onSeen: onSeen))
+    }
+
+    /// Shows a notice with nothing to acknowledge after the ones before it.
+    @MainActor
+    func enqueue(_ toast: Toast, accountID: String) {
+        enqueue(QueuedToast(toast: toast, accountID: accountID, change: nil, onSeen: {}))
+    }
+
+    @MainActor
+    private func enqueue(_ entry: QueuedToast) {
+        queued.append(entry)
         if activeToast == nil { showNext() }
     }
 
@@ -53,10 +65,10 @@ final class ToastState {
     @discardableResult
     func discardQueued(forAccount accountID: String) -> [DiscardedChange] {
         var discarded: [DiscardedChange] = []
-        if let activeEntry, activeEntry.accountID == accountID {
-            discarded.append(activeEntry.change)
+        if let activeEntry, activeEntry.accountID == accountID, let change = activeEntry.change {
+            discarded.append(change)
         }
-        discarded += queued.filter { $0.accountID == accountID }.map(\.change)
+        discarded += queued.filter { $0.accountID == accountID }.compactMap(\.change)
         queued.removeAll { $0.accountID == accountID }
         guard activeEntry?.accountID == accountID else { return discarded }
         toastDismissTask?.cancel()

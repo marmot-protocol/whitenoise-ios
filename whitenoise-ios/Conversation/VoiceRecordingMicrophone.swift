@@ -42,6 +42,7 @@ nonisolated struct VoiceRecordingMicrophone: Sendable {
                 completion.finished ? VoiceRecordingLimit.maxDurationSeconds : recorder.currentTime
             }
             return VoiceRecordingTake(
+                isRecording: { recorder.isRecording },
                 meter: {
                     recorder.updateMeters()
                     return (elapsed(), recorder.averagePower(forChannel: 0))
@@ -66,6 +67,9 @@ private nonisolated final class VoiceRecorderCompletion: NSObject, AVAudioRecord
 
 /// A voice recording in progress.
 struct VoiceRecordingTake {
+    /// False once the recorder has stopped by itself. iOS doesn't announce it
+    /// when a call or another app takes the microphone.
+    var isRecording: @MainActor () -> Bool
     /// Refreshes the meters, then returns the elapsed time and the average
     /// power in dBFS.
     var meter: @MainActor () -> (seconds: TimeInterval, averagePower: Float)

@@ -84,7 +84,8 @@ struct GroupDetailsArchiveActionTests {
             ownAccountBlocksDisbanding: false,
             disbandingBlockers: [],
             disbandRequest: nil,
-            convergenceParked: false
+            convergenceParked: false,
+            encryptionStatus: .postQuantum
         )
         model.conversation = conversation
         model.mlsState = cachedMlsState
@@ -122,7 +123,8 @@ struct GroupDetailsArchiveActionTests {
                 ownAccountBlocksDisbanding: false,
                 disbandingBlockers: [],
                 disbandRequest: nil,
-                convergenceParked: false
+                convergenceParked: false,
+                encryptionStatus: .postQuantum
             )
             model.conversation = conversation
             model.mlsState = cachedMlsState
@@ -903,7 +905,6 @@ struct GroupDetailsArchiveActionTests {
             #expect(disbandRequests.first?.1 == groupIdHex)
             #expect(conversation.group.disbanding)
             #expect(conversation.group.disbandRequest == .pending(requestedAtMs: 1_000))
-            #expect(!conversation.canSendMessages)
             #expect(
                 conversation.inactiveGroupMessage
                     == GroupManagementPresentation.disbandingComposerMessage

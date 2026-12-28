@@ -388,10 +388,7 @@ struct MessageSemanticsTests {
             sourceEpoch: 42
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false))
         let item = try #require(viewModel.timeline.first)
         // Row-resolved references arrive already ordered (Marmot preserves imeta order).
         viewModel.timelineStore.replaceMediaReferences([firstReference, secondReference], forMessageId: messageId)
@@ -421,10 +418,7 @@ struct MessageSemanticsTests {
         let replacementReference = encryptedMediaReference(fileName: "replacement.jpg", plaintextByte: "32", ciphertextByte: "42", sourceEpoch: 42)
         let otherReference = encryptedMediaReference(fileName: "other.jpg", plaintextByte: "33", ciphertextByte: "43", sourceEpoch: 42)
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [record, otherRecord], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [record, otherRecord], hasMoreBefore: false, hasMoreAfter: false))
         let item = try #require(viewModel.timeline.first { $0.id == "msg:\(messageId)" })
         let otherItem = try #require(viewModel.timeline.first { $0.id == "msg:\(otherMessageId)" })
         viewModel.timelineStore.replaceMediaReferences([firstReference], forMessageId: messageId)
@@ -456,10 +450,7 @@ struct MessageSemanticsTests {
             timelineAt: 1
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false))
         let item = try #require(viewModel.timeline.first)
         let buildCountAfterProjection = counter.mediaBuilds
 
@@ -494,19 +485,13 @@ struct MessageSemanticsTests {
             localData: Data([0xDE, 0xAD, 0xBE, 0xEF])
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false))
         let item = try #require(viewModel.timeline.first)
         viewModel.timelineStore.replaceMediaReferences([listedReference], forMessageId: messageId)
         #expect(viewModel.mediaItems(for: item).map(\.fileName) == ["listed.jpg"])
 
         viewModel.timelineStore.mediaProjections.setPending([pending], forRowId: item.id)
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [record], hasMoreBefore: false, hasMoreAfter: false))
 
         #expect(viewModel.mediaItems(for: item) == [pending])
     }

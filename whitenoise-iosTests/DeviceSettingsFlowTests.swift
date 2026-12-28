@@ -269,7 +269,6 @@ struct DeviceSettingsFlowTests {
         try checkpointStore.save(AppReviewDemoCheckpoint(
             originalAccountRef: "alice",
             originalAccountIdHex: hex("aa"),
-            initialAccountRefs: ["alice"],
             groupIdHex: hex("11"),
             completed: true
         ))

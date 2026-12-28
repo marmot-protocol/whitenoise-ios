@@ -45,4 +45,34 @@ struct WNIdentityPaletteTests {
         #expect(WNAvatarMonogram.initial(for: "李 明") == "李")
         #expect(WNAvatarMonogram.initial(for: "  ") == "?")
     }
+
+    @Test func cachedResolvedNameColorsMatchFreshComputationAcrossTraits() {
+        func rgba(_ color: UIColor) -> (CGFloat, CGFloat, CGFloat, CGFloat) {
+            var r: CGFloat = 0
+            var g: CGFloat = 0
+            var b: CGFloat = 0
+            var a: CGFloat = 0
+            color.getRed(&r, green: &g, blue: &b, alpha: &a)
+            return (r, g, b, a)
+        }
+
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            for contrast in [UIAccessibilityContrast.normal, .high] {
+                for level in [UIUserInterfaceLevel.base, .elevated] {
+                    let traits = UITraitCollection {
+                        $0.userInterfaceStyle = style
+                        $0.accessibilityContrast = contrast
+                        $0.userInterfaceLevel = level
+                    }
+                    for index in 0..<WNIdentityPalette.paletteCount {
+                        let expected = rgba(WNIdentityPalette.computeAccessibleNameColor(at: index, traits: traits))
+                        let first = rgba(WNIdentityPalette.resolvedNameColor(at: index, traits: traits))
+                        let second = rgba(WNIdentityPalette.resolvedNameColor(at: index, traits: traits))
+                        #expect(first == expected)
+                        #expect(second == expected)
+                    }
+                }
+            }
+        }
+    }
 }

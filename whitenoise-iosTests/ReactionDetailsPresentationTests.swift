@@ -4,6 +4,7 @@ import Testing
 @testable import MarmotKit
 
 struct ReactionDetailsPresentationTests {
+    @MainActor
     @Test func groupsMultipleReactionsPerUserAndFiltersByEmoji() {
         let alice = String(repeating: "11", count: 32)
         let bob = String(repeating: "22", count: 32)
@@ -18,14 +19,8 @@ struct ReactionDetailsPresentationTests {
             userReactions: []
         )
 
-        let details = ConversationViewModel.reactionDetails(
-            for: target,
-            summary: summary,
-            optimisticRemovals: [],
-            optimisticRecords: [:],
-            deletedMessageIds: [],
-            me: bob
-        )
+        let details = ConversationReactionProjectionCache().preparedDetails(
+            conversationReactions(summary, viewer: bob), target: target, me: bob)
 
         #expect(details.groups.map(\.emoji) == ["👍", "🔥", "😂"])
         #expect(details.groups.map(\.count) == [2, 1, 1])
@@ -44,6 +39,7 @@ struct ReactionDetailsPresentationTests {
         #expect(thumbsUpUsers.allSatisfy { $0.emojis == ["👍"] })
     }
 
+    @MainActor
     @Test func senderDetailsUseTheSameOptimisticOverlayAsBubbleTallies() {
         let me = String(repeating: "11", count: 32)
         let other = String(repeating: "22", count: 32)
@@ -64,19 +60,13 @@ struct ReactionDetailsPresentationTests {
             receivedAt: 10
         )
 
-        let details = ConversationViewModel.reactionDetails(
-            for: target,
-            summary: summary,
-            optimisticRemovals: [ReactionRemoval(
-                targetMessageIdHex: target,
-                emoji: "👍",
-                sender: me
-            )],
-            optimisticRecords: ["optimistic-reaction": optimistic],
-            deletedMessageIds: [],
-            me: me
-        )
+        let cache = ConversationReactionProjectionCache()
+        cache.insertRemoval(ReactionRemoval(targetMessageIdHex: target, emoji: "👍", sender: me))
+        cache.setRecord(optimistic, forKey: optimistic.messageIdHex)
+        let window = conversationReactions(summary, viewer: me)
+        let details = cache.preparedDetails(window, target: target, me: me)
 
+        #expect(details.tallies == cache.preparedTallies(window, target: target, me: me))
         #expect(details.tallies == [
             ConversationViewModel.ReactionTally(emoji: "👍", count: 1, mine: false),
             ConversationViewModel.ReactionTally(emoji: "🔥", count: 1, mine: true),

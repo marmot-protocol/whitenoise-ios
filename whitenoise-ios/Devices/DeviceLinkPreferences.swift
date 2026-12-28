@@ -33,4 +33,9 @@ nonisolated enum PostLinkChatsNoticeDismissal {
         stored.append(key)
         defaults.set(stored, forKey: storageKey)
     }
+
+    static func clear(accountIdHex: String, defaults: UserDefaults) {
+        guard !accountIdHex.isEmpty, let stored = defaults.stringArray(forKey: storageKey) else { return }
+        defaults.set(stored.filter { !$0.hasPrefix("\(accountIdHex):") }, forKey: storageKey)
+    }
 }

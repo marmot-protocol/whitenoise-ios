@@ -20,7 +20,7 @@ struct EmojiSetImage<Placeholder: View>: View {
     @State private var loaded: (id: LoadID, image: UIImage)?
     @State private var failed: Attempt?
     @State private var retryCount = 0
-    @State private var retryScope: EmojiSetScope?
+    @State private var retryScope: LibraryScope?
 
     private struct LoadID: Equatable {
         let source: EmojiSetImageStore.Source

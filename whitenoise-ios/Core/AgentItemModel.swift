@@ -1224,6 +1224,9 @@ nonisolated struct AgentRequestPayload: Equatable, Sendable {
     let kind: UInt64
     let tags: [[String]]
     let content: String
+    /// The only accounts that may receive a secret answer (hex pubkeys, the
+    /// sender's included). MDK sends nothing if anyone else is in the chat.
+    var onlyToMembers: [String]?
 
     /// The target agent account key named by this kind-1202 request's single `p` tag.
     var targetAgentPubkeyHex: String? {

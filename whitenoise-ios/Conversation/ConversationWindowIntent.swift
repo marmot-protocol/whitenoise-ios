@@ -37,6 +37,14 @@ enum ConversationWindowCommand: Equatable {
     case jump(String)
     case page(ConversationPageDirectionFfi)
 
+    /// The reader waits for it, and sending it again leads to the same window, unlike a second page.
+    var isNavigation: Bool {
+        switch self {
+        case .latest, .jump: true
+        case .anchor, .page: false
+        }
+    }
+
     func execute(on window: ConversationWindowSubscription, revision: ConversationWindowRevisionFfi) async throws -> ConversationWindowSnapshotFfi {
         switch self {
         case .anchor(let id): return try await window.setVisibleAnchor(revision: revision, messageIdHex: id, timeoutMs: 0)
@@ -47,7 +55,7 @@ enum ConversationWindowCommand: Equatable {
     }
 }
 
-/// A timeout/readiness error may follow admission; only Stale proves safe replay.
+/// A timeout/readiness error may follow admission; only Stale proves that a page is safe to replay.
 enum ConversationCommandResolution<Value> {
     case applied(Value)
     case rejected(any Error)
@@ -58,12 +66,15 @@ enum ConversationCommandResolution<Value> {
 @MainActor
 enum ConversationCommandRunner {
     static func run<Value>(
+        _ command: ConversationWindowCommand,
         isCurrent: () -> Bool,
         revision: () -> ConversationWindowRevisionFfi?,
         waitForUpdate: (ConversationWindowRevisionFfi) async -> Void,
         execute: (ConversationWindowRevisionFfi) async throws -> Value
     ) async -> ConversationCommandResolution<Value> {
-        for attempt in 0..<3 {
+        var staleAnswers = 0
+        var notReadyAnswers = 0
+        while true {
             guard !Task.isCancelled, isCurrent(), let current = revision() else { return .superseded }
             do {
                 let result = try await execute(current)
@@ -72,17 +83,23 @@ enum ConversationCommandRunner {
             } catch is CancellationError {
                 return .superseded
             } catch MarmotKitError.ConversationWindowStale {
-                if attempt == 2 { return .rejected(MarmotKitError.ConversationWindowStale) }
-                await waitForUpdate(current)
+                staleAnswers += 1
+                if staleAnswers == 3 { return .rejected(MarmotKitError.ConversationWindowStale) }
             } catch MarmotKitError.ConversationWindowTimedOut {
                 return .awaitingProjection(MarmotKitError.ConversationWindowTimedOut)
             } catch MarmotKitError.ConversationWindowNotReady {
-                return .awaitingProjection(MarmotKitError.ConversationWindowNotReady)
+                // MDK is busy with the account, for example syncing it. It runs the command when it is
+                // done, but only a new call learns how that ended. Sixty calls at most half a second
+                // apart are about the 30 seconds that MDK itself allows a command.
+                notReadyAnswers += 1
+                guard command.isNavigation, notReadyAnswers < 60 else {
+                    return .awaitingProjection(MarmotKitError.ConversationWindowNotReady)
+                }
             } catch {
                 return .rejected(error)
             }
+            await waitForUpdate(current)
         }
-        return .rejected(MarmotKitError.ConversationWindowStale)
     }
 }
 

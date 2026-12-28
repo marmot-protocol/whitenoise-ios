@@ -174,6 +174,7 @@ struct SettingsView: View {
                 + "\(appState.canUseLiveRuntime)/\(appState.deviceLinks.deviceSecurityRefreshToken)"
         ) {
             await refreshQuantumChatReadiness()
+            await appState.relayHealth.refresh(using: appState)
         }
         .task(id: supportRequestID) {
             guard supportRequestID != nil, let chatsViewModel else { return }
@@ -362,8 +363,15 @@ struct SettingsView: View {
                         NavigationLink {
                             destinationView(destination)
                         } label: {
-                            Label(destination.title, systemImage: destination.symbol)
-                                .foregroundStyle(SidebarPalette.label)
+                            HStack(spacing: 8) {
+                                Label(destination.title, systemImage: destination.symbol)
+                                    .foregroundStyle(SidebarPalette.label)
+                                if destination == .relays,
+                                   let severity = appState.relayHealth.activeHighestSeverity {
+                                    Spacer(minLength: 4)
+                                    relayStatusIndicator(severity)
+                                }
+                            }
                         }
                         .tag(SettingsRow.destination(destination))
                         .listRowBackground(destinationRowBackground(destination))
@@ -395,6 +403,24 @@ struct SettingsView: View {
         }
         .disabled(supportEntry.isLoading)
         .listRowBackground(rowBackground(.destination(.support)))
+    }
+
+    @ViewBuilder
+    private func relayStatusIndicator(_ severity: RelayWarningSeverityFfi) -> some View {
+        let symbol: String = switch severity {
+        case .critical: "exclamationmark.triangle.fill"
+        case .warning: "exclamationmark.circle.fill"
+        case .notice: "info.circle"
+        }
+        let tint: Color = switch severity {
+        case .critical: .red
+        case .warning: .orange
+        case .notice: .secondary
+        }
+        Image(systemName: symbol)
+            .font(.subheadline)
+            .foregroundStyle(tint)
+            .accessibilityLabel(RelayHealthPresentation.severityLabel(severity))
     }
 
     @ViewBuilder

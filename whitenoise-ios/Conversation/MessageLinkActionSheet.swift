@@ -5,7 +5,7 @@ struct MessageLinkActionSheet: View {
     let url: URL
     var displayHost: MarkdownLinkDisplayHostFfi?
     var confirmationReasons: [MarkdownLinkConfirmationReasonFfi] = []
-    let onOpen: () -> Void
+    var onOpen: (() -> Void)?
     let onCopy: () -> Void
     let onCancel: () -> Void
 
@@ -18,7 +18,8 @@ struct MessageLinkActionSheet: View {
                     MessageExternalLinkConfirmation.displayText(
                         for: url,
                         displayHost: displayHost,
-                        reasons: confirmationReasons
+                        reasons: confirmationReasons,
+                        allowsExternalOpen: onOpen != nil
                     )
                 )
                     .font(.subheadline)
@@ -27,11 +28,13 @@ struct MessageLinkActionSheet: View {
                     .padding(.horizontal)
 
                 VStack(spacing: 0) {
-                    Button(action: onOpen) {
-                        MessageLinkActionRow(title: L10n.string("Open Link"), systemImage: "safari")
+                    if let onOpen {
+                        Button(action: onOpen) {
+                            MessageLinkActionRow(title: L10n.string("Open Link"), systemImage: "safari")
+                        }
+                        Divider()
+                            .padding(.leading)
                     }
-                    Divider()
-                        .padding(.leading)
                     Button(action: onCopy) {
                         MessageLinkActionRow(title: L10n.string("Copy Link"), systemImage: "doc.on.doc")
                     }

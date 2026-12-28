@@ -127,4 +127,62 @@ struct TranscriptMessagePreviewTests {
         let unknown = try await TranscriptMessagePreview.sourceText(source) { _ in nil }
         #expect(unknown == source)
     }
+
+    @Test func collapsedCharacterBudgetMatchesJoinedExcerptAcrossBlockStructures() {
+        func referenceBudget(_ blocks: [MarkdownDisplayBlock], isExpanded: Bool = false) -> Int? {
+            MessageBodyCollapsePresentation.snippet(
+                blocks.flatMap { $0.textFields(for: .excerpt) }.joined(separator: "\n"),
+                isExpanded: isExpanded
+            )?.count
+        }
+
+        let shortBlocks: [MarkdownDisplayBlock] = [.paragraph(AttributedString("Hello world"))]
+        let exactCharBoundary: [MarkdownDisplayBlock] = [
+            .paragraph(AttributedString(String(repeating: "👩🏽‍💻", count: 900))),
+        ]
+        let charOverflow: [MarkdownDisplayBlock] = [
+            .paragraph(AttributedString(String(repeating: "a", count: 899))),
+            .paragraph(AttributedString("xy")),
+        ]
+        let twelveDividerLines: [MarkdownDisplayBlock] =
+            [.paragraph(AttributedString("Start"))]
+            + Array(repeating: .thematicBreak, count: 10)
+            + [.paragraph(AttributedString("End"))]
+        let thirteenDividerLines: [MarkdownDisplayBlock] =
+            [.paragraph(AttributedString("Start"))]
+            + Array(repeating: .thematicBreak, count: 11)
+            + [.paragraph(AttributedString("End"))]
+        let nestedBlocks: [MarkdownDisplayBlock] = [
+            .blockQuote([
+                .paragraph(AttributedString("q1\nq2\nq3\nq4")),
+                .list(items: [
+                    MarkdownDisplayListItem(marker: .bullet, blocks: [.paragraph(AttributedString("i1\ni2\ni3\ni4"))]),
+                    MarkdownDisplayListItem(marker: .bullet, blocks: [.codeBlock(AttributedString("c1\nc2\nc3\nc4\nc5"), language: "swift")]),
+                ], tight: true),
+            ]),
+        ]
+        let crAcrossBoundary: [MarkdownDisplayBlock] = [
+            .paragraph(AttributedString(String(repeating: "a", count: 899) + "\r")),
+            .paragraph(AttributedString("")),
+        ]
+        let crAcrossBoundaryOverflow: [MarkdownDisplayBlock] = [
+            .paragraph(AttributedString(String(repeating: "a", count: 899) + "\r")),
+            .paragraph(AttributedString("x")),
+        ]
+
+        let cases = [
+            shortBlocks,
+            exactCharBoundary,
+            charOverflow,
+            twelveDividerLines,
+            thirteenDividerLines,
+            nestedBlocks,
+            crAcrossBoundary,
+            crAcrossBoundaryOverflow,
+        ]
+        for blocks in cases {
+            #expect(MessageBodyCollapsePresentation.collapsedCharacterBudget(for: blocks) == referenceBudget(blocks))
+            #expect(MessageBodyCollapsePresentation.collapsedCharacterBudget(for: blocks, isExpanded: true) == nil)
+        }
+    }
 }

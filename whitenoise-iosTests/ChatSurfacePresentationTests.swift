@@ -116,20 +116,6 @@ struct ChatSurfacePresentationTests {
         #expect(!MessageMediaUploadPresentation.isUploading(pendingAudio, status: .failed))
     }
 
-    @Test func reactionSummaryCombinesEmojisAndTotalCount() throws {
-        let summary = try #require(ReactionSummaryPresentation.value(from: [
-            .init(emoji: "👍", count: 4, mine: false),
-            .init(emoji: "❤️", count: 3, mine: true),
-            .init(emoji: "😂", count: 2, mine: false),
-            .init(emoji: "😮", count: 1, mine: false),
-        ]))
-
-        #expect(summary.emojis == ["❤️", "👍", "😂"])
-        #expect(summary.totalCount == 10)
-        #expect(summary.mine)
-        #expect(ReactionSummaryPresentation.value(from: []) == nil)
-    }
-
     @Test func emojiSearchPrefersExactAndPrefixNames() {
         let entries = [
             EmojiCatalogEntry(emoji: "😂", name: "face with tears of joy", group: 0, keywords: ["laugh"]),
@@ -156,8 +142,8 @@ struct ChatSurfacePresentationTests {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         let rows = [
-            TimelineItem.systemEvent(id: "today", event: .groupCreated, timestamp: 86_400),
-            TimelineItem.systemEvent(id: "future", event: .rosterChanged, timestamp: 172_800)
+            timelineRow("today", at: 86_400),
+            timelineRow("future", at: 172_800)
         ]
         let today = cache.headingsProjection(for: rows, generation: 1, calendar: calendar, now: Date(timeIntervalSince1970: 86_400))
         #expect(today.orderedHeaderIDs == [rows[0].id])
@@ -173,9 +159,9 @@ struct ChatSurfacePresentationTests {
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         let locale = Locale(identifier: "en_US")
         let items = [
-            TimelineItem.systemEvent(id: "1", event: .groupCreated, timestamp: 86_400),
-            TimelineItem.systemEvent(id: "2", event: .rosterChanged, timestamp: 86_401),
-            TimelineItem.systemEvent(id: "3", event: .groupArchived, timestamp: 172_800),
+            timelineRow("1", at: 86_400),
+            timelineRow("2", at: 86_401),
+            timelineRow("3", at: 172_800),
         ]
 
         let first = cache.headingsProjection(for: items, generation: 1, calendar: calendar, locale: locale)
@@ -602,6 +588,39 @@ struct ChatSurfacePresentationTests {
         #expect(apple.url.host == "maps.apple.com")
     }
 
+    @Test func sharedLocationFastRejectMatchesCanonicalParsingOnEdgeInputs() throws {
+        let upperGoogle = try #require(SharedLocationText.location(
+            from: "  \n\tHTTPS://WWW.GOOGLE.COM/maps/search/?api=1&query=9.076500%2C7.398600 \n"
+        ))
+        #expect(upperGoogle.latitude == 9.0765)
+        #expect(upperGoogle.longitude == 7.3986)
+
+        let encodedPath = try #require(SharedLocationText.location(
+            from: "https://www.google.com/%6Daps/search/?api=1&query=9.076500%2C7.398600"
+        ))
+        #expect(encodedPath.latitude == upperGoogle.latitude)
+        #expect(encodedPath.longitude == upperGoogle.longitude)
+
+        let appleNoSlash = try #require(SharedLocationText.location(
+            from: "\u{00A0}HTTPS://MAPS.APPLE.COM?ll=-33.856800,151.215300"
+        ))
+        #expect(appleNoSlash.latitude == -33.8568)
+        #expect(appleNoSlash.longitude == 151.2153)
+
+        for rejected in [
+            "",
+            "ok",
+            "😀",
+            "こんにちは",
+            "http://www.google.com/maps/search/?api=1&query=9.0%2C7.0",
+            "http://maps.apple.com/?ll=9.0,7.0",
+            "https://maps.apple.com.evil.example/?ll=9.0,7.0",
+            "https://example.com/maps/search/?api=1&query=9.0%2C7.0",
+        ] {
+            #expect(SharedLocationText.location(from: rejected) == nil)
+        }
+    }
+
     @Test func sharedLocationRejectsNonCanonicalOrInvalidMapURLs() {
         let invalidValues = [
             "Meet here: https://www.google.com/maps/search/?api=1&query=9.0%2C7.0",
@@ -616,5 +635,72 @@ struct ChatSurfacePresentationTests {
         for value in invalidValues {
             #expect(SharedLocationText.location(from: value) == nil)
         }
+    }
+
+    @Test(arguments: [CGFloat(320), CGFloat(200)])
+    func transcriptAlignsAvatarWithSurfaceAndKeepsOutgoingBubblesTrailing(width: CGFloat) async throws {
+        var frames = [String: CGRect]()
+        let limit: CGFloat = 160
+        let lane: CGFloat = 32
+        func block(_ name: String, width: CGFloat? = nil, height: CGFloat) -> some View {
+            Color.clear.frame(width: width, height: height)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("transcript")) } action: {
+                    frames[name] = $0
+                }
+        }
+        func row(mine: Bool) -> some View {
+            MessageBubbleChromeLayout(isFromMe: mine) {
+                block(mine ? "outgoing" : "incoming", height: 48)
+                block("metadata", height: 12)
+            }
+            .modifier(TranscriptLine(
+                showsSenderIdentity: !mine, mine: mine, oppositeInset: lane, bubbleMaxWidth: limit,
+                identity: { block("avatar", width: lane, height: lane) },
+                header: { block("sender", width: 60, height: 17) }
+            ))
+        }
+        let fixture = VStack {
+            row(mine: false)
+            row(mine: true)
+        }
+        .frame(width: width)
+        .coordinateSpace(name: "transcript")
+        .environment(\.layoutDirection, .leftToRight)
+        let host = UIHostingController(rootView: fixture)
+        try await withHostedWindow(host) { _ in
+            try await settleLayout(host.view) { frames }
+            let avatar = try #require(frames["avatar"])
+            let sender = try #require(frames["sender"])
+            let incoming = try #require(frames["incoming"])
+            let outgoing = try #require(frames["outgoing"])
+            #expect(abs(avatar.maxY - incoming.maxY) < 0.5)
+            #expect(avatar.maxX <= incoming.minX)
+            #expect(sender.maxY < incoming.minY)
+            #expect(abs(sender.minX - incoming.minX) < 0.5)
+            let available = width - avatar.width - lane
+            #expect(abs(incoming.width - min(limit, available)) < 0.5)
+            #expect(incoming.maxX <= width - lane + 0.5)
+            #expect(abs(outgoing.maxX - width) < 0.5)
+        }
+    }
+
+    @Test func messageBubbleChromeFitsBothNarrowAndWideMetadata() {
+        let surface = CGSize(width: 140, height: 40)
+        let metadataHeight: CGFloat = 14
+        let available = CGSize(width: 300, height: 200)
+        func measure(metadataWidth: CGFloat, outgoing: Bool) -> CGSize {
+            let host = UIHostingController(rootView: MessageBubbleChromeLayout(isFromMe: outgoing, spacing: 3) {
+                Color.clear.frame(width: surface.width, height: surface.height)
+                Color.clear.frame(width: metadataWidth, height: metadataHeight)
+            })
+            return host.sizeThatFits(in: available)
+        }
+        let narrow = measure(metadataWidth: surface.width / 2, outgoing: true)
+        let widerLabel = surface.width + 40
+        let wide = measure(metadataWidth: widerLabel, outgoing: false)
+        #expect(abs(narrow.width - surface.width) < 0.5)
+        #expect(abs(wide.width - widerLabel) < 0.5)
+        #expect(narrow.height > surface.height + metadataHeight)
+        #expect(abs(wide.height - narrow.height) < 0.5)
     }
 }

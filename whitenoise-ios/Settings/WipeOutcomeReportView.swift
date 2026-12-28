@@ -175,6 +175,7 @@ private struct WipeOutcomeFailureRow: View {
     private var explanation: String? {
         switch failure.kind {
         case .cleanup: nil
+        case .drafts: L10n.string("Some drafts may remain on this device.")
         case .notificationPreviews: L10n.string("Some notification previews may remain on this device.")
         case .decryptedMedia: L10n.string("Some decrypted media may remain on this device.")
         case .accountRefresh: L10n.string("The profile list couldn’t be refreshed.")

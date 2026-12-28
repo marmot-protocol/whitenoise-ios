@@ -194,7 +194,8 @@ extension GroupDetailsFfi {
                 disbandingEnabled: false,
                 disbanding: group.disbanding,
                 disbandingBlockers: [],
-                disbandRequest: group.disbandRequest
+                disbandRequest: group.disbandRequest,
+                encryptionStatus: .unavailable
             )
         )
     }

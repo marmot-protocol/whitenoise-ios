@@ -28,17 +28,14 @@ nonisolated struct MessageLinkTarget: Equatable, Hashable {
         in blocks: [MarkdownDisplayBlock]?,
         includeImageLinks: Bool = true
     ) -> [MessageLinkTarget] {
+        guard let blocks else { return [] }
         var seen = Set<String>()
         var targets: [MessageLinkTarget] = []
-        for text in paragraphs(in: blocks ?? []) {
-            for run in text.runs {
-                guard let link = run.link else { continue }
-                if !includeImageLinks, run[MarkdownImageLinkAttribute.self] == true { continue }
-                guard let target = MessageLinkTarget(url: link),
-                      seen.insert(target.copyText).inserted
-                else { continue }
+        visitTargets(in: blocks, includeImageLinks: includeImageLinks) { target in
+            if seen.insert(target.copyText).inserted {
                 targets.append(target)
             }
+            return true
         }
         return targets
     }
@@ -74,18 +71,31 @@ nonisolated struct MessageLinkTarget: Equatable, Hashable {
         return source
     }
 
-    private static func paragraphs(in blocks: [MarkdownDisplayBlock]) -> [AttributedString] {
-        blocks.flatMap { block -> [AttributedString] in
+    /// Visit in display order. Return false from the visitor to stop at the first match.
+    @discardableResult
+    static func visitTargets(
+        in blocks: [MarkdownDisplayBlock],
+        includeImageLinks: Bool,
+        _ visit: (MessageLinkTarget) -> Bool
+    ) -> Bool {
+        for block in blocks {
             switch block {
             case .paragraph(let text), .heading(let text):
-                return [text]
+                for run in text.runs {
+                    guard let link = run.link else { continue }
+                    if !includeImageLinks, run[MarkdownImageLinkAttribute.self] == true { continue }
+                    if let target = MessageLinkTarget(url: link), !visit(target) { return false }
+                }
             case .blockQuote(let nested):
-                return paragraphs(in: nested)
+                if !visitTargets(in: nested, includeImageLinks: includeImageLinks, visit) { return false }
             case .list(let items, _):
-                return items.flatMap { paragraphs(in: $0.blocks) }
+                for item in items {
+                    if !visitTargets(in: item.blocks, includeImageLinks: includeImageLinks, visit) { return false }
+                }
             case .codeBlock, .thematicBreak:
-                return []
+                break
             }
         }
+        return true
     }
 }

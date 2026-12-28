@@ -10,12 +10,6 @@ import UIKit
 // happens until the person opens or installs a set. Installed bytes live in
 // MDK; sending one re-encrypts it into the chat like any custom emoji.
 
-/// The account and runtime emoji-set state is read under.
-nonisolated struct EmojiSetScope: Hashable, Sendable {
-    let accountRef: String
-    let runtimeGeneration: Int
-}
-
 nonisolated enum EmojiSetPresentation {
     static func title(_ set: EmojiSetFfi) -> String {
         title(raw: set.title, identifier: set.identifier)
@@ -195,37 +189,32 @@ struct EmojiSetCalls {
     }
 }
 
+struct InstalledEmojiSets {
+    var sets: [EmojiSetFfi] = []
+    /// In MDK's order: set install order, then set order.
+    var emoji: [InstalledCustomEmojiFfi] = []
+}
+
 /// The account's emoji sets: installed sets and emoji for the pickers and
 /// composer, discovery for the browser, and installs in progress. Owned by
 /// `AppState` so typed `:shortcode:` resolves in every chat; reset whenever
 /// the account or runtime changes.
 @Observable
 @MainActor
-final class EmojiSetLibrary {
+final class EmojiSetLibrary: InstalledLibrary<InstalledEmojiSets> {
     typealias Decode = @MainActor (Data, Int, CGFloat) async -> UIImage?
 
-    private(set) var installedSets: [EmojiSetFfi] = []
-    private(set) var installedCoordinates: Set<String> = []
-    /// Installed emoji in MDK's order: set install order, then set order.
-    private(set) var installedEmoji: [InstalledCustomEmojiFfi] = []
-    private(set) var hasLoadedInstalled = false
-    private(set) var isSyncing = false
     /// Installs in progress, by set coordinate.
     private(set) var installProgress: [String: EmojiSetInstallProgressFfi] = [:]
 
-    @ObservationIgnored private let scopeProvider: @MainActor () -> EmojiSetScope?
     @ObservationIgnored private let calls: EmojiSetCalls
     @ObservationIgnored private let makeControl: @MainActor () -> EmojiSetInstallControlFfi
     @ObservationIgnored private let progressInterval: Duration
     @ObservationIgnored let images: EmojiSetImageStore
-    @ObservationIgnored private var scope: EmojiSetScope?
-    @ObservationIgnored private var loadingInstalled: Task<Void, Never>?
-    @ObservationIgnored private var syncedScope: EmojiSetScope?
-    @ObservationIgnored private var syncing: (scope: EmojiSetScope, task: Task<Void, Error>)?
     @ObservationIgnored private var controls: [String: EmojiSetInstallControlFfi] = [:]
 
     init(
-        scopeProvider: @escaping @MainActor () -> EmojiSetScope?,
+        scopeProvider: @escaping @MainActor () -> LibraryScope?,
         calls: EmojiSetCalls,
         makeControl: @escaping @MainActor () -> EmojiSetInstallControlFfi = { EmojiSetInstallControlFfi() },
         progressInterval: Duration = .milliseconds(200),
@@ -233,112 +222,56 @@ final class EmojiSetLibrary {
             await MessageMediaThumbnailDecoder.image(data: data, maxPixelSize: pixelSize, scale: scale)
         }
     ) {
-        self.scopeProvider = scopeProvider
         self.calls = calls
         self.makeControl = makeControl
         self.progressInterval = progressInterval
         images = EmojiSetImageStore(scopeProvider: scopeProvider, calls: calls, decode: decode)
+        super.init(
+            scopeProvider: scopeProvider, empty: InstalledEmojiSets(), coordinates: { $0.sets.map(\.coordinate) },
+            read: { accountRef in
+                async let sets = calls.sets(accountRef, true, nil)
+                async let emoji = calls.installedEmoji(accountRef)
+                return try await InstalledEmojiSets(sets: sets, emoji: emoji)
+            },
+            refresh: { try await calls.sync($0, nil) }
+        )
     }
 
-    /// Read-only, so a view body can ask without changing observed state.
-    /// Reads observed state before the unobserved scope check, so a view
-    /// body that asks before the first load still updates after it.
-    func isInstalled(_ coordinate: String) -> Bool {
-        let contains = installedCoordinates.contains(coordinate)
-        return contains && scopeProvider() == scope
-    }
+    var installedSets: [EmojiSetFfi] { contents.sets }
 
     /// Installed emoji for the current scope; empty until loaded.
     var currentInstalledEmoji: [InstalledCustomEmojiFfi] {
-        let emoji = installedEmoji
-        return scopeProvider() == scope ? emoji : []
+        let emoji = contents.emoji
+        return isCurrent ? emoji : []
     }
 
-    func loadInstalledIfNeeded() async {
-        guard currentScope() != nil, !hasLoadedInstalled else { return }
-        if let loadingInstalled { return await loadingInstalled.value }
-        let task = Task { await reloadInstalled() }
-        loadingInstalled = task
-        await task.value
-        loadingInstalled = nil
-    }
-
-    /// Re-reads installed sets and emoji. Local only. A failed read keeps
-    /// what is on screen.
-    func reloadInstalled() async {
+    /// `sync`, except that a search naming an author always fetches that
+    /// author's sets. Text only.
+    func sync(force: Bool = false, search: String?) async throws {
+        guard let search, EmojiSetPresentation.searchNamesAuthor(search) else { return try await sync(force: force) }
         guard let scope = currentScope() else { return }
-        do {
-            async let sets = calls.sets(scope.accountRef, true, nil)
-            async let emoji = calls.installedEmoji(scope.accountRef)
-            let (loadedSets, loadedEmoji) = try await (sets, emoji)
-            guard currentScope() == scope else { return }
-            installedSets = loadedSets
-            installedCoordinates = Set(loadedSets.map(\.coordinate))
-            installedEmoji = loadedEmoji
-            hasLoadedInstalled = true
-        } catch {
-            return
-        }
-    }
-
-    /// Fetches the newest sets from relays (text only), once per account and
-    /// runtime unless forced. A search naming an author always fetches that
-    /// author's sets. A caller arriving mid-sync shares its outcome.
-    func sync(force: Bool = false, search: String? = nil) async throws {
-        guard let scope = currentScope() else { return }
-        if let search, EmojiSetPresentation.searchNamesAuthor(search) {
-            try await calls.sync(scope.accountRef, search.trimmingCharacters(in: .whitespacesAndNewlines))
-            return
-        }
-        if let running = syncing, running.scope == scope {
-            try await running.task.value
-            if !force { return }
-        }
-        guard force || syncedScope != scope else { return }
-        let task = Task { [calls] in try await calls.sync(scope.accountRef, nil) }
-        syncing = (scope, task)
-        isSyncing = true
-        defer {
-            if syncing?.task == task {
-                syncing = nil
-                isSyncing = false
-            }
-        }
-        try await task.value
-        guard currentScope() == scope else { return }
-        syncedScope = scope
-        await reloadInstalled()
+        try await calls.sync(scope.accountRef, search.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     func discover(search: String?) async throws -> [EmojiSetFfi] {
-        guard let scope = currentScope() else { throw CancellationError() }
         let query = search?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let found = try await calls.sets(scope.accountRef, false, query?.isEmpty == false ? query : nil)
-        guard currentScope() == scope else { throw CancellationError() }
+        let found = try await inScope { try await calls.sets($0, false, query?.isEmpty == false ? query : nil) }
         return EmojiSetPresentation.discoverable(found, installed: installedCoordinates)
     }
 
     /// Sets the account's own emoji list points to. Text only.
     func suggestions() async throws -> [EmojiSetFfi] {
-        guard let scope = currentScope() else { throw CancellationError() }
-        let list = try await calls.userList(scope.accountRef)
-        guard currentScope() == scope else { throw CancellationError() }
+        let list = try await inScope(calls.userList)
         return EmojiSetPresentation.suggestions(list, installed: installedCoordinates)
     }
 
     func lookUp(_ input: String) async throws -> EmojiSetFfi {
-        guard let scope = currentScope() else { throw CancellationError() }
-        let set = try await calls.fetch(scope.accountRef, input)
-        guard currentScope() == scope else { throw CancellationError() }
-        return set
+        try await inScope { try await calls.fetch($0, input) }
     }
 
     /// The stored version of a set now, for a screen whose copy went stale.
     func current(_ coordinate: String) async throws -> EmojiSetFfi? {
-        guard let scope = currentScope() else { throw CancellationError() }
-        let set = try await calls.set(scope.accountRef, coordinate)
-        guard currentScope() == scope else { throw CancellationError() }
-        return set
+        try await inScope { try await calls.set($0, coordinate) }
     }
 
     /// Downloads and stores the version shown (`set.eventIdHex`), also to
@@ -388,21 +321,10 @@ final class EmojiSetLibrary {
         await reloadInstalled()
     }
 
-    private func currentScope() -> EmojiSetScope? {
-        let current = scopeProvider()
-        if current != scope {
-            scope = current
-            installedSets = []
-            installedCoordinates = []
-            installedEmoji = []
-            hasLoadedInstalled = false
-            loadingInstalled?.cancel()
-            loadingInstalled = nil
-            for control in controls.values { control.cancel() }
-            controls.removeAll()
-            installProgress.removeAll()
-        }
-        return current
+    override func scopeDidChange() {
+        for control in controls.values { control.cancel() }
+        controls.removeAll()
+        installProgress.removeAll()
     }
 }
 
@@ -424,29 +346,29 @@ final class EmojiSetImageStore {
     }
 
     private struct Key: Hashable {
-        let scope: EmojiSetScope
+        let scope: LibraryScope
         let source: Source
         let pixelSize: Int
     }
 
     static let limit = 256
 
-    private let scopeProvider: @MainActor () -> EmojiSetScope?
+    private let scopeProvider: @MainActor () -> LibraryScope?
     private let calls: EmojiSetCalls
     private let decode: EmojiSetLibrary.Decode
-    private var scope: EmojiSetScope?
+    private var scope: LibraryScope?
     private var images: [Key: UIImage] = [:]
     private var order: [Key] = []
     private var failures: Set<Key> = []
     private var inFlight: [Key: Task<UIImage?, Never>] = [:]
 
-    init(scopeProvider: @escaping @MainActor () -> EmojiSetScope?, calls: EmojiSetCalls, decode: @escaping EmojiSetLibrary.Decode) {
+    init(scopeProvider: @escaping @MainActor () -> LibraryScope?, calls: EmojiSetCalls, decode: @escaping EmojiSetLibrary.Decode) {
         self.scopeProvider = scopeProvider
         self.calls = calls
         self.decode = decode
     }
 
-    var currentScope: EmojiSetScope? { scopeProvider() }
+    var currentScope: LibraryScope? { scopeProvider() }
 
     func cachedImageIfSynced(_ source: Source, pixelSize: Int) -> UIImage? {
         guard let scope, scopeProvider() == scope else { return nil }
@@ -508,7 +430,7 @@ final class EmojiSetImageStore {
         failures = failures.filter { $0.source.coordinate != setCoordinate }
     }
 
-    private func syncedScope() -> EmojiSetScope? {
+    private func syncedScope() -> LibraryScope? {
         let current = scopeProvider()
         if current != scope {
             images.removeAll()

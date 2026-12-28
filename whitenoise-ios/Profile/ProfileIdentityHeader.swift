@@ -7,6 +7,7 @@ struct ProfileIdentityHeader<Avatar: View>: View {
     var profileName: String?
     var nostrAddress: String?
     var isAddressVerified = false
+    var isOfficialAccount = false
     var bottomPadding: CGFloat = 14
     var showsIdentityValues = true
     var compactPublicKey = false
@@ -20,9 +21,7 @@ struct ProfileIdentityHeader<Avatar: View>: View {
                 .accessibilityHidden(true)
 
             VStack(spacing: 3) {
-                Text(name)
-                    .font(.title2.weight(.semibold))
-                    .multilineTextAlignment(.center)
+                nameHeader
 
                 if let profileName {
                     Text(L10n.formatted("Name from profile: %@", profileName))
@@ -44,6 +43,29 @@ struct ProfileIdentityHeader<Avatar: View>: View {
         .frame(maxWidth: .infinity)
         .padding(.top)
         .padding(.bottom, bottomPadding)
+    }
+
+    @ViewBuilder private var nameHeader: some View {
+        if isOfficialAccount {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    Text(name)
+                        .font(.title2.weight(.semibold))
+                        .lineLimit(1)
+                    OfficialAccountBadge(style: .regular)
+                }
+                VStack(spacing: 4) {
+                    Text(name)
+                        .font(.title2.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                    OfficialAccountBadge(style: .regular)
+                }
+            }
+        } else {
+            Text(name)
+                .font(.title2.weight(.semibold))
+                .multilineTextAlignment(.center)
+        }
     }
 
     @ViewBuilder private var profileAvatar: some View {

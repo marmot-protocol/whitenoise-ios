@@ -23,11 +23,6 @@ struct KeyboardFrameChangeTests {
         #expect(parameters.curve == .easeInOut)
     }
 
-    @Test func bottomGapUpdatesOnlyForMaterialChanges() {
-        #expect(!KeyboardFrameChange.shouldUpdateBottomGap(current: 16, next: 16.25))
-        #expect(KeyboardFrameChange.shouldUpdateBottomGap(current: 0, next: 16))
-    }
-
     @Test func visibilityUpdatesOnlyWhenValueChanges() {
         #expect(!KeyboardFrameChange.shouldUpdateVisibility(current: true, next: true))
         #expect(KeyboardFrameChange.shouldUpdateVisibility(current: false, next: true))

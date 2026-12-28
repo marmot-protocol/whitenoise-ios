@@ -98,8 +98,6 @@ nonisolated enum RemoteImageFetch {
         "image/png",
         "image/jpeg",
         "image/gif",
-        "image/heic",
-        "image/heif",
         "*/*;q=0.8",
     ].joined(separator: ",")
 
@@ -154,16 +152,14 @@ nonisolated enum RemoteImageFetch {
 }
 
 nonisolated enum RemoteImageDecoder {
-    /// The formats a peer's image may decode as. ImageIO reads many more (TIFF,
-    /// RAW, PSD, OpenEXR, JPEG 2000, ICNS and others); keeping sender bytes away
-    /// from those codecs narrows what an image shown without a tap can reach.
-    private static let allowedRemoteImageTypes = AllowedImageFormat.allowedTypeIdentifiers
-
     /// The largest first frame a peer's image may declare, read from its header
     /// before ImageIO decodes any pixels. Leaves room for camera originals and
     /// panoramas while refusing decompression bombs.
     static let maxRemoteImagePixels = 100_000_000
 
+    /// The formats a peer's image may decode as. ImageIO reads many more (TIFF,
+    /// RAW, PSD, OpenEXR, JPEG 2000, ICNS and others); keeping sender bytes away
+    /// from those codecs narrows what an image shown without a tap can reach.
     static func isAllowedRemoteImageType(_ typeIdentifier: CFString?) -> Bool {
         AllowedImageFormat.isAllowedTypeIdentifier(typeIdentifier)
     }
@@ -270,6 +266,7 @@ actor RemoteAvatarDiskCache {
     private let directoryURL: URL
     private let maximumBytes: Int
     private let maximumEntryBytes: Int
+    private let maximumEntries: Int
     private let maximumAge: TimeInterval
 
     init(
@@ -277,6 +274,7 @@ actor RemoteAvatarDiskCache {
         directoryName: String = "ProfileAvatars",
         maximumBytes: Int = 50 * 1024 * 1024,
         maximumEntryBytes: Int = RemoteImageFetch.maximumImageBytes,
+        maximumEntries: Int = .max,
         maximumAge: TimeInterval = 7 * 24 * 60 * 60
     ) {
         let cacheRoot = directoryURL
@@ -285,6 +283,7 @@ actor RemoteAvatarDiskCache {
         self.directoryURL = cacheRoot.appendingPathComponent(directoryName, isDirectory: true)
         self.maximumBytes = maximumBytes
         self.maximumEntryBytes = maximumEntryBytes
+        self.maximumEntries = maximumEntries
         self.maximumAge = maximumAge
     }
 
@@ -421,11 +420,13 @@ actor RemoteAvatarDiskCache {
             ))
         }
 
-        guard totalBytes > maximumBytes else { return }
+        var count = entries.count
+        guard totalBytes > maximumBytes || count > maximumEntries else { return }
         for entry in entries.sorted(by: { $0.modifiedAt < $1.modifiedAt }) {
             try? FileManager.default.removeItem(at: entry.url)
             totalBytes -= entry.size
-            if totalBytes <= maximumBytes { break }
+            count -= 1
+            if totalBytes <= maximumBytes, count <= maximumEntries { break }
         }
     }
 }

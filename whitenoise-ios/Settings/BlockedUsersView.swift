@@ -29,6 +29,7 @@ struct BlockedUsersView: View {
             }
 
             if model.isLoaded {
+                let rows = self.rows
                 Section {
                     if rows.isEmpty {
                         Text("No blocked users")
@@ -143,7 +144,7 @@ struct BlockedUserRow: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    Text(appState.shortNpub(forAccountIdHex: row.accountIdHex))
+                    Text(shortIdentity)
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                 }
@@ -154,5 +155,10 @@ struct BlockedUserRow: View {
         .task(id: row.accountIdHex) {
             appState.warmProfileProjection(forAccountIdHex: row.accountIdHex)
         }
+    }
+
+    private var shortIdentity: String {
+        row.npub.map { IdentityFormatter.short($0) }
+            ?? IdentityPresentation.text(accountIdHex: row.accountIdHex)
     }
 }

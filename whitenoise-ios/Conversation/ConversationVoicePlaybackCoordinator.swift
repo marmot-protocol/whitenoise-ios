@@ -13,10 +13,15 @@ nonisolated struct VoicePlaybackScope: Equatable, Sendable {
     let runtimeGeneration: Int
 }
 
-/// Identifies a single audio attachment slot within a conversation timeline.
+/// Identifies a single audio attachment slot within a conversation timeline, or
+/// a voice draft in the composer, which has no message yet.
 nonisolated struct VoicePlaybackItemKey: Hashable, Sendable {
-    let messageIdHex: String
+    let messageIdHex: String?
     let attachmentID: String
+
+    static func draft(_ attachmentID: String) -> Self {
+        Self(messageIdHex: nil, attachmentID: attachmentID)
+    }
 }
 
 /// Minimal timeline projection consumed by `VoiceNoteAutoplayPolicy`.
@@ -180,7 +185,8 @@ struct VoicePlaybackAutoplayTarget {
     let loader: ConversationMediaLoader
 }
 
-/// Single conversation-scoped playback owner for timeline voice notes (#1538).
+/// Single playback owner for a screen's voice notes: the messages and the draft of
+/// a conversation (#1538), or its reported messages.
 /// Ensures only one voice note plays at a time, advances to the next adjacent
 /// eligible voice note strictly on natural completion, and stops/cancels cleanly
 /// on manual pause/stop, replacement, source removal, or chat/account/runtime changes.
@@ -286,7 +292,7 @@ final class ConversationVoicePlaybackCoordinator {
 
     /// Stops playback if the currently active message was deleted or removed from the timeline.
     func reconcilePresentMessages(_ presentMessageIDs: Set<String>) {
-        guard let activeKey, !presentMessageIDs.contains(activeKey.messageIdHex) else { return }
+        guard let messageIdHex = activeKey?.messageIdHex, !presentMessageIDs.contains(messageIdHex) else { return }
         stop()
     }
 
@@ -331,11 +337,16 @@ final class ConversationVoicePlaybackCoordinator {
 
     func cycleSpeed() {
         speedIndex = (speedIndex + 1) % Self.playbackSpeeds.count
-        activePlayer?.rate = currentSpeed
+        activePlayer?.rate = activeRate
         if isPlaying {
             _ = activePlayer?.play()
-            activePlayer?.rate = currentSpeed
+            activePlayer?.rate = activeRate
         }
+    }
+
+    /// The composer shows no speed control, so a draft plays at normal speed.
+    private var activeRate: Float {
+        activeKey?.messageIdHex == nil ? 1 : currentSpeed
     }
 
     func pause() {
@@ -364,6 +375,11 @@ final class ConversationVoicePlaybackCoordinator {
         isPlaying = false
         isLoading = false
         releaseActiveAudioSession()
+    }
+
+    /// Stops `key` if it is what plays, or is about to.
+    func stop(_ key: VoicePlaybackItemKey) {
+        if activeKey == key { stop() }
     }
 
     /// Stops playback and clears view-bound callbacks so leaving a conversation
@@ -453,7 +469,7 @@ final class ConversationVoicePlaybackCoordinator {
         if player.currentTime >= player.duration {
             player.currentTime = 0
         }
-        player.rate = currentSpeed
+        player.rate = activeRate
         player.onNaturalFinish = { [weak self] successfully in
             self?.handleNaturalCompletion(
                 token: token,
@@ -466,7 +482,7 @@ final class ConversationVoicePlaybackCoordinator {
             failPlayback(for: key, token: token, demand: demand)
             return
         }
-        player.rate = currentSpeed
+        player.rate = activeRate
         failedKeys.remove(key)
         isPlaying = true
         startProgressLoop(for: key, token: token, expectedScope: expectedScope)

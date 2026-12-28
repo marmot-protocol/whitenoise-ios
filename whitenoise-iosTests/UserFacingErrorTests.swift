@@ -48,6 +48,10 @@ struct UserFacingErrorTests {
              "The group's last change hasn't reached all of its relays yet. Try again in a moment."),
             (.InvalidEditTarget, "This message can't be edited."),
             (.FollowListTooLarge, "Your follow list is too large to change here. No follows were changed."),
+            (.RelayWarningNotDismissible,
+             "This relay warning is critical and can’t be dismissed until it’s fixed."),
+            (.StaleRelayRepairProposal,
+             "Your relay settings changed before this fix could be applied. Review the updated suggestion and try again."),
         ]
         for (error, expected) in cases {
             #expect(UserFacingError.message(for: error) == expected)

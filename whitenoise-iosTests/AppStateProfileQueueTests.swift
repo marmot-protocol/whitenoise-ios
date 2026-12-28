@@ -552,6 +552,27 @@ struct AppStateProfileQueueTests {
         #expect(bInvalidations.withLock { $0 } == 0)
     }
 
+    @Test func lateProfileObserversStillReceiveUpdatesAfterBrowsingThousandsOfPeers() {
+        let store = ProfileStore()
+        for index in 0..<3_000 {
+            _ = store.cachedProfile(forAccountIdHex: String(format: "%064x", index))
+        }
+
+        let peer = hex("cf")
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = store.cachedProfile(forAccountIdHex: peer)
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+        let profile = UserProfileMetadataFfi(
+            name: nil, displayName: "Alice", about: nil, picture: nil, banner: nil, nip05: nil, lud16: nil
+        )
+        store.seedDiscoveredProfile(profile, forAccountIdHex: peer)
+        #expect(changed.withLock { $0 })
+        #expect(store.cachedProfile(forAccountIdHex: peer)?.displayName == "Alice")
+    }
+
     @Test func perIDProfileSignalsInvalidateOnNicknamesAndSignOut() throws {
         let suiteName = "ProfileSignalNicknames.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
@@ -563,15 +584,16 @@ struct AppStateProfileQueueTests {
         appState.accountStore.accounts = [owner]
         appState.activeAccountRef = owner.label
 
-        let peerA = hex("a1")
+        let peerA = hex("ab")
         let peerB = hex("b2")
 
         // With zero nicknames (empty fast path), setting the first nickname for
         // peerA must still wake peerA's observer without waking peerB's.
+        let mixedCasePeer = hex("Ab")
         let aFirstNickname = Mutex(0)
         let bFirstNickname = Mutex(0)
         withObservationTracking {
-            _ = appState.contactNickname(forAccountIdHex: peerA)
+            _ = appState.contactNickname(forAccountIdHex: mixedCasePeer)
         } onChange: {
             aFirstNickname.withLock { $0 += 1 }
         }
@@ -584,7 +606,7 @@ struct AppStateProfileQueueTests {
         appState.setContactNickname("Bestie", forAccountIdHex: peerA)
         #expect(aFirstNickname.withLock { $0 } == 1)
         #expect(bFirstNickname.withLock { $0 } == 0)
-        #expect(appState.contactNickname(forAccountIdHex: peerA) == "Bestie")
+        #expect(appState.contactNickname(forAccountIdHex: mixedCasePeer) == "Bestie")
 
         // Clearing peerA's nickname wakes peerA without waking peerB.
         let aClearNickname = Mutex(0)

@@ -7,26 +7,64 @@ import MarmotKit
 @MainActor
 @Observable
 final class SharedMediaLibraryViewModel {
+    nonisolated deinit {}
+
+    typealias LinkScanner = @Sendable (
+        _ client: MarmotClient,
+        _ accountRef: String,
+        _ groupIdHex: String,
+        _ messageLimit: Int,
+        _ pageLimit: UInt32,
+        _ startingCursor: SharedMediaLibraryPresentation.LinkScanCursor?,
+        _ shouldContinue: @escaping @Sendable () async throws -> Bool
+    ) async throws -> SharedMediaLibraryPresentation.LinkScanResult?
+
     private(set) var items: [GroupSharedMediaItem] = []
     // Derived once per load: `body` re-runs on segment switches and gallery
     // presentation, and regrouping every item plus a fresh DateFormatter per
     // render is pure waste for a media-heavy group.
     private(set) var visualItems: [GroupSharedMediaItem] = []
+    private(set) var voiceItems: [GroupSharedMediaItem] = []
+    private(set) var fileItems: [GroupSharedMediaItem] = []
     private(set) var visualMonthSections: [SharedMediaLibraryPresentation.MonthSection] = []
     private(set) var links: [SharedMediaLibraryPresentation.LinkItem] = []
     private(set) var isLoading = false
     private var linkRequest: UUID?
     var isLoadingLinks: Bool { linkRequest != nil }
     private(set) var linksTruncated = false
+    private(set) var linksCursor: SharedMediaLibraryPresentation.LinkScanCursor?
+    private(set) var scannedLinksMessageCount = 0
     var loadError: String?
     var linksError: String?
     private var pager = AttachmentHistoryPager()
     var hasMore: Bool { didLoad && pager.canLoadMore }
+    var hasMoreLinks: Bool { didLoadLinks && linksCursor != nil }
+    var showsLoadMoreAttachments: Bool { hasMore && loadError == nil }
+    var showsLoadMoreLinks: Bool { hasMoreLinks && linksError == nil }
+    var showsDefinitiveEmptyLinks: Bool {
+        didLoadLinks && links.isEmpty && !hasMoreLinks && !linksTruncated && linksError == nil
+    }
     private(set) var hasNewAttachments = false
     private(set) var scope: AttachmentHistoryPager.Scope?
     private var generation = 0
     private var didLoad = false
     private var didLoadLinks = false
+    private let linkScanner: LinkScanner
+
+    init(
+        linkScanner: @escaping LinkScanner = { client, accountRef, groupIdHex, messageLimit, pageLimit, startingCursor, shouldContinue in
+            try await client.scanSharedMediaLinks(
+                accountRef: accountRef,
+                groupIdHex: groupIdHex,
+                messageLimit: messageLimit,
+                pageLimit: pageLimit,
+                startingCursor: startingCursor,
+                shouldContinue: shouldContinue
+            )
+        }
+    ) {
+        self.linkScanner = linkScanner
+    }
 
     var waitingForFirstPage: Bool { items.isEmpty && (isLoading || (!didLoad && loadError == nil)) }
     var waitingForFirstLinkScan: Bool { links.isEmpty && (isLoadingLinks || (!didLoadLinks && linksError == nil)) }
@@ -95,6 +133,8 @@ final class SharedMediaLibraryViewModel {
                 items.append(contentsOf: GroupSharedMediaPresentation.items(entries: page.entries)
                     .filter { ids.insert($0.id).inserted })
                 visualItems = GroupSharedMediaPresentation.visualItems(from: items)
+                voiceItems = SharedMediaLibraryPresentation.voiceItems(from: items)
+                fileItems = SharedMediaLibraryPresentation.fileItems(from: items)
                 rebuildMonthSections()
                 didLoad = true
                 break
@@ -127,6 +167,8 @@ final class SharedMediaLibraryViewModel {
         pager = .init()
         items = []
         visualItems = []
+        voiceItems = []
+        fileItems = []
         visualMonthSections = []
         hasNewAttachments = false
         didLoad = false
@@ -137,38 +179,139 @@ final class SharedMediaLibraryViewModel {
         links = []
         linksError = nil
         linksTruncated = false
+        linksCursor = nil
+        scannedLinksMessageCount = 0
         didLoadLinks = false
     }
 
-    /// Pages message history newest-first and extracts links. The scan is
-    /// bounded; when it stops early the truncation is surfaced, never silent.
-    func loadLinks(groupIdHex: String, using appState: AppState, force: Bool = false, enteringTab: Bool = false) async {
-        guard let scope, scope == AttachmentHistoryPager.Scope(appState: appState, group: groupIdHex),
-              enteringTab || !isLoadingLinks, force || !didLoadLinks else { return }
+    /// Pages message history newest-first in bounded batches and extracts web
+    /// links. Continuation resumes from `linksCursor` so links older than
+    /// `linkScanMessageLimit` remain discoverable without unbounded reads, and
+    /// an interrupted/failed batch keeps partial progress retryable.
+    func loadLinks(
+        groupIdHex: String,
+        using appState: AppState,
+        force: Bool = false,
+        nextPage: Bool = false,
+        enteringTab: Bool = false
+    ) async {
+        guard let currentScope = AttachmentHistoryPager.Scope(appState: appState, group: groupIdHex) else {
+            if let owner = AttachmentHistoryPager.Scope(ownerOf: appState, group: groupIdHex), scope == owner {
+                linkRequest = nil
+                return
+            }
+            scope = nil
+            resetLinks()
+            if appState.activeAccountRef == nil {
+                linksError = L10n.string("Couldn't load links.")
+            }
+            return
+        }
+        if scope != currentScope {
+            generation += 1
+            scope = currentScope
+            isLoading = false
+            resetPages()
+            resetLinks()
+        }
+        guard let scope else { return }
+        guard enteringTab || force || !isLoadingLinks else { return }
+        if nextPage {
+            guard linksCursor != nil else { return }
+        } else {
+            guard force || !didLoadLinks else { return }
+        }
+        if force {
+            resetLinks()
+        }
+        let startingCursor = nextPage ? linksCursor : nil
         let request = UUID()
         linkRequest = request
         linksError = nil
         defer { if linkRequest == request { linkRequest = nil } }
         do {
             let client = try scope.currentClient(in: appState)
-            guard let scan = try await client.scanSharedMediaLinks(
-                accountRef: scope.account,
-                groupIdHex: groupIdHex,
-                messageLimit: Self.linkScanMessageLimit,
-                pageLimit: Self.linkScanPageLimit,
-                shouldContinue: { @MainActor [weak self] in
+            guard let scan = try await linkScanner(
+                client,
+                scope.account,
+                groupIdHex,
+                Self.linkScanMessageLimit,
+                Self.linkScanPageLimit,
+                startingCursor,
+                { @MainActor [weak self] in
                     _ = try scope.currentClient(in: appState)
-                    return self?.linkRequest == request
+                    return self?.linkRequest == request && self?.scope == scope
                 }
             ) else { return }
-            links = scan.links
-            linksTruncated = scan.isTruncated
-            didLoadLinks = true
+            guard linkRequest == request,
+                  self.scope == scope,
+                  (try? scope.currentClient(in: appState)) != nil
+            else { return }
+            applyLinkScanResult(scan, appending: nextPage)
         } catch is CancellationError {
             return
-        } catch {
-            guard linkRequest == request, scope == AttachmentHistoryPager.Scope(appState: appState, group: groupIdHex) else { return }
+        } catch let partial as SharedMediaLibraryPresentation.LinkScanPartialError {
+            guard linkRequest == request,
+                  self.scope == scope,
+                  scope == AttachmentHistoryPager.Scope(appState: appState, group: groupIdHex)
+            else { return }
+            applyLinkScanResult(partial.partialResult, appending: nextPage)
             linksError = L10n.string("Couldn't load links.")
+        } catch {
+            guard linkRequest == request,
+                  self.scope == scope,
+                  scope == AttachmentHistoryPager.Scope(appState: appState, group: groupIdHex)
+            else { return }
+            linksError = L10n.string("Couldn't load links.")
+        }
+    }
+
+    private func applyLinkScanResult(
+        _ scan: SharedMediaLibraryPresentation.LinkScanResult,
+        appending: Bool
+    ) {
+        if appending {
+            var seenIDs = Set(links.map(\.id))
+            links.append(contentsOf: scan.links.filter { seenIDs.insert($0.id).inserted })
+            scannedLinksMessageCount += scan.scannedMessageCount
+        } else {
+            links = scan.links
+            scannedLinksMessageCount = scan.scannedMessageCount
+        }
+        linksCursor = scan.nextCursor
+        linksTruncated = scan.isTruncated
+        didLoadLinks = true
+    }
+
+    func observeProjectionUpdate(
+        _ update: RuntimeProjectionUpdateFfi,
+        groupIdHex: String,
+        using appState: AppState,
+        isLinksTabVisible: Bool
+    ) async {
+        guard GroupSharedMediaPresentation.invalidatesLinkSummary(
+            update,
+            accountIdHex: appState.activeAccount?.accountIdHex,
+            accountRef: appState.activeAccountRef,
+            groupIdHex: groupIdHex
+        ) else { return }
+        await invalidateLinks(
+            groupIdHex: groupIdHex,
+            using: appState,
+            isLinksTabVisible: isLinksTabVisible
+        )
+    }
+
+    func invalidateLinks(
+        groupIdHex: String,
+        using appState: AppState,
+        isLinksTabVisible: Bool
+    ) async {
+        guard didLoadLinks || isLoadingLinks else { return }
+        if isLinksTabVisible {
+            await loadLinks(groupIdHex: groupIdHex, using: appState, force: true)
+        } else {
+            resetLinks()
         }
     }
 }
@@ -191,8 +334,12 @@ struct SharedMediaLibraryView: View {
     @State private var linkToOpen: SharedMediaLibraryPresentation.LinkItem?
     @Environment(\.openURL) private var openURL
 
-    private let columns = Array(
-        repeating: GridItem(.flexible(minimum: 64), spacing: 3),
+    private static let gridGap: CGFloat = 3
+    // The grid contributes one gap at each section boundary and along both edges.
+    private static let headerInset: CGFloat = 16 - gridGap
+    private static let headerGap: CGFloat = 18 - gridGap
+    private static let columns = Array(
+        repeating: GridItem(.flexible(minimum: 64), spacing: gridGap),
         count: 3
     )
 
@@ -225,12 +372,53 @@ struct SharedMediaLibraryView: View {
                 Button("Refresh") { Task { await refresh() } }
                     .disabled(model.isLoading)
             }
-            if category != .links, model.hasMore {
+            if category != .links, let error = model.loadError, !model.items.isEmpty {
+                HStack(spacing: 12) {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Button("Retry") {
+                        Task {
+                            await model.load(
+                                groupIdHex: conversation.group.groupIdHex,
+                                using: appState,
+                                nextPage: model.hasMore
+                            )
+                        }
+                    }
+                    .font(.footnote.weight(.medium))
+                    .disabled(model.isLoading)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+            }
+            if category != .links, model.showsLoadMoreAttachments {
                 Button("Load more") {
                     Task { await model.load(groupIdHex: conversation.group.groupIdHex,
                         using: appState, nextPage: model.hasMore) }
                 }
                 .disabled(model.isLoading)
+                .padding(12)
+            }
+            if category == .links, model.showsLoadMoreLinks {
+                Button {
+                    Task {
+                        await model.loadLinks(
+                            groupIdHex: conversation.group.groupIdHex,
+                            using: appState,
+                            nextPage: true
+                        )
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        if model.isLoadingLinks {
+                            ProgressView()
+                                .controlSize(.mini)
+                        }
+                        Text("Load more")
+                    }
+                }
+                .disabled(model.isLoadingLinks)
                 .padding(12)
             }
         }
@@ -261,13 +449,33 @@ struct SharedMediaLibraryView: View {
             guard category == .links, model.scope == scope, scope != nil else { return }
             await model.loadLinks(groupIdHex: conversation.group.groupIdHex, using: appState, enteringTab: true)
         }
+        .onReceive(appState.attachmentProjectionUpdates) { update in
+            Task {
+                await model.observeProjectionUpdate(
+                    update,
+                    groupIdHex: conversation.group.groupIdHex,
+                    using: appState,
+                    isLinksTabVisible: category == .links
+                )
+            }
+        }
+        .onChange(of: appState.retentionSweepGeneration) { _, _ in
+            guard appState.retentionSweepPrunedGroupIds.contains(conversation.group.groupIdHex) else { return }
+            Task {
+                await model.invalidateLinks(
+                    groupIdHex: conversation.group.groupIdHex,
+                    using: appState,
+                    isLinksTabVisible: category == .links
+                )
+            }
+        }
         .fullScreenCover(item: $gallery) { gallery in
             MessageMediaFullscreenGalleryView(
                 gallery: gallery,
                 onLoadMedia: mediaLoader,
                 forwardingContext: MediaForwardingContext(
                     viewModel: conversation,
-                    destinationProvider: { try await conversation.forwardDestinations() }
+                    destinationProvider: { try await conversation.forwarding.destinations() }
                 ),
                 onGoToMessage: { jumpToMessage($0) },
                 onDismiss: { self.gallery = nil }
@@ -373,13 +581,9 @@ struct SharedMediaLibraryView: View {
             }
         } else {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
+                LazyVGrid(columns: Self.columns, spacing: Self.gridGap) {
                     ForEach(model.visualMonthSections) { section in
-                        Text(section.title)
-                            .font(.headline)
-                            .padding(.horizontal, 16)
-
-                        LazyVGrid(columns: columns, spacing: 3) {
+                        Section {
                             ForEach(section.items) { item in
                                 GroupSharedMediaThumbnail(
                                     item: item.attachment,
@@ -400,10 +604,17 @@ struct SharedMediaLibraryView: View {
                                     self.gallery = gallery
                                 }
                             }
+                        } header: {
+                            Text(section.title)
+                                .font(.headline)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, Self.headerInset)
+                                .padding(.top, section.id == model.visualMonthSections.first?.id ? 0 : Self.headerGap)
+                                .padding(.bottom, Self.headerGap)
                         }
-                        .padding(.horizontal, 3)
                     }
                 }
+                .padding(.horizontal, Self.gridGap)
                 .padding(.vertical, 16)
             }
             .scrollIndicators(.hidden)
@@ -429,7 +640,7 @@ struct SharedMediaLibraryView: View {
 
     @ViewBuilder
     private var voiceSection: some View {
-        let voice = SharedMediaLibraryPresentation.voiceItems(from: model.items)
+        let voice = model.voiceItems
         if model.waitingForFirstPage {
             loadingRow
         } else if let error = model.loadError, model.items.isEmpty {
@@ -455,7 +666,7 @@ struct SharedMediaLibraryView: View {
 
     @ViewBuilder
     private var filesSection: some View {
-        let files = SharedMediaLibraryPresentation.fileItems(from: model.items)
+        let files = model.fileItems
         if model.waitingForFirstPage {
             loadingRow
         } else if let error = model.loadError, model.items.isEmpty {
@@ -536,12 +747,16 @@ struct SharedMediaLibraryView: View {
                     await model.loadLinks(
                         groupIdHex: conversation.group.groupIdHex,
                         using: appState,
-                        force: true
+                        force: model.linksCursor == nil,
+                        nextPage: model.linksCursor != nil
                     )
                 }
             }
         } else if model.links.isEmpty {
-            emptyRow(title: "No links yet", systemImage: "link")
+            emptyRow(
+                title: model.showsDefinitiveEmptyLinks ? "No links yet" : "No links in loaded messages",
+                systemImage: "link"
+            )
         } else {
             Section {
                 ForEach(model.links) { link in
@@ -602,11 +817,25 @@ struct SharedMediaLibraryView: View {
                     }
                 }
             } footer: {
-                if model.linksTruncated {
+                if model.hasMoreLinks || model.linksTruncated {
                     Text(L10n.formatted(
                         "Links come from the most recent %lld messages.",
-                        Int64(SharedMediaLibraryViewModel.linkScanMessageLimit)
+                        Int64(model.scannedLinksMessageCount > 0
+                            ? model.scannedLinksMessageCount
+                            : SharedMediaLibraryViewModel.linkScanMessageLimit)
                     ))
+                }
+            }
+            if let error = model.linksError {
+                errorRow(error) {
+                    Task {
+                        await model.loadLinks(
+                            groupIdHex: conversation.group.groupIdHex,
+                            using: appState,
+                            force: model.linksCursor == nil,
+                            nextPage: model.linksCursor != nil
+                        )
+                    }
                 }
             }
         }
@@ -676,7 +905,10 @@ struct SharedMediaLibraryView: View {
                 share.finish()
                 return
             }
-            fileShare = share
+            fileShare = share.applyingLockdownModePolicy(
+                isLockdownModeEnabled: LockdownModeStore.shared.isEnabled,
+                additionalHintIsPDF: DocumentPreviewFormat(for: item.attachment) == .pdf
+            )
         } catch is CancellationError {
             return
         } catch AttachmentHandoffFailure.storageFull {

@@ -198,7 +198,6 @@ final class ProfileStore {
     }
 
     nonisolated static let initialNegativeRefreshCooldown: Duration = .seconds(60)
-    nonisolated static let maximumNegativeRefreshCooldown: Duration = .seconds(3_600)
     nonisolated static let freshProfileTTL: Duration = .seconds(300)
     private nonisolated static let maximumNegativeRefreshCooldownEntries = 1_024
     private nonisolated static let maximumFreshProfileRefreshEntries = 1_024

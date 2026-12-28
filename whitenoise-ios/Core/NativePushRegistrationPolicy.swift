@@ -18,7 +18,11 @@ nonisolated enum NativePushRegistrationPolicy {
         }
     }
 
-    static func shouldRequestRemoteToken(accountRefs: [String], currentToken: String?) -> Bool {
-        !accountRefs.isEmpty && (currentToken?.isEmpty ?? true)
+    static func shouldRequestRemoteToken(
+        accountRefs: [String],
+        currentToken: String?,
+        hasRegistrationError: Bool
+    ) -> Bool {
+        !accountRefs.isEmpty && ((currentToken?.isEmpty ?? true) || hasRegistrationError)
     }
 }

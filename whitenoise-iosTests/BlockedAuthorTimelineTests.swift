@@ -10,18 +10,15 @@ struct BlockedAuthorTimelineTests {
         let blocked = hex("bb")
         let peer = hex("cc")
         let store = TimelineStore(appState: nil, groupIdHex: hex("aa"))
-        store.applyTimelinePage(
-            TimelinePageFfi(
-                messages: [
-                    record(id: hex("01"), sender: blocked, at: 1),
-                    record(id: hex("02"), sender: peer, at: 2),
-                    record(id: hex("03"), sender: blocked, at: 3),
-                ],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ),
-            placement: .window
-        )
+        store.applyConversationWindowPage(TimelinePageFfi(
+            messages: [
+                record(id: hex("01"), sender: blocked, at: 1),
+                record(id: hex("02"), sender: peer, at: 2),
+                record(id: hex("03"), sender: blocked, at: 3),
+            ],
+            hasMoreBefore: false,
+            hasMoreAfter: false
+        ))
 
         #expect(renderedMessageIds(in: store) == [hex("01"), hex("02"), hex("03")])
 
@@ -37,14 +34,11 @@ struct BlockedAuthorTimelineTests {
     /// not slip past the filter.
     @Test func theAuthorFilterMatchesRegardlessOfHexCase() {
         let store = TimelineStore(appState: nil, groupIdHex: hex("aa"))
-        store.applyTimelinePage(
-            TimelinePageFfi(
-                messages: [record(id: hex("01"), sender: String(repeating: "BB", count: 32), at: 1)],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ),
-            placement: .window
-        )
+        store.applyConversationWindowPage(TimelinePageFfi(
+            messages: [record(id: hex("01"), sender: String(repeating: "BB", count: 32), at: 1)],
+            hasMoreBefore: false,
+            hasMoreAfter: false
+        ))
 
         store.setBlockedAuthorIds([hex("bb")])
         #expect(renderedMessageIds(in: store).isEmpty)
@@ -56,17 +50,14 @@ struct BlockedAuthorTimelineTests {
         let blocked = hex("bb")
         let peer = hex("cc")
         let store = TimelineStore(appState: nil, groupIdHex: hex("aa"))
-        store.applyTimelinePage(
-            TimelinePageFfi(
-                messages: [
-                    record(id: hex("01"), sender: blocked, at: 1),
-                    record(id: hex("02"), sender: peer, at: 2, replyTo: hex("01"), previewSender: blocked),
-                ],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ),
-            placement: .window
-        )
+        store.applyConversationWindowPage(TimelinePageFfi(
+            messages: [
+                record(id: hex("01"), sender: blocked, at: 1),
+                record(id: hex("02"), sender: peer, at: 2, replyTo: hex("01"), previewSender: blocked),
+            ],
+            hasMoreBefore: false,
+            hasMoreAfter: false
+        ))
 
         let reply = try #require(store.record(for: hex("02")))
         #expect(store.replyPreview(for: reply) != nil)

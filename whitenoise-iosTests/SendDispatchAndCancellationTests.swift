@@ -4,25 +4,6 @@ import Foundation
 @testable import MarmotKit
 
 struct SendDispatchAndCancellationTests {
-
-    /// #49 — send() must confirm it has a view model before clearing the draft,
-    /// otherwise a nil view model at dispatch time silently discards the message.
-    @MainActor
-    @Test func sendPreparationKeepsDraftWhenViewModelIsMissing() {
-        var draft = "hello"
-        var attachments: [MediaDraftAttachment] = []
-
-        let payload = ConversationSendPreparation.prepare(
-            draft: &draft,
-            mediaDrafts: &attachments,
-            viewModel: nil
-        )
-
-        #expect(payload == nil)
-        #expect(draft == "hello")
-        #expect(attachments.isEmpty)
-    }
-
     /// #76 — push registration must treat CancellationError as a non-failure and
     /// not surface it as "Push registration failed".
     @Test func pushRegistrationIgnoresCancellation() {

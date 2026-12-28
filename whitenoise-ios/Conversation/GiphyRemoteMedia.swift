@@ -78,10 +78,6 @@ final class RemoteGIFLoadingStore {
         }
     }
 
-    func setAutomaticallyLoads(_ enabled: Bool) {
-        setScope(enabled ? .acceptedChats : .off)
-    }
-
     func resetToDefault() {
         let previous = scope
         storedScope = nil
@@ -421,7 +417,21 @@ final class GiphyAnimatedImageUIView: UIImageView {
         return 1
     }
 
-    func play(data: Data, id: UUID, loopMode: LoopMode = .forever, onCompletion: ((PlaybackEnd) -> Void)? = nil) {
+    nonisolated static func remainingFrames(for source: CGImageSource, frameCount: Int? = nil) -> Int? {
+        let loops = sourceLoopCount(for: source)
+        guard loops > 0 else { return nil }
+        let count = frameCount ?? CGImageSourceGetCount(source)
+        let total = count.multipliedReportingOverflow(by: loops)
+        return total.overflow ? nil : total.partialValue
+    }
+
+    func play(
+        data: Data,
+        id: UUID,
+        loopMode: LoopMode = .forever,
+        precomputedRemainingFrames: Int?? = nil,
+        onCompletion: ((PlaybackEnd) -> Void)? = nil
+    ) {
         guard playbackID != id else { return }
         stop()
         playbackID = id
@@ -430,17 +440,16 @@ final class GiphyAnimatedImageUIView: UIImageView {
         let generation = playbackGeneration
         let options = loopMode == .forever ? [kCGImageAnimationLoopCount: Double.infinity] as CFDictionary : nil
         var remainingFrames: Int?
-        if loopMode == .source,
-           let hint = AllowedImageFormat.sniff(data),
-           let source = CGImageSourceCreateWithData(
-               data as CFData,
-               AllowedImageFormat.sourceOptions(hint: hint) as CFDictionary
-           ),
-           AllowedImageFormat.matches(detectedType: CGImageSourceGetType(source), expected: hint) {
-            let loops = Self.sourceLoopCount(for: source)
-            if loops > 0 {
-                remainingFrames = CGImageSourceGetCount(source) * loops
-            }
+        if loopMode == .source, let precomputed = precomputedRemainingFrames {
+            remainingFrames = precomputed
+        } else if loopMode == .source,
+                  let hint = AllowedImageFormat.sniff(data),
+                  let source = CGImageSourceCreateWithData(
+                      data as CFData,
+                      AllowedImageFormat.sourceOptions(hint: hint) as CFDictionary
+                  ),
+                  AllowedImageFormat.matches(detectedType: CGImageSourceGetType(source), expected: hint) {
+            remainingFrames = Self.remainingFrames(for: source)
         }
         let status = CGAnimateImageDataWithBlock(data as CFData, options) { [weak self] _, image, stop in
             guard let self,
@@ -651,7 +660,8 @@ struct RemoteGiphyMediaView: View {
     @State private var displayGeometry: StableGiphyDisplayGeometry
     @Environment(AppState.self) private var appState: AppState?
     @Environment(\.mediaSenderAccountIdHex) private var mediaSenderAccountIdHex
-    @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
+    @Environment(\.timelineRowVisibility) private var rowVisibility
+    private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
 
     init(media: RemoteGiphyMedia, mayLoadAutomatically: Bool) {

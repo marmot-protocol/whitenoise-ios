@@ -4,6 +4,23 @@ import Testing
 @testable import whitenoise_ios
 @testable import MarmotKit
 
+/// A chat with agents that exists only as rows.
+@MainActor
+private struct AgentChat {
+    let store: TimelineStore
+    let agents: ConversationAgents
+
+    init(groupIdHex: String = hex("bb"), memberCount: Int = 3, appState: AppState? = nil, calls: AgentRequestCalls = .live) {
+        store = TimelineStore(appState: appState, groupIdHex: groupIdHex)
+        agents = ConversationAgents(
+            appState: appState,
+            timelineStore: store,
+            chat: .init(groupIdHex: { groupIdHex }, memberCount: { memberCount }, displayName: { $0 }),
+            calls: calls
+        )
+    }
+}
+
 struct AgentItemSupportTests {
 
     // MARK: - Item body parsing (all 11 types + fallback + cuts + privacy)
@@ -370,14 +387,11 @@ struct AgentItemSupportTests {
             agentItem: nil
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [runningTool, legacyHermes], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [runningTool, legacyHermes], hasMoreBefore: false, hasMoreAfter: false))
 
         #expect(viewModel.timeline.count == 2)
-        #expect(viewModel.agentItemProjection(forMessageId: toolId)?.item.state == .running)
-        #expect(viewModel.agentItemProjection(forMessageId: legacyHermesId) == nil)
+        #expect(viewModel.agents.item(forMessageId: toolId)?.item.state == .running)
+        #expect(viewModel.agents.item(forMessageId: legacyHermesId) == nil)
         #expect(AgentEventPresentation.plainFallbackDisplay(for: ConversationViewModel.appMessageRecord(from: legacyHermes)).primaryText == "Hermes is searching files...")
 
         // Tool transitions running -> done in place (same messageIdHex, version 2).
@@ -397,12 +411,9 @@ struct AgentItemSupportTests {
                 fieldsJson: #"{"type":"tool","body":{"kind":"command","name":"shell","command":"python3 greet.py","exit_code":0,"output":"Hello\n"}}"#
             )
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [doneTool, legacyHermes], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [doneTool, legacyHermes], hasMoreBefore: false, hasMoreAfter: false))
         #expect(viewModel.timeline.count == 2)
-        let updated = try #require(viewModel.agentItemProjection(forMessageId: toolId))
+        let updated = try #require(viewModel.agents.item(forMessageId: toolId))
         #expect(updated.item.version == 2)
         #expect(updated.item.state == .done)
     }
@@ -499,14 +510,11 @@ struct AgentItemSupportTests {
             thread: threadRef
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(
-                messages: [turnRecord, taskRecord, childTool, childApproval, childWords],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(
+            messages: [turnRecord, taskRecord, childTool, childApproval, childWords],
+            hasMoreBefore: false,
+            hasMoreAfter: false
+        ))
 
         // Main timeline hides the running turn (surfaced in the bottom activity bar)
         // and keeps only the subagent task row — child items live in the thread.
@@ -517,16 +525,16 @@ struct AgentItemSupportTests {
         #expect(mainIds == [taskId])
 
         // Running turn is surfaced for the easy-to-reach Stop bar.
-        #expect(viewModel.activeRunningAgentTurns.map(\.messageIdHex) == [turnId])
+        #expect(viewModel.agents.participants.compactMap(\.runningTurn).map(\.messageIdHex) == [turnId])
 
         // Subagent thread holds all 3 child rows and bubbles the waiting approval up to the task row.
-        let summary = try #require(viewModel.subagentThreadSummary(forTaskMessageId: taskId))
+        let summary = try #require(viewModel.agents.subagentThread(forTaskMessageId: taskId))
         #expect(summary.totalEntryCount == 3)
         #expect(summary.directChildMessageIds == [childToolId, childApprovalId, childWordsId])
         #expect(summary.waitingInteractions.map(\.messageIdHex) == [childApprovalId])
-        #expect(viewModel.subagentThreadItems(forTaskMessageId: taskId).count == 3)
-        #expect(viewModel.allWaitingAgentInteractions.compactMap(\.parentSubagentTask?.messageIdHex) == [taskId])
-        #expect(viewModel.allWaitingAgentInteractions.map(\.item.messageIdHex) == [childApprovalId])
+        #expect(viewModel.agents.subagentThreadItems(forTaskMessageId: taskId).count == 3)
+        #expect(viewModel.agents.waitingInteractions.compactMap(\.parentSubagentTask?.messageIdHex) == [taskId])
+        #expect(viewModel.agents.waitingInteractions.map(\.item.messageIdHex) == [childApprovalId])
     }
 
     // MARK: - CodeRabbit regressions: secret questions, draft insertion, session target, ambiguous sends
@@ -769,34 +777,30 @@ struct AgentItemSupportTests {
                 return statusToReturn
             }
         )
-        let viewModel = ConversationViewModel(
-            appState: appState,
-            group: group(name: "Agent Chat", id: hex("bb")),
-            agentRequestCalls: calls
-        )
+        let chat = AgentChat(appState: appState, calls: calls)
 
         // Initial approval tap fails ambiguously with nil status -> card shows Pending / Retry.
-        await viewModel.sendAgentApprovalChoice(choice, for: approvalProjection)
+        await chat.agents.sendApprovalChoice(choice, for: approvalProjection)
         let firstToken = try #require(capturedTokens.first)
         #expect(capturedTokens == [firstToken])
         #expect(probedTokens == [firstToken])
-        #expect(viewModel.agentInteractions.pendingRequest(forKey: key)?.statusUnknown == true)
-        #expect(viewModel.agentInteractions.pendingRequest(forKey: key)?.sendFailed == false)
+        #expect(chat.agents.interactions.pendingRequest(forKey: key)?.statusUnknown == true)
+        #expect(chat.agents.interactions.pendingRequest(forKey: key)?.sendFailed == false)
 
         // Pending-row Retry when status is still `nil` reuses `firstToken` (no duplicate token).
         statusToReturn = nil
-        await viewModel.recheckAgentRequestStatus(forKey: key)
+        await chat.agents.recheckRequestStatus(forKey: key)
         #expect(capturedTokens == [firstToken, firstToken])
         #expect(probedTokens == [firstToken, firstToken, firstToken])
-        #expect(viewModel.agentInteractions.pendingRequest(forKey: key)?.statusUnknown == true)
+        #expect(chat.agents.interactions.pendingRequest(forKey: key)?.statusUnknown == true)
 
         // When Retry succeeds on the same `nil` path, it admits under `firstToken` and clears statusUnknown.
         shouldFailSend = false
-        await viewModel.recheckAgentRequestStatus(forKey: key)
+        await chat.agents.recheckRequestStatus(forKey: key)
         #expect(capturedTokens == [firstToken, firstToken, firstToken])
-        #expect(viewModel.agentInteractions.pendingRequest(forKey: key)?.statusUnknown == false)
-        #expect(viewModel.agentInteractions.pendingRequest(forKey: key)?.requestEventIdHex == hex("99"))
-        #expect(viewModel.agentInteractions.isControlDisabled(key: key))
+        #expect(chat.agents.interactions.pendingRequest(forKey: key)?.statusUnknown == false)
+        #expect(chat.agents.interactions.pendingRequest(forKey: key)?.requestEventIdHex == hex("99"))
+        #expect(chat.agents.interactions.isControlDisabled(key: key))
 
         // On a second approval where MDK explicitly reports `.rejected`, Retry mints a fresh token.
         let secondApprovalId = hex("13")
@@ -821,17 +825,205 @@ struct AgentItemSupportTests {
         statusToReturn = nil
         shouldFailSend = true
 
-        await viewModel.sendAgentApprovalChoice(choice, for: secondProjection)
+        await chat.agents.sendApprovalChoice(choice, for: secondProjection)
         let rejectedToken = try #require(capturedTokens.first)
-        #expect(viewModel.agentInteractions.pendingRequest(forKey: secondKey)?.statusUnknown == true)
+        #expect(chat.agents.interactions.pendingRequest(forKey: secondKey)?.statusUnknown == true)
 
         statusToReturn = .rejected
         shouldFailSend = false
-        await viewModel.recheckAgentRequestStatus(forKey: secondKey)
+        await chat.agents.recheckRequestStatus(forKey: secondKey)
         #expect(probedTokens == [rejectedToken, rejectedToken])
         #expect(capturedTokens.count == 2)
         #expect(capturedTokens[1] != rejectedToken)
-        #expect(viewModel.agentInteractions.pendingRequest(forKey: secondKey)?.requestEventIdHex == hex("99"))
+        #expect(chat.agents.interactions.pendingRequest(forKey: secondKey)?.requestEventIdHex == hex("99"))
+    }
+
+    private func question(_ messageIdHex: String, from agent: String) -> AgentItemProjection {
+        AgentItemProjection.parse(
+            messageIdHex: messageIdHex,
+            sender: agent,
+            item: makeAgentItem(
+                itemType: "question",
+                state: .waiting,
+                title: "Password?",
+                fieldsJson: #"{"type":"question","body":{"answer_via":"request","questions":[]}}"#
+            ),
+            firstEventMissing: false,
+            thread: nil,
+            plaintext: "",
+            tags: []
+        )
+    }
+
+    /// The app looks for a two-person chat when the answer is sent. MDK looks at
+    /// the accounts again as it encrypts, so someone who joins between the two
+    /// receives nothing.
+    @MainActor
+    @Test func onlyASecretAnswerIsLimitedToTheTwoPeopleInTheChat() async {
+        let chat = AgentAnswerChat()
+        await chat.answer(question(hex("12"), from: chat.agent), containsSecret: true)
+        await chat.answer(question(hex("13"), from: chat.agent), containsSecret: false)
+        #expect(chat.sent.map(\.onlyToMembers) == [[chat.me, chat.agent], nil])
+    }
+
+    /// MDK checks the accounts after it has accepted the answer, so the refusal
+    /// can be there at once or later. No event is certain to announce it.
+    @MainActor
+    @Test(arguments: [
+        .success(.refusedNewMembers),
+        .success(.queued(messageIdHex: hex("99"))),
+        .failure(ForegroundRuntimeMutationError.runtimeUnavailable),
+        .failure(MarmotKitError.RuntimeStopping),
+        .failure(MarmotKitError.StorageClosed(details: "suspended")),
+    ] as [Result<LocalSendStatusFfi, any Error>])
+    func aRefusedSecretAnswerSaysWhyAndIsNotSentAgain(firstRead: Result<LocalSendStatusFfi, any Error>) async throws {
+        let chat = AgentAnswerChat(statusReads: [firstRead, .success(.refusedNewMembers)])
+        await chat.answer(question(hex("12"), from: chat.agent), containsSecret: true)
+        try await eventually { chat.appState.activeToast?.title == GroupChangeNotice.secretAnswerNotSent.title }
+        #expect(chat.pending(question: hex("12"))?.sendFailed == true)
+        #expect(chat.sent.count == 1)
+    }
+
+    /// What MDK says of an answer it holds until the group settles.
+    private static let held = LocalSendStatusFfi.completed(summary: SendSummaryFfi(
+        published: 0, messageIds: [hex("99")], acceptDisposition: .acceptedPending, maintenanceDisposition: .ready))
+
+    /// MDK holds an answer while the group settles, and raises an event if it
+    /// then refuses it. That is lost if the app is suspended meanwhile.
+    @MainActor
+    @Test(arguments: [true, false])
+    func aRefusedHeldAnswerFailsItsCardAndSaysWhyOnce(eventArrives: Bool) async throws {
+        let chat = AgentAnswerChat(statusReads: [.success(Self.held), .success(.refusedNewMembers)])
+        let host = RuntimeEventHostDouble(account: chat.appState.accounts[0], toastState: chat.appState.toastState)
+        chat.beforeNextRead = {
+            guard eventArrives, chat.statusReads.count == 1 else { return }
+            chat.appState.runtimeEvents.handle(.groupEvent(
+                accountIdHex: chat.me, accountLabel: "acct-1", groupIdHex: hex("bb"),
+                event: .queuedIntentRefused(
+                    intentIdHex: hex("77"), intentKind: "app_message", reason: "app_message_new_members",
+                    artifact: nil, sizeClass: nil)), generation: 1, host: host)
+            #expect(chat.appState.activeToast?.title == GroupChangeNotice.secretAnswerNotSent.title)
+            chat.appState.dismissToast()
+        }
+        defer { chat.beforeNextRead = {} }
+        await chat.answer(question(hex("12"), from: chat.agent), containsSecret: true)
+        try await eventually { chat.pending(question: hex("12"))?.sendFailed == true }
+        #expect(chat.appState.activeToast?.title == (eventArrives ? nil : GroupChangeNotice.secretAnswerNotSent.title))
+        #expect(chat.sent.count == 1)
+    }
+
+    @MainActor
+    @Test(arguments: [.queued(messageIdHex: hex("99")), held])
+    func aSecretAnswerRefusedAfterLeavingTheChatStillSaysSo(firstStatus: LocalSendStatusFfi) async throws {
+        let chat = AgentAnswerChat(statusReads: [.success(firstStatus), .success(.refusedNewMembers)])
+        let left = TestLatch()
+        chat.beforeNextRead = { try? await left.wait() }
+        await chat.answer(question(hex("12"), from: chat.agent), containsSecret: true)
+        weak var closed = chat.agents
+        chat.agents = nil
+        try await eventually { closed == nil }
+
+        left.signal()
+        try await eventually { chat.appState.activeToast?.title == GroupChangeNotice.secretAnswerNotSent.title }
+    }
+
+    /// How long MDK held it while the chat was open doesn't count.
+    @MainActor
+    @Test func anAnswerHeldForLongIsStillFollowedOnceItsChatCloses() async {
+        var reads = 0
+        let calls = AgentRequestCalls(
+            sendCustomEvent: { _, _, _, _, token in LocalSendAcceptanceFfi(clientToken: token, messageIdHex: hex("99")) },
+            localSendStatus: { _, _, _, _ in
+                reads += 1
+                return reads < 110 ? Self.held : .refusedNewMembers
+            },
+            sleep: { _ in }
+        )
+        let outcome = await calls.finalStatus(
+            AppState.test(), accountRef: "acct-1", groupIdHex: hex("bb"), clientToken: "t", isPending: { reads < 100 })
+        #expect(outcome == .refusedNewMembers)
+    }
+
+    /// Asking MDK stops once it has decided, or can't say. Nothing says that an
+    /// answer it held has gone out, so that has to end by itself.
+    @MainActor
+    @Test func followingAnAnswerEndsWithoutADecisionWhenMDKCannotSay() async {
+        for (read, asksAgain) in [
+            (.success(nil), false), (.failure(MarmotKitError.UnknownAccount(accountRef: "acct-1")), false),
+            (.success(Self.held), true),
+        ] as [(Result<LocalSendStatusFfi?, any Error>, Bool)] {
+            var reads = 0
+            let calls = AgentRequestCalls(
+                sendCustomEvent: { _, _, _, _, token in LocalSendAcceptanceFfi(clientToken: token, messageIdHex: hex("99")) },
+                localSendStatus: { _, _, _, _ in
+                    reads += 1
+                    return try read.get()
+                },
+                sleep: { _ in }
+            )
+            let outcome = await calls.finalStatus(
+                AppState.test(), accountRef: "acct-1", groupIdHex: hex("bb"), clientToken: "t", isPending: { !asksAgain })
+            #expect(outcome == (try? read.get()))
+            #expect(asksAgain ? reads > 1 : reads == 1)
+        }
+    }
+
+    /// The limit is what keeps a secret from someone who just joined, so this
+    /// runs the app's own send and its wait for the outcome against MDK.
+    @MainActor
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func mdkRefusesAnAnswerLimitedToOthersThanTheMembers() async throws {
+        try await withTestClient { client in
+            try await client.startRuntime()
+            let relays = ["wss://relay.invalid.test"]
+            let me = try await client.marmot.createIdentityWithProfile(defaultRelays: relays, bootstrapRelays: relays).account
+            let group = try await client.createGroupWithOptionsDetailed(
+                accountRef: me.label, name: "Agent", memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated()
+            let appState = AppState.test(client: client)
+            // The group holds only this account. Each answers another question,
+            // since MDK takes an identical event only once.
+            let cases: [(question: String, limit: [String]?, isRefused: Bool)] = [
+                (hex("12"), [hex("aa")], true), (hex("13"), [me.accountIdHex], false), (hex("14"), nil, false),
+            ]
+            for (question, limit, isRefused) in cases {
+                var payload = AgentRequestBuilder.questionAnswers(
+                    agentPubkeyHex: hex("aa"), targetEventIdHex: question, answers: [], containsSecret: true)
+                payload.onlyToMembers = limit
+                let calls = AgentRequestCalls.live
+                let sent = try await calls.sendCustomEvent(
+                    appState, me.label, group.groupIdHex, payload, UUID().uuidString)
+                let outcome = await calls.finalStatus(
+                    appState, accountRef: me.label, groupIdHex: group.groupIdHex, clientToken: sent.clientToken,
+                    isPending: { isRefused })
+                let wasSent = if case .completed(let summary) = outcome { summary.acceptDisposition != .acceptedPending } else { false }
+                #expect(outcome == .refusedNewMembers ? isRefused : wasSent && !isRefused,
+                        "limited to \(limit?.count ?? 0) accounts")
+            }
+        }
+    }
+
+    /// A send can fail with its outcome unclear. MDK is asked what became of it
+    /// right away, and again when the user retries. A rejected answer goes out
+    /// again, but not one refused for a new member.
+    @MainActor
+    @Test(arguments: [true, false])
+    func anUnclearSecretAnswerIsNotResentOnceRefused(refusedAtOnce: Bool) async {
+        let chat = AgentAnswerChat(statusReads: refusedAtOnce ? [.success(.refusedNewMembers)] : [])
+        chat.sendError = CancellationError()
+        await chat.answer(question(hex("12"), from: chat.agent), containsSecret: true)
+        if !refusedAtOnce {
+            #expect(chat.pending(question: hex("12"))?.statusUnknown == true)
+            chat.sendError = nil
+            chat.statusReads = [.success(.refusedNewMembers)]
+            await chat.agents?.recheckRequestStatus(
+                forKey: AgentInteractionStore.itemKey(targetEventIdHex: hex("12")))
+        }
+        #expect(chat.pending(question: hex("12"))?.sendFailed == true)
+        #expect(chat.pending(question: hex("12"))?.statusUnknown == false)
+        #expect(chat.appState.activeToast?.title == GroupChangeNotice.secretAnswerNotSent.title)
+        #expect(chat.sent.count == 1)
     }
 
     @MainActor
@@ -913,32 +1105,29 @@ struct AgentItemSupportTests {
             )
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(
-                messages: [sessionRecord, turnRecord, mainApprovalRecord, taskRecord, childApprovalRecord],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ),
-            placement: .window
-        )
-        #expect(viewModel.agentItemProjection(forMessageId: mainApprovalId) != nil)
-        #expect(viewModel.agentItemProjection(forMessageId: childApprovalId) != nil)
-        #expect(viewModel.activeRunningAgentTurns.map(\.messageIdHex) == [turnId])
-        #expect(viewModel.latestAgentSessions.map(\.messageIdHex) == [sessionId])
-        #expect(viewModel.allWaitingAgentInteractions.compactMap { $0.parentSubagentTask != nil ? $0.item.messageIdHex : nil } == [childApprovalId])
+        viewModel.show(TimelinePageFfi(
+            messages: [sessionRecord, turnRecord, mainApprovalRecord, taskRecord, childApprovalRecord],
+            hasMoreBefore: false,
+            hasMoreAfter: false
+        ))
+        #expect(viewModel.agents.item(forMessageId: mainApprovalId) != nil)
+        #expect(viewModel.agents.item(forMessageId: childApprovalId) != nil)
+        #expect(viewModel.agents.participants.compactMap(\.runningTurn).map(\.messageIdHex) == [turnId])
+        #expect(viewModel.agents.latestSessions.map(\.messageIdHex) == [sessionId])
+        #expect(viewModel.agents.waitingInteractions.compactMap { $0.parentSubagentTask != nil ? $0.item.messageIdHex : nil } == [childApprovalId])
 
         // Optimistic delete immediately masks the structured card and removes it from waiting summaries.
         viewModel.timelineStore.applyOptimisticDelete(childApprovalId)
         #expect(viewModel.isDeleted(childApprovalId))
-        #expect(viewModel.agentItemProjection(forMessageId: childApprovalId) == nil)
-        #expect(viewModel.allWaitingAgentInteractions.filter { $0.parentSubagentTask != nil }.isEmpty)
-        #expect(viewModel.subagentThreadSummary(forTaskMessageId: taskId)?.waitingInteractions.isEmpty == true)
+        #expect(viewModel.agents.item(forMessageId: childApprovalId) == nil)
+        #expect(viewModel.agents.waitingInteractions.filter { $0.parentSubagentTask != nil }.isEmpty)
+        #expect(viewModel.agents.subagentThread(forTaskMessageId: taskId)?.waitingInteractions.isEmpty == true)
 
         // Rolling back optimistic delete restores projection and waiting summary.
         viewModel.timelineStore.rollbackOptimisticDelete(childApprovalId)
         #expect(!viewModel.isDeleted(childApprovalId))
-        #expect(viewModel.agentItemProjection(forMessageId: childApprovalId) != nil)
-        #expect(viewModel.allWaitingAgentInteractions.compactMap { $0.parentSubagentTask != nil ? $0.item.messageIdHex : nil } == [childApprovalId])
+        #expect(viewModel.agents.item(forMessageId: childApprovalId) != nil)
+        #expect(viewModel.agents.waitingInteractions.compactMap { $0.parentSubagentTask != nil ? $0.item.messageIdHex : nil } == [childApprovalId])
 
         // Projected deletion masks main-chat and subagent structured items and drops them from summaries.
         var deletedSession = sessionRecord
@@ -954,23 +1143,20 @@ struct AgentItemSupportTests {
         deletedChildApproval.deleted = true
         deletedChildApproval.deletionSource = .admin
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(
-                messages: [deletedSession, deletedTurn, deletedMainApproval, taskRecord, deletedChildApproval],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(
+            messages: [deletedSession, deletedTurn, deletedMainApproval, taskRecord, deletedChildApproval],
+            hasMoreBefore: false,
+            hasMoreAfter: false
+        ))
         #expect(viewModel.isDeleted(mainApprovalId))
-        #expect(viewModel.agentItemProjection(forMessageId: mainApprovalId) == nil)
-        #expect(viewModel.agentItemProjection(forMessageId: childApprovalId) == nil)
-        #expect(viewModel.activeRunningAgentTurns.isEmpty)
-        #expect(viewModel.latestAgentSessions.isEmpty)
-        #expect(viewModel.allWaitingAgentInteractions.isEmpty)
+        #expect(viewModel.agents.item(forMessageId: mainApprovalId) == nil)
+        #expect(viewModel.agents.item(forMessageId: childApprovalId) == nil)
+        #expect(viewModel.agents.participants.compactMap(\.runningTurn).isEmpty)
+        #expect(viewModel.agents.latestSessions.isEmpty)
+        #expect(viewModel.agents.waitingInteractions.isEmpty)
 
         // Inside the subagent thread, the deleted structured item falls through to deletion presentation.
-        let childItem = try #require(viewModel.subagentThreadItems(forTaskMessageId: taskId).first)
+        let childItem = try #require(viewModel.agents.subagentThreadItems(forTaskMessageId: taskId).first)
         guard case .message(let childRecord, _) = childItem.kind else {
             Issue.record("Expected message item")
             return
@@ -1046,7 +1232,7 @@ struct AgentItemSupportTests {
         try await withTestClient { client in
             let appState = AppState.test(
                 client: client,
-                notifications: AppNotifications(
+                notifications: AppNotifications.test(
                     deliveredNotificationDescriptorsProvider: { [] },
                     pendingNotificationRequestsRemover: { _ in },
                     deliveredNotificationIdentifiersRemover: { _ in }
@@ -1140,19 +1326,16 @@ struct AgentItemSupportTests {
             )
 
             viewModel.applyBlockedAuthors([blockedAuthor])
-            viewModel.applyTimelinePage(
-                TimelinePageFfi(
-                    messages: [earlierMain, taskRecord, unreadMain, childReply, blockedReply],
-                    hasMoreBefore: false,
-                    hasMoreAfter: false
-                ),
-                placement: .window
-            )
+            viewModel.show(TimelinePageFfi(
+                messages: [earlierMain, taskRecord, unreadMain, childReply, blockedReply],
+                hasMoreBefore: false,
+                hasMoreAfter: false
+            ))
 
             // Before scrolling past unread main rows, inspecting the subagent thread
             // does not advance the watermark past unseen main-chat messages.
             viewModel.markVisibleMessagesRead([ConversationViewModel.appMessageRecord(from: earlierMain)])
-            let threadItems = viewModel.subagentThreadItems(forTaskMessageId: taskId)
+            let threadItems = viewModel.agents.subagentThreadItems(forTaskMessageId: taskId)
             #expect(threadItems.count == 1)
             try await eventually { sleeper.sleepingCount == 1 }
             sleeper.releaseAll()
@@ -1210,7 +1393,7 @@ struct AgentItemSupportTests {
         )
 
         func resolvedDisplay() throws -> AgentSubagentReplyPresentation.Display {
-            let item = try #require(viewModel.subagentThreadItems(forTaskMessageId: taskId).first)
+            let item = try #require(viewModel.agents.subagentThreadItems(forTaskMessageId: taskId).first)
             guard case .message(let record, _) = item.kind else {
                 throw NSError(domain: "AgentItemSupportTests", code: 1)
             }
@@ -1222,10 +1405,7 @@ struct AgentItemSupportTests {
             )
         }
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [taskRecord, activeReply], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [taskRecord, activeReply], hasMoreBefore: false, hasMoreAfter: false))
         let activeDisplay = try resolvedDisplay()
         #expect(!activeDisplay.isDeleted)
         #expect(activeDisplay.isCommentary)
@@ -1234,10 +1414,7 @@ struct AgentItemSupportTests {
         var authorDeletedReply = activeReply
         authorDeletedReply.deleted = true
         authorDeletedReply.deletionSource = .author
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [taskRecord, authorDeletedReply], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [taskRecord, authorDeletedReply], hasMoreBefore: false, hasMoreAfter: false))
         let authorDeletedDisplay = try resolvedDisplay()
         #expect(authorDeletedDisplay.isDeleted)
         #expect(!authorDeletedDisplay.isCommentary)
@@ -1247,10 +1424,7 @@ struct AgentItemSupportTests {
         var adminDeletedReply = activeReply
         adminDeletedReply.deleted = true
         adminDeletedReply.deletionSource = .admin
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [taskRecord, adminDeletedReply], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [taskRecord, adminDeletedReply], hasMoreBefore: false, hasMoreAfter: false))
         let adminDeletedDisplay = try resolvedDisplay()
         #expect(adminDeletedDisplay.isDeleted)
         #expect(!adminDeletedDisplay.text.isEmpty)
@@ -1289,23 +1463,19 @@ struct AgentItemSupportTests {
             recordedAt: 50
         )
         var requestedLimits: [UInt32?] = []
-        let viewModel = ConversationViewModel(
-            appState: appState,
-            group: group(name: "Agent Chat", id: hex("bb")),
-            agentRequestCalls: AgentRequestCalls(
-                sendCustomEvent: { _, _, _, _, token in
-                    LocalSendAcceptanceFfi(clientToken: token, messageIdHex: hex("99"))
-                },
-                localSendStatus: { _, _, _, _ in nil },
-                loadKind1202Messages: { _, _, _, limit in
-                    requestedLimits.append(limit)
-                    if let limit, limit <= 200 {
-                        return newerBatch
-                    }
-                    return newerBatch + [olderRecord]
+        let chat = AgentChat(appState: appState, calls: AgentRequestCalls(
+            sendCustomEvent: { _, _, _, _, token in
+                LocalSendAcceptanceFfi(clientToken: token, messageIdHex: hex("99"))
+            },
+            localSendStatus: { _, _, _, _ in nil },
+            loadKind1202Messages: { _, _, _, limit in
+                requestedLimits.append(limit)
+                if let limit, limit <= 200 {
+                    return newerBatch
                 }
-            )
-        )
+                return newerBatch + [olderRecord]
+            }
+        ))
 
         let settledApproval = timelineRecord(
             messageIdHex: approvalId,
@@ -1324,14 +1494,11 @@ struct AgentItemSupportTests {
                 settles: [olderRequestId]
             )
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [settledApproval], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        chat.store.show([settledApproval])
 
-        let projection = try #require(viewModel.agentItemProjection(forMessageId: approvalId))
+        let projection = try #require(chat.agents.item(forMessageId: approvalId))
         try await eventually {
-            viewModel.agentInteractions.settledByAccountId(for: projection) == responder
+            chat.agents.interactions.settledByAccountId(for: projection) == responder
         }
         #expect(requestedLimits == [200, 2_000])
     }
@@ -1348,19 +1515,15 @@ struct AgentItemSupportTests {
         let agent = hex("aa")
         let reqId = hex("91")
         let key = AgentInteractionStore.newSessionKey(agentPubkeyHex: agent)
-        let viewModel = ConversationViewModel(
-            appState: appState,
-            group: group(name: "Agent Chat", id: hex("bb")),
-            agentRequestCalls: AgentRequestCalls(
-                sendCustomEvent: { _, _, _, _, token in
-                    LocalSendAcceptanceFfi(clientToken: token, messageIdHex: reqId)
-                },
-                localSendStatus: { _, _, _, _ in nil }
-            )
-        )
+        let chat = AgentChat(appState: appState, calls: AgentRequestCalls(
+            sendCustomEvent: { _, _, _, _, token in
+                LocalSendAcceptanceFfi(clientToken: token, messageIdHex: reqId)
+            },
+            localSendStatus: { _, _, _, _ in nil }
+        ))
 
-        await viewModel.sendAgentNewSession(agentPubkeyHex: agent)
-        #expect(viewModel.agentInteractions.isPending(key: key))
+        await chat.agents.sendNewSession(agentPubkeyHex: agent)
+        #expect(chat.agents.interactions.isPending(key: key))
 
         // A timeline window containing zero kind-1201 items still settles via kind-9 `settles` tag.
         let reply = timelineRecord(
@@ -1372,16 +1535,13 @@ struct AgentItemSupportTests {
             tags: [MessageTagFfi(values: ["settles", reqId])],
             timelineAt: 50
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [reply], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
-        #expect(!viewModel.agentInteractions.isPending(key: key))
+        chat.store.show([reply])
+        #expect(!chat.agents.interactions.isPending(key: key))
     }
 
     @MainActor
     @Test func blockingAnAgentRemovesItsTurnsSessionsAndWaitingSubagentControls() {
-        let viewModel = ConversationViewModel(appState: AppState.test(), group: group(name: "Agent Chat", id: hex("bb")))
+        let chat = AgentChat()
         let agent = hex("aa")
         let sessionId = hex("31")
         let turnId = hex("32")
@@ -1422,23 +1582,20 @@ struct AgentItemSupportTests {
             agentItem: makeAgentItem(itemId: "a1", itemType: "approval", state: .waiting, title: "Allow?", fieldsJson: #"{"type":"approval","body":{"choices":[{"id":"c0","label":"Allow","effect":"allow"}]}}"#)
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [sessionRecord, turnRecord, taskRecord, approvalRecord], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
-        #expect(viewModel.activeRunningAgentTurns.map(\.messageIdHex) == [turnId])
-        #expect(viewModel.latestAgentSessions.map(\.messageIdHex) == [sessionId])
-        #expect(viewModel.allWaitingAgentInteractions.compactMap(\.parentSubagentTask?.messageIdHex) == [taskId])
+        chat.store.show([sessionRecord, turnRecord, taskRecord, approvalRecord])
+        #expect(chat.agents.participants.compactMap(\.runningTurn).map(\.messageIdHex) == [turnId])
+        #expect(chat.agents.latestSessions.map(\.messageIdHex) == [sessionId])
+        #expect(chat.agents.waitingInteractions.compactMap(\.parentSubagentTask?.messageIdHex) == [taskId])
 
-        viewModel.applyBlockedAuthors([agent])
-        #expect(viewModel.activeRunningAgentTurns.isEmpty)
-        #expect(viewModel.latestAgentSessions.isEmpty)
-        #expect(viewModel.allWaitingAgentInteractions.isEmpty)
+        chat.store.setBlockedAuthorIds([agent])
+        #expect(chat.agents.participants.compactMap(\.runningTurn).isEmpty)
+        #expect(chat.agents.latestSessions.isEmpty)
+        #expect(chat.agents.waitingInteractions.isEmpty)
     }
 
     @MainActor
     @Test func latestAgentSessionsOrdersByRetainedSessionNotFirstAppearance() {
-        let viewModel = ConversationViewModel(appState: AppState.test(), group: group(name: "Agent Chat", id: hex("bb")))
+        let chat = AgentChat()
         let agentA = hex("aa")
         let agentB = hex("bb")
         let sA1 = timelineRecord(
@@ -1468,11 +1625,8 @@ struct AgentItemSupportTests {
             timelineAt: 3,
             agentItem: makeAgentItem(itemId: "sa3", itemType: "session", state: .running, title: "A3", fieldsJson: #"{"type":"session","body":{}}"#)
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [sA1, sB2, sA3], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
-        #expect(viewModel.latestAgentSessions.map(\.messageIdHex) == [hex("52"), hex("53")])
+        chat.store.show([sA1, sB2, sA3])
+        #expect(chat.agents.latestSessions.map(\.messageIdHex) == [hex("52"), hex("53")])
     }
 
     // MARK: - v0.1.0-rc.1 Schema, Off-Window Hydration, Turn Grouping & Settled Notification Cleanup
@@ -1906,10 +2060,7 @@ struct AgentItemSupportTests {
             ),
         ]
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: records, hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: records, hasMoreBefore: false, hasMoreAfter: false))
 
         // Sessions (both done + running), liveness status, and non-failed turns are hidden;
         // reasoning, tool, commentary, reply, approval, and FAILED turn remain visible!
@@ -1950,7 +2101,7 @@ struct AgentItemSupportTests {
                 alerts: true
             )
         )
-        store.applyTimelinePage(TimelinePageFfi(messages: [waiting], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        store.applyConversationWindowPage(TimelinePageFfi(messages: [waiting], hasMoreBefore: false, hasMoreAfter: false))
         #expect(store.consumeSettledWaitingNotificationIds().isEmpty)
 
         let done = timelineRecord(
@@ -1969,7 +2120,7 @@ struct AgentItemSupportTests {
                 fieldsJson: #"{"type":"approval","body":{"choices":[{"id":"allow","label":"Allow","effect":"allow"}],"answer":{"choice":"allow"}}}"#
             )
         )
-        store.applyTimelinePage(TimelinePageFfi(messages: [done], hasMoreBefore: false, hasMoreAfter: false), placement: .window)
+        store.applyConversationWindowPage(TimelinePageFfi(messages: [done], hasMoreBefore: false, hasMoreAfter: false))
         #expect(store.consumeSettledWaitingNotificationIds() == [approvalId])
         #expect(store.consumeSettledWaitingNotificationIds().isEmpty)
     }
@@ -2001,7 +2152,7 @@ struct AgentItemSupportTests {
 
     @MainActor
     @Test func capabilitiesGateInterruptAndComposerHints() {
-        let viewModel = ConversationViewModel(appState: AppState.test(), group: group(name: "Agent", id: hex("bb")))
+        let chat = AgentChat()
         let agent = hex("aa")
         let sessionRecord = timelineRecord(
             messageIdHex: hex("71"),
@@ -2018,14 +2169,11 @@ struct AgentItemSupportTests {
                 fieldsJson: #"{"type":"session","body":{"harness_version":"1.0","capabilities":{"interrupt":false,"mid_turn":"restart","files_in":"images"}}}"#
             )
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [sessionRecord], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
-        #expect(!viewModel.canInterruptAgent(agent))
-        #expect(viewModel.canInterruptAgent(hex("dd"))) // unknown agent defaults true
+        chat.store.show([sessionRecord])
+        #expect(!chat.agents.canInterrupt(agent))
+        #expect(chat.agents.canInterrupt(hex("dd"))) // unknown agent defaults true
 
-        let caps = viewModel.primaryAgentParticipant?.session?.sessionBody?.capabilities
+        let caps = chat.agents.primaryParticipant?.session?.sessionBody?.capabilities
         #expect(AgentActivityBarPresentation.midTurnInlineHint(caps?.midTurn) == L10n.string("Sending a message restarts this turn"))
         #expect(AgentActivityBarPresentation.midTurnInlineHint(.queue) == L10n.string("Messages wait until this turn finishes"))
         #expect(AgentActivityBarPresentation.midTurnInlineHint(.fold) == L10n.string("Messages fold into this turn"))
@@ -2146,10 +2294,7 @@ struct AgentItemSupportTests {
             tags: [MessageTagFfi(values: ["settles", reqEventId])],
             timelineAt: 50
         )
-        timelineStore.applyTimelinePage(
-            TimelinePageFfi(messages: [wordsRecord], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        timelineStore.applyConversationWindowPage(TimelinePageFfi(messages: [wordsRecord], hasMoreBefore: false, hasMoreAfter: false))
         store.reconcile(settledEvents: timelineStore.settledAgentEvents)
         #expect(!store.isPending(key: AgentInteractionStore.newSessionKey(agentPubkeyHex: agent)))
     }
@@ -2246,10 +2391,7 @@ struct AgentItemSupportTests {
         ]
 
         let store = TimelineStore(appState: AppState.test(), groupIdHex: groupId)
-        store.applyTimelinePage(
-            TimelinePageFfi(messages: records, hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        store.applyConversationWindowPage(TimelinePageFfi(messages: records, hasMoreBefore: false, hasMoreAfter: false))
 
         let pendingEarlierSessionControl = AgentInteractionStore.PendingRequest(
             key: AgentInteractionStore.setSettingKey(agentPubkeyHex: agentA, settingId: "model"),
@@ -2595,16 +2737,6 @@ struct AgentItemSupportTests {
         let codexHex = hex("bb")
         let claudeNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: claudeHex))
         let codexNpub = try #require(NostrProfileReference.npub(fromAccountIdHex: codexHex))
-        appState.profileStore.profileProjectionCache[claudeHex] = ProfileDisplayProjection(
-            profile: nil,
-            projectedName: "Claude",
-            localAccountLabel: nil
-        )
-        appState.profileStore.profileProjectionCache[codexHex] = ProfileDisplayProjection(
-            profile: nil,
-            projectedName: "Codex",
-            localAccountLabel: nil
-        )
 
         let sharedGroup = group(name: "Shared Agents", id: hex("cc"))
         let viewModel = ConversationViewModel(appState: appState, group: sharedGroup)
@@ -2640,13 +2772,13 @@ struct AgentItemSupportTests {
                 fieldsJson: #"{"type":"session","body":{"agent":"Codex","commands":[{"name":"review","description":"Codex review","hint":""}]}}"#
             )
         )
-        viewModel.applyTimelinePage(
+        viewModel.show(
             TimelinePageFfi(messages: [claudeSession, codexSession], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
+            names: [claudeHex: "Claude", codexHex: "Codex"]
         )
 
         // Typing `/rev` offers both agents' `/review` commands with distinct IDs and badges.
-        let candidates = viewModel.agentSlashCommandCandidates(
+        let candidates = viewModel.agentCommands.candidates(
             for: "/rev",
             selectionUTF16: NSRange(location: 4, length: 0)
         )
@@ -2659,7 +2791,7 @@ struct AgentItemSupportTests {
 
         // Selecting Codex inserts `@Codex /review ` and canonicalizes to Codex's npub.
         var codexDraft = "/rev"
-        let codexCaret = viewModel.applyAgentSlashCommand(
+        let codexCaret = viewModel.agentCommands.apply(
             codexCandidate,
             to: &codexDraft,
             selectionUTF16: NSRange(location: 4, length: 0)
@@ -2671,7 +2803,7 @@ struct AgentItemSupportTests {
 
         // Selecting Claude from a fresh `/rev` draft addresses Claude's npub.
         var claudeDraft = "/rev"
-        _ = viewModel.applyAgentSlashCommand(
+        _ = viewModel.agentCommands.apply(
             claudeCandidate,
             to: &claudeDraft,
             selectionUTF16: NSRange(location: 4, length: 0)
@@ -2681,18 +2813,18 @@ struct AgentItemSupportTests {
 
         // Leading mention (`@Claude /rev` or case-insensitive `@claude /rev`) filters strictly to Claude and rejects Codex candidate.
         var leadingDraft = "@claude /rev"
-        let leadingCandidates = viewModel.agentSlashCommandCandidates(
+        let leadingCandidates = viewModel.agentCommands.candidates(
             for: leadingDraft,
             selectionUTF16: NSRange(location: leadingDraft.utf16.count, length: 0)
         )
         #expect(leadingCandidates.map(\.agentAccountIdHex) == [claudeHex])
-        #expect(viewModel.applyAgentSlashCommand(
+        #expect(viewModel.agentCommands.apply(
             codexCandidate,
             to: &leadingDraft,
             selectionUTF16: NSRange(location: leadingDraft.utf16.count, length: 0)
         ) == nil)
         #expect(leadingDraft == "@claude /rev")
-        _ = viewModel.applyAgentSlashCommand(
+        _ = viewModel.agentCommands.apply(
             claudeCandidate,
             to: &leadingDraft,
             selectionUTF16: NSRange(location: leadingDraft.utf16.count, length: 0)
@@ -2719,22 +2851,22 @@ struct AgentItemSupportTests {
                 fieldsJson: #"{"type":"session","body":{"agent":"Claude","commands":[{"name":"review","description":"Solo review","hint":""}]}}"#
             )
         )
-        singleVM.applyTimelinePage(
+        singleVM.show(
             TimelinePageFfi(messages: [soloSession], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
+            names: [claudeHex: "Claude"]
         )
 
-        #expect(viewModel.agentSlashCommandSessionToken(for: "/rev", selectionUTF16: nil)
-            != singleVM.agentSlashCommandSessionToken(for: "/rev", selectionUTF16: nil))
+        #expect(viewModel.agentCommands.sessionToken(for: "/rev", selectionUTF16: nil)
+            != singleVM.agentCommands.sessionToken(for: "/rev", selectionUTF16: nil))
         var soloDraft = "/rev"
         // Codex is not in singleVM: stale selection must be ignored.
-        #expect(singleVM.applyAgentSlashCommand(codexCandidate, to: &soloDraft, selectionUTF16: nil) == nil)
+        #expect(singleVM.agentCommands.apply(codexCandidate, to: &soloDraft, selectionUTF16: nil) == nil)
         #expect(soloDraft == "/rev")
 
-        let soloCandidates = singleVM.agentSlashCommandCandidates(for: "/rev", selectionUTF16: nil)
+        let soloCandidates = singleVM.agentCommands.candidates(for: "/rev", selectionUTF16: nil)
         #expect(soloCandidates.count == 1)
         #expect(soloCandidates.first?.agentDisplayName == nil)
-        _ = singleVM.applyAgentSlashCommand(try #require(soloCandidates.first), to: &soloDraft, selectionUTF16: nil)
+        _ = singleVM.agentCommands.apply(try #require(soloCandidates.first), to: &soloDraft, selectionUTF16: nil)
         #expect(soloDraft == "/review ")
     }
 
@@ -2748,12 +2880,6 @@ struct AgentItemSupportTests {
         let agentBNpub = try #require(IdentityPresentation.canonicalNpub(accountIdHex: agentBHex))
 
         // 1. Two agents sharing display name "Alex" disambiguate via IdentityPresentation npub, never raw hex.
-        appState.profileStore.profileProjectionCache[agentAHex] = ProfileDisplayProjection(
-            profile: nil, projectedName: "Alex", localAccountLabel: nil
-        )
-        appState.profileStore.profileProjectionCache[agentBHex] = ProfileDisplayProjection(
-            profile: nil, projectedName: "Alex", localAccountLabel: nil
-        )
         let sharedGroup = group(name: "Duplicate Names", id: hex("ee"))
         let viewModel = ConversationViewModel(appState: appState, group: sharedGroup)
         let sessionA = timelineRecord(
@@ -2788,12 +2914,10 @@ struct AgentItemSupportTests {
                 fieldsJson: #"{"type":"session","body":{"agent":"Alex","commands":[{"name":"review","description":"B review","hint":""}]}}"#
             )
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [sessionA, sessionB], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        let sessions = TimelinePageFfi(messages: [sessionA, sessionB], hasMoreBefore: false, hasMoreAfter: false)
+        viewModel.show(sessions, names: [agentAHex: "Alex", agentBHex: "Alex"])
 
-        let duplicateCandidates = viewModel.agentSlashCommandCandidates(
+        let duplicateCandidates = viewModel.agentCommands.candidates(
             for: "/rev",
             selectionUTF16: NSRange(location: 4, length: 0)
         )
@@ -2820,7 +2944,7 @@ struct AgentItemSupportTests {
                 ),
             ]
         ))
-        let caret = viewModel.applyAgentSlashCommand(
+        let caret = viewModel.agentCommands.apply(
             candidateA,
             to: &duplicateDraft,
             selectionUTF16: NSRange(location: 4, length: 0)
@@ -2833,11 +2957,9 @@ struct AgentItemSupportTests {
         )
 
         // 3. Display name spoofing another account's canonical npub inserts the selected agent's canonical npub.
-        appState.profileStore.profileProjectionCache[agentAHex] = ProfileDisplayProjection(
-            profile: nil, projectedName: agentBNpub, localAccountLabel: nil
-        )
+        viewModel.show(sessions, names: [agentAHex: agentBNpub, agentBHex: "Alex"])
         var spoofDraft = "/rev"
-        _ = viewModel.applyAgentSlashCommand(
+        _ = viewModel.agentCommands.apply(
             candidateA,
             to: &spoofDraft,
             selectionUTF16: NSRange(location: 4, length: 0)
@@ -2855,9 +2977,9 @@ struct AgentItemSupportTests {
             memberCount: 1,
             lifecycleState: .stable
         ))
-        #expect(viewModel.agentSlashCommandCandidates(for: "/rev", selectionUTF16: nil).isEmpty)
+        #expect(viewModel.agentCommands.candidates(for: "/rev", selectionUTF16: nil).isEmpty)
         let addressedDeparted = "@\(agentANpub) /rev"
-        #expect(viewModel.agentSlashCommandCandidates(
+        #expect(viewModel.agentCommands.candidates(
             for: addressedDeparted,
             selectionUTF16: NSRange(location: addressedDeparted.utf16.count, length: 0)
         ).isEmpty)
@@ -2865,7 +2987,7 @@ struct AgentItemSupportTests {
 
     @MainActor
     @Test func activeRunningSubagentsReportsNestedPathAfterParentTurnEnds() {
-        let viewModel = ConversationViewModel(appState: AppState.test(), group: group(name: "Codex", id: hex("bb")))
+        let chat = AgentChat()
         let agent = hex("aa")
         let parentTaskId = hex("81")
         let childTaskId = hex("82")
@@ -2902,12 +3024,9 @@ struct AgentItemSupportTests {
                 fieldsJson: #"{"type":"task","body":{"kind":"subagent","description":"Find fixtures"}}"#
             )
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [parentTask, childTask], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        chat.store.show([parentTask, childTask])
 
-        let running = viewModel.activeRunningAgentSubagents
+        let running = chat.agents.runningSubagents
         #expect(running.count == 2)
         #expect(running[0].pathLabels == ["Update tests"])
         #expect(running[1].pathLabels == ["Update tests", "Find fixtures"])
@@ -3043,7 +3162,7 @@ struct AgentItemSupportTests {
         let oldLivenessId = hex("11")
         let currentLivenessId = hex("21")
 
-        let viewModel = ConversationViewModel(appState: AppState.test(), group: group(name: "Agent", id: groupId))
+        let chat = AgentChat(groupIdHex: groupId)
         let hydratedCurrentSession = timelineRecord(
             messageIdHex: currentSessionId,
             groupIdHex: groupId,
@@ -3074,7 +3193,7 @@ struct AgentItemSupportTests {
                 fieldsJson: #"{"type":"notice","body":{"kind":"status","liveness":{"status":"running","updated_at":250,"heartbeat_secs":900}}}"#
             )
         )
-        #expect(viewModel.timelineStore.applyHydratedAgentRecords([hydratedCurrentSession, hydratedCurrentLiveness]))
+        #expect(chat.store.applyHydratedAgentRecords([hydratedCurrentSession, hydratedCurrentLiveness]))
 
         // Navigate back to a historical window containing an older session & older liveness notice.
         let historicalSession = timelineRecord(
@@ -3107,15 +3226,13 @@ struct AgentItemSupportTests {
                 fieldsJson: #"{"type":"notice","body":{"kind":"status","liveness":{"status":"stopped","updated_at":100,"heartbeat_secs":900}}}"#
             )
         )
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [historicalSession, historicalLiveness], hasMoreBefore: false, hasMoreAfter: true),
-            placement: .window
-        )
+        chat.store.show([historicalSession, historicalLiveness])
 
-        #expect(viewModel.latestAgentSessions.map(\.messageIdHex) == [currentSessionId])
-        #expect(viewModel.primaryAgentParticipant?.session?.messageIdHex == currentSessionId)
-        #expect(viewModel.primaryAgentParticipant?.modelName == "gpt-5.4")
-        #expect(viewModel.timelineStore.latestAgentLivenessByAgent()[agent]?.messageIdHex == currentLivenessId)
+        #expect(chat.agents.latestSessions.map(\.messageIdHex) == [currentSessionId])
+        #expect(chat.agents.primaryParticipant?.session?.messageIdHex == currentSessionId)
+        #expect(chat.agents.primaryParticipant?.modelName == "gpt-5.4")
+        let participants = chat.store.agentChatParticipants(pendingRequests: [], isTwoPersonChat: true)
+        #expect(participants.first?.livenessNotice?.messageIdHex == currentLivenessId)
     }
 
     @MainActor
@@ -3129,8 +3246,8 @@ struct AgentItemSupportTests {
         let reqEventId = hex("99")
 
         let appState = AppState.test()
-        let viewModel = ConversationViewModel(appState: appState, group: group(name: "Agent", id: groupId))
-        viewModel.startOffWindowAgentProjectionObservation(accountRef: accountId)
+        let chat = AgentChat(groupIdHex: groupId, appState: appState)
+        chat.agents.start(accountRef: accountId)
 
         let sessionV1 = timelineRecord(
             messageIdHex: sessionId,
@@ -3166,10 +3283,10 @@ struct AgentItemSupportTests {
         )
 
         // 1. Live session appears and updates in-window, then gets evicted from the bounded window.
-        viewModel.timelineStore.applyConversationWindowPage(
+        chat.store.applyConversationWindowPage(
             TimelinePageFfi(messages: [sessionV1], hasMoreBefore: false, hasMoreAfter: false)
         )
-        viewModel.timelineStore.applyConversationWindowPage(
+        chat.store.applyConversationWindowPage(
             TimelinePageFfi(messages: [sessionV2], hasMoreBefore: false, hasMoreAfter: false)
         )
         let newerChatRow = timelineRecord(
@@ -3180,12 +3297,12 @@ struct AgentItemSupportTests {
             kind: MessageSemantics.kindChat,
             timelineAt: 200
         )
-        viewModel.timelineStore.applyConversationWindowPage(
+        chat.store.applyConversationWindowPage(
             TimelinePageFfi(messages: [newerChatRow], hasMoreBefore: true, hasMoreAfter: false)
         )
 
         // Even after `sessionId` leaves the window, retained state keeps `model-v2`.
-        #expect(viewModel.primaryAgentParticipant?.modelName == "model-v2")
+        #expect(chat.agents.primaryParticipant?.modelName == "model-v2")
 
         // 2. Submit a pending control targeting the now off-window session, then send a synchronous
         //    burst of 3 consecutive updates through `appState.attachmentProjectionUpdates` without
@@ -3196,7 +3313,7 @@ struct AgentItemSupportTests {
             value: "model-v4",
             targetEventIdHex: sessionId
         )
-        _ = try await viewModel.agentInteractions.submit(
+        _ = try await chat.agents.interactions.submit(
             key: AgentInteractionStore.setSettingKey(agentPubkeyHex: agent, settingId: "model"),
             summary: "Model: model-v4",
             senderAccountIdHex: accountId,
@@ -3204,7 +3321,7 @@ struct AgentItemSupportTests {
         ) { _, token in
             LocalSendAcceptanceFfi(clientToken: token, messageIdHex: reqEventId)
         }
-        #expect(viewModel.primaryAgentParticipant?.hasPendingSessionControl == true)
+        #expect(chat.agents.primaryParticipant?.hasPendingSessionControl == true)
 
         let sessionV3OffWindow = timelineRecord(
             messageIdHex: sessionId,
@@ -3291,14 +3408,15 @@ struct AgentItemSupportTests {
         ))
 
         // Every update in the synchronous burst must be received without dropping.
-        #expect(viewModel.primaryAgentParticipant?.modelName == "model-v4")
-        #expect(viewModel.primaryAgentParticipant?.hasPendingSessionControl == false)
-        #expect(viewModel.timelineStore.latestAgentLivenessByAgent()[agent]?.livenessBody?.updatedAt == 500)
+        #expect(chat.agents.primaryParticipant?.modelName == "model-v4")
+        #expect(chat.agents.primaryParticipant?.hasPendingSessionControl == false)
+        let participants = chat.store.agentChatParticipants(pendingRequests: [], isTwoPersonChat: true)
+        #expect(participants.first?.livenessNotice?.livenessBody?.updatedAt == 500)
 
         // 3. Author deletion of the off-window session through the live subject evicts it.
         var deletedSessionOffWindow = sessionV4OffWindow
         deletedSessionOffWindow.deleted = true
-        appState.attachmentProjectionUpdates.send(RuntimeProjectionUpdateFfi(
+        let deletion = RuntimeProjectionUpdateFfi(
             accountIdHex: accountId,
             accountLabel: "Test",
             update: TimelineProjectionUpdateFfi(
@@ -3308,8 +3426,14 @@ struct AgentItemSupportTests {
                 chatListRow: nil,
                 chatListTrigger: .lastMessageDeleted
             )
-        ))
-        #expect(viewModel.latestAgentSessions.isEmpty)
+        )
+        // A closed chat doesn't follow its agents; a reopened one does.
+        chat.agents.stop()
+        appState.attachmentProjectionUpdates.send(deletion)
+        #expect(!chat.agents.latestSessions.isEmpty)
+        chat.agents.start(accountRef: accountId)
+        appState.attachmentProjectionUpdates.send(deletion)
+        #expect(chat.agents.latestSessions.isEmpty)
     }
 
     @Test func activityBarLeadingStatusPrecedenceAndEmptyState() throws {
@@ -3484,5 +3608,119 @@ struct AgentItemSupportTests {
         let string = try #require(raw)
         let data = try #require(string.data(using: .utf8))
         return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    @MainActor
+    @Test func agentItemRowEqualitySkipsFreshClosuresAndDetectsSubagentPendingChanges() {
+        let taskId = hex("20")
+        let childApprovalId = hex("22")
+        let agent = hex("aa")
+        let projection = AgentItemProjection.parse(
+            messageIdHex: taskId,
+            sender: agent,
+            item: makeAgentItem(
+                itemId: "task:sub1",
+                itemType: "task",
+                state: .running,
+                title: "Subagent",
+                fieldsJson: #"{"type":"task","body":{"kind":"subagent","description":"Run checks"}}"#
+            ),
+            firstEventMissing: false,
+            thread: nil,
+            plaintext: "Run checks",
+            tags: []
+        )
+
+        func makeRow(
+            formatGeneration: Int = 0,
+            pendingSubagentRequests: [String: AgentInteractionStore.PendingRequest] = [:]
+        ) -> AgentItemRow {
+            AgentItemRow(
+                projection: projection,
+                timestamp: 1_700_000_000,
+                formatGeneration: formatGeneration,
+                senderName: "Codex",
+                showsSenderName: true,
+                isTwoPersonChat: true,
+                canInteract: true,
+                pendingRequest: nil,
+                stopPending: false,
+                answeredByName: nil,
+                subagentSummary: nil,
+                pendingSubagentRequests: pendingSubagentRequests,
+                onApproveChoice: { _, _ in },
+                onAnswerQuestion: { _, _, _, _ in },
+                onStop: { _ in },
+                onOpenSessionControls: { _ in },
+                onOpenSubagentThread: { _ in },
+                onInsertDraftText: { _ in }
+            )
+        }
+
+        #expect(makeRow() == makeRow())
+        #expect(makeRow() != makeRow(formatGeneration: 1))
+
+        let pending = AgentInteractionStore.PendingRequest(
+            key: AgentInteractionStore.itemKey(targetEventIdHex: childApprovalId),
+            clientToken: "token-1",
+            payload: AgentRequestBuilder.approvalChoice(
+                agentPubkeyHex: agent,
+                targetEventIdHex: childApprovalId,
+                choiceId: "c0",
+                choiceLabel: "Allow once"
+            ),
+            summary: "Allow once",
+            senderAccountIdHex: hex("11"),
+            requestEventIdHex: hex("99")
+        )
+        #expect(makeRow() != makeRow(pendingSubagentRequests: [childApprovalId: pending]))
+    }
+}
+
+/// A chat with just the user and an agent, and a stand-in for MDK's sends.
+@MainActor
+private final class AgentAnswerChat {
+    let me = hex("22")
+    let agent = hex("aa")
+    let appState = AppState.test()
+    /// What MDK says about the send, one read after another. Unknown after that.
+    var statusReads: [Result<LocalSendStatusFfi, any Error>]
+    var beforeNextRead: () async -> Void = {}
+    var sendError: Error?
+    private(set) var sent: [AgentRequestPayload] = []
+    var agents: ConversationAgents?
+
+    init(statusReads: [Result<LocalSendStatusFfi, any Error>] = []) {
+        self.statusReads = statusReads
+        appState.accountStore.accounts = [
+            AccountSummaryFfi(label: "acct-1", accountIdHex: me, localSigning: true, signedOut: false, running: true)
+        ]
+        appState.activeAccountRef = "acct-1"
+        agents = AgentChat(
+            memberCount: 2,
+            appState: appState,
+            calls: AgentRequestCalls(
+                sendCustomEvent: { [weak self] _, _, _, payload, token in
+                    self?.sent.append(payload)
+                    if let error = self?.sendError { throw error }
+                    return LocalSendAcceptanceFfi(clientToken: token, messageIdHex: hex("99"))
+                },
+                localSendStatus: { [weak self] _, _, _, _ in
+                    await self?.beforeNextRead()
+                    guard let self, !self.statusReads.isEmpty else { return nil }
+                    return try self.statusReads.removeFirst().get()
+                },
+                sleep: { _ in }
+            )
+        ).agents
+    }
+
+    func answer(_ question: AgentItemProjection, containsSecret: Bool) async {
+        let reply = AgentQuestionReplyPayload(question: "q1", options: [], text: "typed answer")
+        await agents?.sendQuestionAnswers([reply], for: question, containsSecret: containsSecret, summary: "")
+    }
+
+    func pending(question id: String) -> AgentInteractionStore.PendingRequest? {
+        agents?.interactions.pendingRequest(forItemEventId: id)
     }
 }

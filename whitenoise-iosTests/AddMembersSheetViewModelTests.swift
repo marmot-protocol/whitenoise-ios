@@ -1,6 +1,8 @@
 import MarmotKit
 import Foundation
+import Observation
 import SwiftUI
+import Synchronization
 import Testing
 import UIKit
 @testable import whitenoise_ios
@@ -71,6 +73,33 @@ struct AddMembersSheetViewModelTests {
         // Removing every invitee exits the review step cleanly.
         #expect(model.remove(accountIdHex: alice.accountIdHex))
         #expect(model.remove(accountIdHex: bob.accountIdHex))
+        #expect(!model.isReviewing)
+    }
+
+    @Test func repeatedRemovalKeepsRemainingInviteeRoleObserversQuiet() {
+        let model = AddMembersSheetViewModel()
+        let alice = member(hexByte: "aa", npub: "npub1alice")
+        let bob = member(hexByte: "bb", npub: "npub1bob")
+        model.selection.add(alice)
+        model.selection.add(bob)
+        model.setRole(.admin, for: bob.accountIdHex)
+        model.beginReview()
+        #expect(model.remove(accountIdHex: alice.accountIdHex))
+
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = model.role(for: bob.accountIdHex)
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+
+        #expect(!model.remove(accountIdHex: alice.accountIdHex))
+        #expect(!changed.withLock { $0 })
+        #expect(model.isReviewing)
+        #expect(model.role(for: bob.accountIdHex) == .admin)
+
+        #expect(model.remove(accountIdHex: bob.accountIdHex))
+        #expect(changed.withLock { $0 })
         #expect(!model.isReviewing)
     }
 
@@ -262,8 +291,7 @@ struct AddMembersSheetViewModelTests {
         let sharedGroup = SharedGroupsProjection.SharedGroup(
             groupIdHex: groupRecord.groupIdHex,
             title: "Design",
-            avatarUrl: nil,
-            imageHashHex: nil,
+            avatar: ChatAvatar(groupIdHex: groupRecord.groupIdHex, seed: groupRecord.groupIdHex),
             memberCount: 3,
             isDirectMessage: false
         )
@@ -357,7 +385,7 @@ struct AddMembersSheetViewModelTests {
             let inviteLabel = L10n.string("Invite")
             try await eventually {
                 window.layoutIfNeeded()
-                guard let inviteElement = findAccessibilityElement(
+                guard let inviteElement = accessibilityElement(
                     labeled: inviteLabel,
                     in: navigationController.navigationBar
                 ) else {
@@ -366,7 +394,7 @@ struct AddMembersSheetViewModelTests {
                 return !inviteElement.accessibilityTraits.contains(.notEnabled)
             }
             let inviteElement = try #require(
-                findAccessibilityElement(labeled: inviteLabel, in: navigationController.navigationBar)
+                accessibilityElement(labeled: inviteLabel, in: navigationController.navigationBar)
             )
             #expect(inviteElement.accessibilityActivate())
             try await eventually {
@@ -376,28 +404,8 @@ struct AddMembersSheetViewModelTests {
         }
     }
 
-    private func findAccessibilityElement(labeled label: String, in object: Any) -> NSObject? {
-        if let element = object as? NSObject, element.accessibilityLabel == label {
-            return element
-        }
-        if let container = object as? NSObject, let children = container.accessibilityElements {
-            for child in children {
-                if let match = findAccessibilityElement(labeled: label, in: child) {
-                    return match
-                }
-            }
-        }
-        if let view = object as? UIView {
-            for subview in view.subviews {
-                if let match = findAccessibilityElement(labeled: label, in: subview) {
-                    return match
-                }
-            }
-        }
-        return nil
-    }
-
     private func activateAccessibilityElement(in object: Any) -> Bool {
+        asksForAccessibilityElements
         if let element = object as? NSObject, element.accessibilityActivate() {
             return true
         }

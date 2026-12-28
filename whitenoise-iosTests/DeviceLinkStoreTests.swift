@@ -397,7 +397,7 @@ struct DeviceLinkStoreTests {
                 #expect(account == primary)
                 #expect(slot == hex("b1"))
                 names.append(name)
-                if names.count == 1 { throw MarmotKitError.Runtime(details: "device group refused: device_group_busy") }
+                if names.count == 1 { throw MarmotKitError.Refused(code: "device_group_busy") }
             }
             f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("request", .linking)])
             f.roster = [linkedDevice(slot: hex("b1"), isThisDevice: true)]
@@ -428,7 +428,7 @@ struct DeviceLinkStoreTests {
                 starts.append(account)
                 if starts.count == 1 {
                     await checkpoint.pause()
-                    throw MarmotKitError.Runtime(details: "device group refused: key_package_not_published")
+                    throw MarmotKitError.Refused(code: "key_package_not_published")
                 }
                 return deviceLinkSnapshot(newDevice: .waitingForAnswer)
             }
@@ -475,7 +475,7 @@ extension DeviceLinkStoreTests {
             await store.refresh(using: f.appState)
             #expect(store.devices.isEmpty && store.signIns.isEmpty)
             #expect(store.devicesLoadError == nil && store.signInsLoadError == nil)
-            f.snapshotRead = { _ in throw MarmotKitError.Runtime(details: "device group refused: pairing_unsupported") }
+            f.snapshotRead = { _ in throw MarmotKitError.Refused(code: "pairing_unsupported") }
             await store.refresh(using: f.appState)
             #expect(!store.isAvailable)
             #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == nil)
@@ -491,7 +491,7 @@ extension DeviceLinkStoreTests {
             f.approval = { _, _, _, _, _ in deviceLinkSnapshot() }
             try await store.link(promptID: "first", label: "iPad", addToAllChats: true, bringHistory: false,
                                  thisDeviceLabel: "Original name", using: f.appState)
-            let failure = MarmotKitError.Runtime(details: "device group refused: unknown_prompt")
+            let failure = MarmotKitError.Refused(code: "unknown_prompt")
             f.approval = { _, _, _, _, _ in throw failure }
             await #expect(throws: failure) {
                 try await store.link(promptID: "second", label: "Mac", addToAllChats: true, bringHistory: false,
@@ -517,7 +517,7 @@ extension DeviceLinkStoreTests {
             var names: [String] = []
             f.rename = { _, _, label in
                 names.append(label)
-                throw MarmotKitError.Runtime(details: "device group refused: unknown_device")
+                throw MarmotKitError.Refused(code: "unknown_device")
             }
             f.roster = [linkedDevice(slot: hex("b1"), isThisDevice: true, label: alreadyNamed ? "Roster name" : "")]
             await store.refresh(using: f.appState)
@@ -752,7 +752,7 @@ extension DeviceLinkStoreTests {
                 f.snapshots[account] = deviceLinkSnapshot(prompts: [])
             }
             f.decline = { _, _ in
-                throw MarmotKitError.Runtime(details: "device group refused: unknown_prompt")
+                throw MarmotKitError.Refused(code: "unknown_prompt")
             }
             f.snapshotRead = { account in
                 await refreshCheckpoint.pause()
@@ -816,7 +816,7 @@ extension DeviceLinkStoreTests {
 
                 var declinedPromptIDs: [String] = []
                 f.answerSignIn = { _, _, _ in
-                    throw MarmotKitError.Runtime(details: "device group refused: \(refusalReason)")
+                    throw MarmotKitError.Refused(code: refusalReason)
                 }
                 f.decline = { account, id in
                     declinedPromptIDs.append(id)
@@ -848,7 +848,7 @@ extension DeviceLinkStoreTests {
             f.answerSignIn = { _, _, _ in
                 rejectAttempts += 1
                 if rejectAttempts > 1 {
-                    throw MarmotKitError.Runtime(details: "device group refused: sign_in_unknown")
+                    throw MarmotKitError.Refused(code: "sign_in_unknown")
                 }
             }
             f.decline = { account, _ in
@@ -894,7 +894,7 @@ extension DeviceLinkStoreTests {
             // dismissing the sheet, or queueing the alert.
             var declinedOnRejectFailure = false
             f.answerSignIn = { _, _, _ in
-                throw MarmotKitError.Runtime(details: "device group refused: device_group_busy")
+                throw MarmotKitError.Refused(code: "device_group_busy")
             }
             f.decline = { _, _ in
                 declinedOnRejectFailure = true

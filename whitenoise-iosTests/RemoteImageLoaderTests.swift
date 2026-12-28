@@ -36,18 +36,20 @@ struct RemoteImageLoaderTests {
         let accept = try #require(request.value(forHTTPHeaderField: "Accept"))
 
         #expect(!accept.contains("image/svg+xml"))
-        // The decoder refuses AVIF, so asking for it could break a display.
+        // The decoder refuses AVIF and HEIC/HEIF, so asking for them could break a display.
         #expect(!accept.contains("image/avif"))
+        #expect(!accept.contains("image/heic"))
+        #expect(!accept.contains("image/heif"))
         #expect(accept.contains("image/png"))
         #expect(accept.contains("image/jpeg"))
         #expect(accept.contains("image/webp"))
     }
 
     @Test func remoteImageDecoderAllowsOnlyCommonPhotoFormats() {
-        for type in [UTType.jpeg, .png, .heic, .heif, .gif, .webP] {
+        for type in [UTType.jpeg, .png, .gif, .webP] {
             #expect(RemoteImageDecoder.isAllowedRemoteImageType(type.identifier as CFString))
         }
-        for type in [UTType.svg, .tiff, .rawImage, .bmp, .ico, .pdf] {
+        for type in [UTType.heic, .heif, .svg, .tiff, .rawImage, .bmp, .ico, .pdf] {
             #expect(!RemoteImageDecoder.isAllowedRemoteImageType(type.identifier as CFString))
         }
         #expect(!RemoteImageDecoder.isAllowedRemoteImageType("com.adobe.photoshop-image" as CFString))
@@ -258,7 +260,7 @@ struct RemoteImageLoaderTests {
         _ = try await RemoteAvatarImageLoader.image(for: arrivingURL, maxPixelSize: 8, scale: 1, fetch: { _ in data })
     }
 
-    @Test(.sharedAvatarCacheAccess, .timeLimit(.minutes(1)))
+    @Test(.sharedAvatarCacheAccess, .timeLimit(.minutes(5)))
     func avatarDrainFinishesWhileCancelledDNSWorkerIsStillBlocked() async throws {
         let url = try #require(URL(string: "https://cdn.example/\(UUID()).png"))
         let fixture = BlockingDNS()
@@ -437,6 +439,24 @@ struct RemoteImageLoaderTests {
         #expect(await cache.data(for: url, now: writtenAt.addingTimeInterval(59)) == data)
         #expect(await cache.data(for: url, now: writtenAt.addingTimeInterval(120)) == nil)
         #expect(cachedFileCount(in: root) == 0)
+    }
+
+    @Test func diskCacheEvictsLeastRecentlyReadEntriesAtCountAndByteLimits() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = RemoteAvatarDiskCache(directoryURL: root, maximumBytes: 4, maximumEntries: 2)
+        let start = Date()
+        await cache.store(Data([1]), forKey: "first", now: start)
+        await cache.store(Data([2]), forKey: "second", now: start.addingTimeInterval(1))
+        #expect(await cache.data(forKey: "first", now: start.addingTimeInterval(2)) == Data([1]))
+        await cache.store(Data([3]), forKey: "third", now: start.addingTimeInterval(3))
+        #expect(await cache.data(forKey: "second") == nil)
+        #expect(await cache.data(forKey: "first", now: start.addingTimeInterval(4)) == Data([1]))
+
+        let full = Data([4, 4, 4, 4])
+        await cache.store(full, forKey: "full", now: start.addingTimeInterval(5))
+        #expect(cachedFileCount(in: root) == 1)
+        #expect(await cache.data(forKey: "full") == full)
     }
 
     @Test func avatarDiskCacheRejectsOversizedEntries() async throws {

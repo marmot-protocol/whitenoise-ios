@@ -65,7 +65,7 @@ final class MessageReportsModel {
     init(client: (any MessageReportsClient)? = nil) { clientOverride = client }
 
     func load(messageID: String, conversation: ConversationViewModel, appState: AppState, more: Bool = false) async {
-        guard conversation.canReadReports, let account = appState.activeAccountRef else {
+        guard conversation.moderation.canReadReports, let account = appState.activeAccountRef else {
             requestID = UUID()
             reports = []
             nextCursor = nil
@@ -87,7 +87,7 @@ final class MessageReportsModel {
                                                        messageID: messageID, after: more ? nextCursor : nil)
             try Task.checkCancellation()
             guard requestID == request, appState.activeAccountRef == account,
-                  appState.runtimeGeneration == generation, conversation.canReadReports else { return }
+                  appState.runtimeGeneration == generation, conversation.moderation.canReadReports else { return }
             let existing = more ? reports : []
             let ids = Set(existing.map(\.reportIdHex))
             reports = existing + page.reports.filter { $0.messageIdHex == messageID && !ids.contains($0.reportIdHex) }
@@ -107,7 +107,7 @@ struct MessageReportsSection: View {
     let conversation: ConversationViewModel
     @State private var model = MessageReportsModel()
     @State private var revision = UUID()
-    @State private var route: AppState.GroupRecoveryUpdate?
+    @State private var route: RuntimeEventRouter.GroupRecoveryUpdate?
     @State private var operation: Task<Void, Never>?
 
     private var refreshKey: String {
@@ -116,7 +116,7 @@ struct MessageReportsSection: View {
 
     var body: some View {
         Section("Reports") {
-            if conversation.canReadReports {
+            if conversation.moderation.canReadReports {
                 ForEach(model.reports, id: \.reportIdHex) { report in
                     ReportDetailsView(report: report, reporterName: conversation.windowDisplayName(for: report.reporter))
                         .padding(.vertical, 6)
@@ -135,11 +135,11 @@ struct MessageReportsSection: View {
         }
         .onAppear {
             guard let account = appState.activeAccount?.accountIdHex else { return }
-            let route = AppState.GroupRecoveryUpdate(accountID: account, groupID: conversation.group.groupIdHex)
+            let route = RuntimeEventRouter.GroupRecoveryUpdate(accountID: account, groupID: conversation.group.groupIdHex)
             self.route = route
-            appState.moderationProjectionRoute = route
+            appState.runtimeEvents.moderationProjectionRoute = route
         }
-        .onChange(of: appState.groupProjectionUpdate) { _, update in
+        .onChange(of: appState.runtimeEvents.groupProjectionUpdate) { _, update in
             guard let update, update.groupID == conversation.group.groupIdHex,
                   update.accountID == appState.activeAccount?.accountIdHex else { return }
             revision = update.id
@@ -149,7 +149,7 @@ struct MessageReportsSection: View {
         }
         .onDisappear {
             operation?.cancel()
-            if appState.moderationProjectionRoute?.id == route?.id { appState.moderationProjectionRoute = nil }
+            if appState.runtimeEvents.moderationProjectionRoute?.id == route?.id { appState.runtimeEvents.moderationProjectionRoute = nil }
         }
     }
 

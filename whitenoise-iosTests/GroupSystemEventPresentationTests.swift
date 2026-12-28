@@ -580,10 +580,7 @@ struct GroupSystemEventPresentationTests {
             )
         )
 
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [row], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
+        viewModel.show(TimelinePageFfi(messages: [row], hasMoreBefore: false, hasMoreAfter: false))
 
         #expect(viewModel.timeline.count == 1)
         guard case .message(let record, _) = viewModel.timeline.first?.kind else {
@@ -594,41 +591,6 @@ struct GroupSystemEventPresentationTests {
         #expect(viewModel.groupSystemDisplayText(for: record) == "Member added")
     }
 
-    @MainActor
-    @Test func groupSystemTimelineDisplayTextIsCachedPerProjectionGeneration() throws {
-        let counter = ProjectionBuildCounter()
-        let viewModel = ConversationViewModel(
-            appState: AppState.test(),
-            group: testGroup(),
-            projectionBuilders: counter.builders
-        )
-        let row = timelineRecord(
-            messageIdHex: hex("aa"),
-            sourceMessageIdHex: .absent,
-            groupIdHex: hex("bb"),
-            plaintext: #"{"v":1,"system_type":"member_added","text":"Member added"}"#,
-            kind: MessageSemantics.kindGroupSystem,
-            tags: [MessageTagFfi(values: ["system", "member_added"])],
-            timelineAt: 1
-        )
-
-        viewModel.applyTimelinePage(
-            TimelinePageFfi(messages: [row], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
-        let record = try #require(viewModel.record(for: row.messageIdHex))
-
-        #expect(viewModel.groupSystemDisplayText(for: record) == "Member added")
-        #expect(viewModel.groupSystemDisplayText(for: record) == "Member added")
-        #expect(counter.groupSystemBuilds == 1)
-
-        let projectionGeneration = viewModel.timelineProjectionGeneration
-        viewModel.refreshProfileDependentTimelineProjections()
-
-        #expect(viewModel.timelineProjectionGeneration == projectionGeneration + 1)
-        #expect(viewModel.groupSystemDisplayText(for: record) == "Member added")
-        #expect(counter.groupSystemBuilds == 2)
-    }
 }
 
 private func systemDisplayText(

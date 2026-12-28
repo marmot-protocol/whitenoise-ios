@@ -37,7 +37,7 @@ struct ForwardMessageSheet: View {
     ) {
         self.destinationProvider = destinationProvider
         self.submit = { groupIds in
-            await viewModel.forwardMessage(message, to: groupIds)
+            await viewModel.forwarding.forward([message], to: groupIds)
         }
     }
 
@@ -49,7 +49,7 @@ struct ForwardMessageSheet: View {
         let messages = Array(messages.prefix(MessageSelectionPolicy.maximumForwardCount))
         self.destinationProvider = destinationProvider
         self.submit = { groupIds in
-            await viewModel.forwardMessages(messages, to: groupIds)
+            await viewModel.forwarding.forward(messages, to: groupIds)
         }
     }
 
@@ -65,7 +65,7 @@ struct ForwardMessageSheet: View {
             self.sourceIsAvailable = { try await verifySource(media) }
         }
         self.submit = { groupIds in
-            await viewModel.forwardMedia(media, data: data, to: groupIds)
+            await viewModel.forwarding.forward(media, data: data, to: groupIds)
         }
     }
 
@@ -116,14 +116,8 @@ struct ForwardMessageSheet: View {
                     toggle(destination.id)
                 } label: {
                     HStack(spacing: 12) {
-                        AvatarBubble(
-                            seed: destination.id,
-                            title: destination.title,
-                            pictureURL: destination.avatarURL,
-                            profileAccountIdHex: destination.avatarAccountIdHex,
-                            groupAvatarIdHex: destination.isGroupChat ? destination.id : nil
-                        )
-                        .frame(width: 42, height: 42)
+                        NativeAvatarBubble(destination.avatar, title: destination.title)
+                            .frame(width: 42, height: 42)
 
                         Text(destination.title)
                             .foregroundStyle(.primary)
@@ -231,76 +225,6 @@ struct ForwardMessageSheet: View {
             // them; only failed sends remain selected.
             selectedGroupIds = result.failedGroupIds
             forwardError = "Send failed"
-        }
-    }
-}
-
-struct EditMessageSheet: View {
-    @Environment(\.dismiss) private var dismiss
-
-    let message: AppMessageRecordFfi
-    let viewModel: ConversationViewModel
-
-    @State private var draft: String
-    @State private var isSaving = false
-    @FocusState private var editorFocused: Bool
-
-    init(message: AppMessageRecordFfi, viewModel: ConversationViewModel) {
-        self.message = message
-        self.viewModel = viewModel
-        _draft = State(initialValue: message.plaintext)
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextEditor(text: $draft)
-                        .focused($editorFocused)
-                        .frame(minHeight: 160)
-                        .onChange(of: draft) { _, value in
-                            if value.count > ContentSanitizer.maxMessageLength {
-                                draft = String(value.prefix(ContentSanitizer.maxMessageLength))
-                            }
-                        }
-                }
-            }
-            .navigationTitle("Edit")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .disabled(isSaving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        Task { await save() }
-                    }
-                    .fontWeight(.semibold)
-                    .disabled(!canSave)
-                }
-            }
-        }
-        .presentationDetents([.medium])
-        .presentationDragIndicator(.visible)
-        .interactiveDismissDisabled(isSaving)
-        .onAppear { editorFocused = true }
-    }
-
-    private var canSave: Bool {
-        guard !isSaving,
-              let normalized = MessageEditingPolicy.normalizedContent(draft)
-        else { return false }
-        return normalized != message.plaintext
-    }
-
-    private func save() async {
-        guard canSave else { return }
-        isSaving = true
-        let succeeded = await viewModel.editMessage(message, content: draft)
-        isSaving = false
-        if succeeded {
-            dismiss()
         }
     }
 }

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import UIKit
 import SwiftUI
@@ -330,5 +331,251 @@ struct NativeAvatarImageCacheTests {
         #expect(try await resolve(missing) == nil)
         #expect(requestCalls == 0)
         #expect(readCalls == 2)
+    }
+
+    @Test(.sharedAvatarCacheAccess) func heldAvatarCannotStartReadingDuringErasure() async throws {
+        let asset = AvatarAssetFfi(target: "held", reference: "ref-held", availability: .ready,
+                                   acquisition: nil, contentRevision: 1, byteCount: 3)
+        AvatarCacheErasure.begin()
+        defer { AvatarCacheErasure.end() }
+        let result = try await NativeAvatarBubble.resolveImage(
+            asset: asset, account: "alice", generation: 1, maxPixelSize: 64, requestsAssets: false,
+            requestAssets: { _, _ in Issue.record("Unexpected avatar request"); return [] },
+            readAssets: { _, _, _ in Issue.record("Read during erasure"); return [] }
+        )
+        #expect(result == nil)
+    }
+
+    @Test func avatarPolicyChangeDuringReadPreventsDecode() async throws {
+        var allowed = true
+        let cache = NativeAvatarImageCache(allowsLoading: { allowed })
+        let asset = AvatarAssetFfi(target: "alice", reference: "ref", availability: .ready,
+                                   acquisition: nil, contentRevision: 1, byteCount: 3)
+        let result = try await NativeAvatarBubble.resolveImage(
+            asset: asset, account: "alice", generation: 1, maxPixelSize: 64, cache: cache, requestsAssets: false,
+            requestAssets: { _, _ in [] },
+            readAssets: { _, _, _ in
+                allowed = false
+                return [AvatarBytesFfi(reference: "ref", availability: .ready, contentRevision: 1,
+                    byteCount: 3, deferred: false, bytes: Data([1, 2, 3]), mediaType: "image/png", width: 1, height: 1)]
+            },
+            decodeImage: { _, _ in
+                Issue.record("Decoded an avatar after automatic loads were disabled")
+                return UIImage()
+            }
+        )
+        #expect(!allowed)
+        #expect(result == nil)
+    }
+
+    @Test func staleWaiterCannotPublishDecodedAvatar() async throws {
+        let cache = NativeAvatarImageCache()
+        var current = true
+        let result = try await cache.load(
+            account: "alice", generation: 1, reference: "ref-stale", revision: 1, isCurrent: { current }
+        ) {
+            current = false
+            return NativeAvatarBubble.LoadResult(reference: "ref-stale", revision: 1, image: UIImage())
+        }
+        #expect(result == nil)
+        #expect(cache.image(account: "alice", generation: 1, reference: "ref-stale", revision: 1) == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func permittedAvatarSurvivesAnotherRowsPermissionRevocation(manualReveal: Bool) async throws {
+        let suite = "NativeAvatarImageCacheTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let policy = LockdownModeStore(defaults: defaults, detect: { false }, onChange: {})
+        let sender = String(repeating: "a", count: 64)
+        let other = String(repeating: "b", count: 64)
+        policy.setAvatarScope(.contacts)
+        policy.updateContacts([sender, other], forAccountIdHex: "viewer")
+        let cache = NativeAvatarImageCache()
+        let asset = AvatarAssetFfi(target: "sender", reference: "ref", availability: .ready,
+                                   acquisition: nil, contentRevision: 1, byteCount: 3)
+        let started = TestLatch()
+        let joining = TestLatch()
+        let release = TestLatch()
+        let decoded = UIImage()
+
+        func resolve(owner: String, revealed: Bool, first: Bool) -> Task<NativeAvatarBubble.LoadResult?, Error> {
+            Task { @MainActor in
+                @MainActor func allowed() -> Bool {
+                    policy.allowsAvatar(viewerAccountKey: "viewer", ownerAccountIdHex: owner,
+                                        isManuallyRevealed: revealed)
+                }
+                if !first { joining.signal() }
+                return try await NativeAvatarBubble.resolveOrFallback(
+                    asset: asset, account: "viewer", generation: 1, maxPixelSize: 64, cache: cache,
+                    ownerAccountIdHex: owner, allowsAvatar: allowed(), requestsAssets: false,
+                    isManuallyRevealed: revealed,
+                    hasFallbackSource: false, usesMixedAvatarFallback: false, isCurrent: allowed,
+                    isPolicyReconciled: { true }, isOnline: { true }, requestAssets: { _, _ in [] },
+                    readAssets: { _, _, _ in
+                        if first { started.signal() }
+                        try await release.wait()
+                        guard allowed() else { return [] }
+                        return [AvatarBytesFfi(reference: "ref", availability: .ready, contentRevision: 1,
+                            byteCount: 3, deferred: false, bytes: Data([1, 2, 3]), mediaType: "image/png", width: 1, height: 1)]
+                    },
+                    decodeImage: { _, _ in decoded },
+                    fetchFallback: { nil }
+                )
+            }
+        }
+
+        let automatic = resolve(owner: sender, revealed: false, first: true)
+        try await started.wait()
+        // The second row either reveals the same sender or belongs to another allowed contact.
+        let permitted = resolve(owner: manualReveal ? sender : other, revealed: manualReveal, first: false)
+        try await joining.wait()
+        policy.updateContacts([other], forAccountIdHex: "viewer")
+        release.signal()
+        let hidden = try await automatic.value
+        let visible = try await permitted.value
+        #expect(hidden == nil)
+        #expect(visible?.image === decoded)
+    }
+
+    @Test func concurrentReadsCoalesceAndSurviveSingleWaiterCancellation() async throws {
+        let cache = NativeAvatarImageCache()
+        let asset = AvatarAssetFfi(
+            target: "target-coalesce",
+            reference: "ref-coalesce",
+            availability: .ready,
+            acquisition: nil,
+            contentRevision: 4,
+            byteCount: 3
+        )
+        let decoded = UIImage()
+        let readStarted = TestLatch()
+        let releaseRead = TestLatch()
+        var readCalls = 0
+        var decodeCalls = 0
+
+        func startResolve(joining: TestLatch? = nil) -> Task<NativeAvatarBubble.LoadResult?, Error> {
+            Task { @MainActor in
+                joining?.signal()
+                return try await NativeAvatarBubble.resolveImage(
+                    asset: asset,
+                    account: "alice",
+                    generation: 1,
+                    maxPixelSize: NativeAvatarImageCache.thumbnailPixelSize,
+                    cache: cache,
+                    requestsAssets: false,
+                    requestAssets: { _, _ in [asset] },
+                    readAssets: { _, references, _ in
+                        readCalls += 1
+                        readStarted.signal()
+                        try await releaseRead.wait()
+                        return [AvatarBytesFfi(
+                            reference: references[0],
+                            availability: .ready,
+                            contentRevision: 4,
+                            byteCount: 3,
+                            deferred: false,
+                            bytes: Data([1, 2, 3]),
+                            mediaType: "image/png",
+                            width: 1,
+                            height: 1
+                        )]
+                    },
+                    decodeImage: { _, _ in
+                        decodeCalls += 1
+                        return decoded
+                    }
+                )
+            }
+        }
+
+        let first = startResolve()
+        try await readStarted.wait()
+        let joining = TestLatch()
+        let second = startResolve(joining: joining)
+        try await joining.wait()
+
+        first.cancel()
+        _ = try? await first.value
+        releaseRead.signal()
+
+        let surviving = try await second.value
+        #expect(surviving?.image === decoded)
+        #expect(readCalls == 1)
+        #expect(decodeCalls == 1)
+        #expect(cache.image(account: "alice", generation: 1, reference: "ref-coalesce", revision: 4) === decoded)
+    }
+
+    @Test func removeAllCancelsInFlightReadAndRejectsStalePixels() async throws {
+        let cache = NativeAvatarImageCache()
+        let asset = AvatarAssetFfi(
+            target: "target-erase",
+            reference: "ref-erase",
+            availability: .ready,
+            acquisition: nil,
+            contentRevision: 1,
+            byteCount: 3
+        )
+        let staleImage = UIImage()
+        let readStarted = TestLatch()
+        let releaseRead = TestLatch()
+        let readFinished = TestLatch()
+        var sawCancellation = false
+
+        let task = Task { @MainActor in
+            try await NativeAvatarBubble.resolveImage(
+                asset: asset,
+                account: "alice",
+                generation: 1,
+                maxPixelSize: NativeAvatarImageCache.thumbnailPixelSize,
+                cache: cache,
+                requestsAssets: false,
+                requestAssets: { _, _ in [asset] },
+                readAssets: { _, references, _ in
+                    readStarted.signal()
+                    try await releaseRead.wait()
+                    sawCancellation = Task.isCancelled
+                    defer { readFinished.signal() }
+                    return [AvatarBytesFfi(
+                        reference: references[0],
+                        availability: .ready,
+                        contentRevision: 1,
+                        byteCount: 3,
+                        deferred: false,
+                        bytes: Data([1, 2, 3]),
+                        mediaType: "image/png",
+                        width: 1,
+                        height: 1
+                    )]
+                },
+                decodeImage: { _, _ in staleImage }
+            )
+        }
+
+        try await readStarted.wait()
+        cache.removeAll()
+        releaseRead.signal()
+        try await readFinished.wait()
+
+        let resolved = try? await task.value
+        #expect(resolved == nil)
+        #expect(sawCancellation)
+        #expect(cache.image(account: "alice", generation: 1, reference: "ref-erase", revision: 1) == nil)
+    }
+
+    @Test func memoryPressureAndBackgroundNotificationsEvictCachedPixels() {
+        let center = NotificationCenter()
+        let cache = NativeAvatarImageCache(clearsOnMemoryPressure: true, notificationCenter: center)
+        let image = UIImage()
+
+        cache.insert(image, account: "alice", generation: 1, reference: "avatar", revision: 1)
+        #expect(cache.image(account: "alice", generation: 1, reference: "avatar", revision: 1) === image)
+
+        center.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        #expect(cache.image(account: "alice", generation: 1, reference: "avatar", revision: 1) == nil)
+
+        cache.insert(image, account: "alice", generation: 1, reference: "avatar", revision: 1)
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        #expect(cache.image(account: "alice", generation: 1, reference: "avatar", revision: 1) == nil)
     }
 }

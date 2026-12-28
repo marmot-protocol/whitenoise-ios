@@ -1,11 +1,9 @@
 import Foundation
 import MarmotKit
 
-/// MDK's `device group refused: <reason>` runtime refusals, read from the
-/// `MarmotKitError.Runtime` details so the app can word them.
+/// Why MDK refused a device-group call: the code of `MarmotKitError.Refused`,
+/// so the app can word it.
 nonisolated struct DeviceGroupRefusal: Equatable {
-    static let prefix = "device group refused:"
-
     let reason: String
 
     init(reason: String) {
@@ -13,12 +11,8 @@ nonisolated struct DeviceGroupRefusal: Equatable {
     }
 
     init?(error: Error) {
-        guard let error = error as? MarmotKitError, case .Runtime(let details) = error,
-              let range = details.range(of: Self.prefix) else { return nil }
-        let rest = details[range.upperBound...].trimmingCharacters(in: .whitespaces)
-        let reason = rest.prefix { $0.isLetter || $0.isNumber || $0 == "_" }
-        guard !reason.isEmpty else { return nil }
-        self.reason = String(reason)
+        guard let error = error as? MarmotKitError, case .Refused(let code) = error else { return nil }
+        self.reason = code
     }
 
     var isUnsupported: Bool {
@@ -529,10 +523,9 @@ nonisolated enum DeviceTimePresentation {
     }
 
     static func relative(unixSeconds: UInt64, now: Date = .now) -> String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = AppLanguage.currentLocale
-        formatter.unitsStyle = .full
-        return formatter.localizedString(for: date(unixSeconds: unixSeconds), relativeTo: now)
+        let locale = AppLanguage.currentLocale
+        let target = date(unixSeconds: unixSeconds)
+        return RelativeDateLabel.text(for: target, relativeTo: now, locale: locale)
     }
 }
 

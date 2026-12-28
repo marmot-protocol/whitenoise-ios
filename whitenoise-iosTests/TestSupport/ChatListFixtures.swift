@@ -123,6 +123,34 @@ extension PresentedChatRowFfi {
     }
 }
 
+/// `row` as MDK presents it: titled by the row, and by default without a picture.
+func presentedRow(
+    _ row: ChatListRowFfi,
+    avatar: SelectedAvatarFfi? = nil,
+    avatarAsset: AvatarAssetFfi? = nil,
+    peerId: String? = nil
+) -> PresentedChatRowFfi {
+    PresentedChatRowFfi(
+        row: row,
+        presentation: ConversationPresentationFfi(
+            title: .literal(text: row.title),
+            avatar: avatar ?? .placeholder(stableSeed: row.groupIdHex, source: .groupFallback),
+            titleSource: .group,
+            avatarSource: .groupFallback,
+            peerId: peerId,
+            resolution: .lastKnown
+        ),
+        avatarAsset: avatarAsset
+    )
+}
+
+/// A picture MDK has stored.
+func storedAvatarAsset(_ target: String) -> AvatarAssetFfi {
+    AvatarAssetFfi(
+        target: target, reference: "\(target)-reference", availability: .ready, acquisition: nil,
+        contentRevision: 1, byteCount: 1)
+}
+
 /// An existing two-person conversation as Marmot's direct-chat lookup returns it.
 func existingDirectConversation(groupIdHex: String, reusable: Bool = true) -> ExistingDirectConversationFfi {
     ExistingDirectConversationFfi(

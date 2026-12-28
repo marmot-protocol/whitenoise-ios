@@ -17,6 +17,18 @@ nonisolated enum GroupRetentionPresentation {
         30 * 24 * 60 * 60,
     ]
 
+    /// Shown wherever a timer is set or read. Relay expiry counts from send time, so someone who
+    /// stays offline through it never receives the message. One string, not two joined, because the
+    /// space between sentences is not the same in every language.
+    static var timerNotice: String {
+        L10n.string("Messages are deleted for everyone after this time. Anyone offline until then may miss them.")
+    }
+
+    /// Footer under the timer choices.
+    static func timerFooter(isOff: Bool) -> String {
+        isOff ? L10n.string("Messages are kept until you delete them.") : timerNotice
+    }
+
     static let minCustomSeconds: UInt64 = 30
     static let maxCustomSeconds: UInt64 = 365 * 24 * 60 * 60
 
@@ -110,16 +122,37 @@ nonisolated enum GroupRetentionPresentation {
         return (String(seconds), .seconds)
     }
 
+    private struct CompactWeekFormatterKey: Hashable, Sendable {
+        let locale: Locale
+        let calendarIdentifier: Calendar.Identifier
+    }
+
+    private static let compactWeekFormatters = BoundedFormatterCache<
+        CompactWeekFormatterKey,
+        DateComponentsFormatter
+    >()
+
     static func compactLabel(seconds: UInt64, locale: Locale = AppLanguage.currentLocale) -> String {
         let week = CustomUnit.weeks.secondsPerUnit
         if seconds > 0, seconds.isMultiple(of: week) {
-            var calendar = Calendar.autoupdatingCurrent
-            calendar.locale = locale
-            let formatter = DateComponentsFormatter()
-            formatter.calendar = calendar
-            formatter.unitsStyle = .abbreviated
-            formatter.allowedUnits = [.weekOfMonth]
-            if let label = formatter.string(from: DateComponents(weekOfMonth: Int(seconds / week))) {
+            let calendar = Calendar.autoupdatingCurrent
+            let locale = locale.formatterSnapshot
+            let key = CompactWeekFormatterKey(
+                locale: locale,
+                calendarIdentifier: calendar.identifier
+            )
+            let components = DateComponents(weekOfMonth: Int(seconds / week))
+            if let label = compactWeekFormatters.withFormatter(for: key, make: {
+                var localizedCalendar = calendar
+                localizedCalendar.locale = locale
+                let formatter = DateComponentsFormatter()
+                formatter.calendar = localizedCalendar
+                formatter.unitsStyle = .abbreviated
+                formatter.allowedUnits = [.weekOfMonth]
+                return formatter
+            }, use: { formatter in
+                formatter.string(from: components)
+            }) {
                 return label
             }
         }
@@ -148,6 +181,8 @@ nonisolated struct GroupRetentionControlPresentation: Equatable, Sendable {
     let header: HeaderPresentation
     let durationLabel: String
     let readOnlyReason: String?
+    /// Only on the read-only row, and only while a timer is running.
+    let timerNotice: String?
 
     static func resolve(
         canEditGroup: Bool,
@@ -184,7 +219,10 @@ nonisolated struct GroupRetentionControlPresentation: Equatable, Sendable {
             canEdit: canEdit,
             header: header,
             durationLabel: durationLabel,
-            readOnlyReason: readOnlyReason
+            readOnlyReason: readOnlyReason,
+            timerNotice: !canEdit && disappearingMessageSecs > 0
+                ? GroupRetentionPresentation.timerNotice
+                : nil
         )
     }
 }

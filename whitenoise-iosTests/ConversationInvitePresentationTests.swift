@@ -10,28 +10,17 @@ import Synchronization
 
 struct ConversationInvitePresentationTests {
     @Test func centeredPromptRequiresPendingInviteWithoutMessages() {
-        let systemOnly = [
-            TimelineItem.systemEvent(id: "created", event: .groupCreated, timestamp: 1)
-        ]
-        let withMessage = systemOnly + [TimelineItem.message(message(id: hex("91")))]
-
         #expect(ConversationInvitePresentation.shouldShowCenteredPrompt(
             isPending: true,
             hasError: false,
             isLoading: false,
             timeline: []
         ))
-        #expect(ConversationInvitePresentation.shouldShowCenteredPrompt(
-            isPending: true,
-            hasError: false,
-            isLoading: false,
-            timeline: systemOnly
-        ))
         #expect(!ConversationInvitePresentation.shouldShowCenteredPrompt(
             isPending: true,
             hasError: false,
             isLoading: false,
-            timeline: withMessage
+            timeline: [timelineRow("message", at: 1)]
         ))
     }
 

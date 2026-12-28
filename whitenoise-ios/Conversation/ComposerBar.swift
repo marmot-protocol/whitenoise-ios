@@ -1,41 +1,6 @@
-import AVFoundation
 import SwiftUI
 
 nonisolated enum ComposerInputChrome {
-    enum FillBase: Equatable {
-        case systemBackground
-        case black
-
-        var color: Color {
-            switch self {
-            case .systemBackground:
-                Color(.systemBackground)
-            case .black:
-                Color.black
-            }
-        }
-    }
-
-    struct OverlayFill: Equatable {
-        let base: FillBase
-        let opacity: Double
-
-        var color: Color {
-            base.color.opacity(opacity)
-        }
-    }
-
-    static func overlayFill(for colorScheme: ColorScheme) -> OverlayFill {
-        switch colorScheme {
-        case .light:
-            OverlayFill(base: .systemBackground, opacity: 0.88)
-        case .dark:
-            OverlayFill(base: .black, opacity: 0.26)
-        @unknown default:
-            OverlayFill(base: .systemBackground, opacity: 0.88)
-        }
-    }
-
     static let controlSize: CGFloat = 44
     static let rowSpacing: CGFloat = 8
     static let inputSpacing: CGFloat = 4
@@ -143,7 +108,6 @@ nonisolated enum ComposerAvailabilityPresentation {
     }
 
     static func awaitsLiveConversationState(
-        usesLiveWindow: Bool,
         hasWindowSnapshot: Bool,
         hasLiveEpoch: Bool,
         hasWindowSubscription: Bool,
@@ -152,7 +116,7 @@ nonisolated enum ComposerAvailabilityPresentation {
         hasLoadingGraceExpired: Bool = false
     ) -> Bool {
         // Local-only snapshots already preserve known inactive membership.
-        guard usesLiveWindow, !isLocallyReset, isActiveParticipant, !hasLoadingGraceExpired else { return false }
+        guard !isLocallyReset, isActiveParticipant, !hasLoadingGraceExpired else { return false }
         // Cached rows can arrive before MDK has resolved live send capabilities.
         return !hasWindowSnapshot || !hasLiveEpoch || !hasWindowSubscription
     }
@@ -311,6 +275,8 @@ struct ComposerBar: View {
     var submissionEnabled = true
     /// Accepted attachments are still preparing; Send waits without the sending state.
     var attachmentsPreparing = false
+    /// Whether the strip shows that an attachment is on its way.
+    var showsLoadingAttachment = false
     var submissionAccessibilityLabel = L10n.string("Send")
     var voiceMessagesEnabled = true
     /// Hold-to-dictate; nil where the feature is off or unsupported.
@@ -321,6 +287,8 @@ struct ComposerBar: View {
     var onCreatePoll: () -> Void = {}
     /// The conversation holds custom emoji this person can send.
     var customEmojiAvailable = false
+    var customEmojiCatalogRevision: ConversationViewModel.CustomEmojiCatalogRevision?
+    var resolveCustomEmojiSendables: () -> [CustomEmojiSendable] = { [] }
     var onCustomEmoji: () -> Void = {}
     var stickersAvailable = false
     var onStickers: () -> Void = {}
@@ -343,6 +311,8 @@ struct ComposerBar: View {
     let onVoicePressBegan: () -> Void
     let onVoiceDragChanged: (CGSize) -> Void
     let onVoicePressEnded: () -> Void
+    /// iOS took the touch; the finger didn't let go.
+    let onVoicePressCancelled: () -> Void
     let onMentionSelect: (ComposerMentionCandidate) -> Void
     let onSend: () -> Void
     @State private var isTextInputFocused = false
@@ -358,9 +328,21 @@ struct ComposerBar: View {
     /// Each voice hold starts recording once; a slide-left cancel mustn't
     /// restart it while the finger is still down.
     @State private var voiceHoldStart: CGPoint?
+    /// Resets at the end of every voice hold, also one without an end event.
+    @GestureState private var isHoldingVoice = false
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.customEmojiStore) private var customEmojiStore
+    @Environment(\.emojiSetImages) private var emojiSetImages
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
+    @State private var loadedChatEmojiImages: [CustomEmojiImageKey: UIImage] = [:]
+    @State private var loadedInstalledEmojiImages: [InstalledComposerEmojiKey: UIImage] = [:]
+    @State private var cachedCustomEmojiSendables: [CustomEmojiSendable] = []
+    @State private var cachedChatScope: CustomEmojiScope?
+    @State private var cachedSetScope: LibraryScope?
+    @State private var cachedSendablesRevision: ConversationViewModel.CustomEmojiCatalogRevision?
     @ScaledMetric(relativeTo: .body)
     private var fieldFontSize = BottomInputChromeLayout.fieldFontSize
 
@@ -484,6 +466,16 @@ struct ComposerBar: View {
             // Locking swaps the voice icon for the send button, which ends
             // its gesture without an end event.
             if locked { voiceHoldStart = nil }
+        }
+        .onChange(of: isHoldingVoice) { _, isHolding in
+            guard !isHolding, voiceHoldStart != nil, !voiceRecordingLocked else { return }
+            Task {
+                // An end event has cleared it by now.
+                guard voiceHoldStart != nil else { return }
+                voiceHoldStart = nil
+                holdTranslation = .zero
+                onVoicePressCancelled()
+            }
         }
         .onDisappear {
             // Search, message selection and the like replace the composer;
@@ -706,6 +698,7 @@ struct ComposerBar: View {
                     isFocused: $isTextInputFocused,
                     fontSize: fieldFontSize,
                     focusRequest: focusRequest &* 1_000 &+ localFocusRequest,
+                    customEmojiImages: resolvedComposerCustomEmojiImages,
                     onPasteImage: onPasteImage,
                     onPasteFiles: onPasteFiles,
                     onSelectionChange: onSelectionChange,
@@ -714,6 +707,9 @@ struct ComposerBar: View {
                     dictation: dictationGesture,
                     blocksEditing: dictationActive
                 )
+                .task(id: composerCustomEmojiTaskID) {
+                    await loadComposerCustomEmojiImages()
+                }
             }
             .padding(.leading, BottomInputChromeLayout.fieldLeadingPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -745,9 +741,10 @@ struct ComposerBar: View {
             )
         }
 
-        if !preparedAttachments.isEmpty {
+        if !preparedAttachments.isEmpty || showsLoadingAttachment {
             MediaDraftStrip(
                 attachments: preparedAttachments,
+                showsLoadingTile: showsLoadingAttachment,
                 onRemove: onRemovePreparedAttachment,
                 onPreviewVisual: onPreviewPreparedMedia
             )
@@ -1011,8 +1008,154 @@ struct ComposerBar: View {
         voiceMessagesEnabled && ((!hasSendableContent && !isSending) || voiceRecordingActive)
     }
 
+    private struct InstalledComposerEmojiKey: Hashable {
+        let scope: LibraryScope
+        let source: EmojiSetImageStore.Source
+        let pixelSize: Int
+    }
+
+    private struct ComposerCustomEmojiTaskID: Equatable {
+        let chatScope: CustomEmojiScope?
+        let setScope: LibraryScope?
+        let colonCount: Int
+        let usedShortcodes: [CustomEmojiShortcode]
+        let catalogRevision: ConversationViewModel.CustomEmojiCatalogRevision?
+        let pixelSize: Int
+        let policyRevision: String
+    }
+
+    private var composerCustomEmojiPixelSize: Int {
+        let side = CustomEmojiTextAttachment.side(for: UIFont.systemFont(ofSize: fieldFontSize))
+        return CustomEmojiInlineMetrics.pixelSize(pointSize: side, scale: displayScale)
+    }
+
+    private var composerCustomEmojiUsed: [CustomEmojiSendable] {
+        guard customEmojiAvailable, CustomEmojiText.containsShortcodeCandidate(in: draft) else { return [] }
+        let isCacheValid = cachedChatScope == customEmojiStore?.currentScope
+            && cachedSetScope == emojiSetImages?.currentScope
+            && cachedSendablesRevision == customEmojiCatalogRevision
+            && !cachedCustomEmojiSendables.isEmpty
+        let sendables = isCacheValid
+            ? cachedCustomEmojiSendables
+            : CustomEmojiBuiltins.all.map(CustomEmojiSendable.init(builtin:))
+        return CustomEmojiSendCatalog.used(in: draft, sendables: sendables)
+    }
+
+    private var composerCustomEmojiTaskID: ComposerCustomEmojiTaskID {
+        let policyRevision = MediaAutoDownloadStore.shared.attachmentPolicyRevision(
+            allowingAutomaticLoads: allowsAutomaticMediaLoads
+        )
+        let hasShortcodeCandidate = customEmojiAvailable && CustomEmojiText.containsShortcodeCandidate(in: draft)
+        let colonCount = hasShortcodeCandidate
+            ? draft.utf8.reduce(0) { $0 + ($1 == 0x3A ? 1 : 0) }
+            : 0
+        return ComposerCustomEmojiTaskID(
+            chatScope: customEmojiStore?.currentScope,
+            setScope: emojiSetImages?.currentScope,
+            colonCount: colonCount,
+            usedShortcodes: composerCustomEmojiUsed.map(\.shortcode),
+            catalogRevision: customEmojiCatalogRevision,
+            pixelSize: composerCustomEmojiPixelSize,
+            policyRevision: policyRevision
+        )
+    }
+
+    private var resolvedComposerCustomEmojiImages: [CustomEmojiShortcode: UIImage] {
+        let used = composerCustomEmojiUsed
+        guard !used.isEmpty else { return [:] }
+        let pixelSize = composerCustomEmojiPixelSize
+        let chatScope = customEmojiStore?.currentScope
+        let setScope = emojiSetImages?.currentScope
+        var result: [CustomEmojiShortcode: UIImage] = [:]
+        for item in used {
+            switch item.artwork {
+            case .builtin(let builtin):
+                if let image = CustomEmojiBuiltinImages.image(
+                    for: builtin.shortcode,
+                    pixelSize: pixelSize,
+                    scale: displayScale
+                ) {
+                    result[item.shortcode] = image
+                }
+            case .chat(_, let source):
+                guard let chatScope else { continue }
+                let key = CustomEmojiImageKey(scope: chatScope, itemID: source.id, pixelSize: pixelSize)
+                if let image = loadedChatEmojiImages[key] {
+                    result[item.shortcode] = image
+                }
+            case .installed:
+                guard let setScope, let source = item.installedEmojiSetSource else { continue }
+                let key = InstalledComposerEmojiKey(scope: setScope, source: source, pixelSize: pixelSize)
+                if let image = loadedInstalledEmojiImages[key] ?? emojiSetImages?.cachedImageIfSynced(source, pixelSize: pixelSize) {
+                    result[item.shortcode] = image
+                }
+            }
+        }
+        return result
+    }
+
+    private func loadComposerCustomEmojiImages() async {
+        let chatScope = customEmojiStore?.currentScope
+        let setScope = emojiSetImages?.currentScope
+        loadedChatEmojiImages = loadedChatEmojiImages.filter { $0.key.scope == chatScope }
+        loadedInstalledEmojiImages = loadedInstalledEmojiImages.filter { $0.key.scope == setScope }
+        if cachedChatScope != chatScope
+            || cachedSetScope != setScope
+            || cachedSendablesRevision != customEmojiCatalogRevision {
+            cachedCustomEmojiSendables = []
+            cachedChatScope = chatScope
+            cachedSetScope = setScope
+            cachedSendablesRevision = customEmojiCatalogRevision
+        }
+
+        guard customEmojiAvailable, CustomEmojiText.containsShortcodeCandidate(in: draft) else { return }
+        if cachedCustomEmojiSendables.isEmpty {
+            cachedCustomEmojiSendables = resolveCustomEmojiSendables()
+            cachedChatScope = chatScope
+            cachedSetScope = setScope
+            cachedSendablesRevision = customEmojiCatalogRevision
+        }
+
+        let used = composerCustomEmojiUsed
+        guard !used.isEmpty else { return }
+        let pixelSize = composerCustomEmojiPixelSize
+        let policyRevision = MediaAutoDownloadStore.shared.attachmentPolicyRevision(
+            allowingAutomaticLoads: allowsAutomaticMediaLoads
+        )
+
+        for item in used {
+            guard !Task.isCancelled else { return }
+            switch item.artwork {
+            case .builtin:
+                continue
+            case .chat(_, let source):
+                guard let store = customEmojiStore, let chatScope else { continue }
+                let key = CustomEmojiImageKey(scope: chatScope, itemID: source.id, pixelSize: pixelSize)
+                guard loadedChatEmojiImages[key] == nil else { continue }
+                if let loaded = await store.inlineImage(
+                    for: source,
+                    pixelSize: pixelSize,
+                    scale: displayScale,
+                    policyRevision: policyRevision
+                ), !Task.isCancelled, loaded.key.scope == store.currentScope {
+                    loadedChatEmojiImages[loaded.key] = loaded.image
+                }
+            case .installed:
+                guard let emojiSetImages, let setScope, let source = item.installedEmojiSetSource else { continue }
+                let key = InstalledComposerEmojiKey(scope: setScope, source: source, pixelSize: pixelSize)
+                guard loadedInstalledEmojiImages[key] == nil else { continue }
+                if let image = await emojiSetImages.image(for: source, pixelSize: pixelSize, scale: displayScale),
+                   !Task.isCancelled,
+                   emojiSetImages.currentScope == setScope {
+                    loadedInstalledEmojiImages[key] = image
+                }
+            }
+        }
+    }
+
     private var voiceGesture: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .updating($isHoldingVoice) { _, isHolding, _ in isHolding = true }
             .onChanged { value in
                 guard inputEnabled else { return }
                 if voiceHoldStart != value.startLocation {
@@ -1182,23 +1325,19 @@ private struct ComposerDictationInput: View {
     }
 }
 
-private struct ComposerAudioDraftInput: View {
+struct ComposerAudioDraftInput: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.voicePlaybackCoordinator) private var voicePlaybackCoordinator
     let attachment: MediaDraftAttachment
     let onRemove: () -> Void
-
-    @State private var player: AVAudioPlayer?
-    @State private var isPlaying = false
-    @State private var progress: CGFloat = 0
-    @State private var isLoading = false
-    @State private var didFail = false
-    @State private var progressTask: Task<Void, Never>?
-    @State private var audioSessionLease: VoiceAudioSession.Lease?
 
     @ScaledMetric(relativeTo: .footnote)
     private var draftControlSize: CGFloat = 28
 
+    private var playbackKey: VoicePlaybackItemKey { .draft(attachment.id) }
+
     var body: some View {
+        let isPlaying = voicePlaybackCoordinator?.isPlaying(playbackKey) ?? false
         HStack(spacing: 8) {
             Button(action: onRemove) {
                 Image(systemName: "xmark")
@@ -1212,14 +1351,14 @@ private struct ComposerAudioDraftInput: View {
 
             Button(action: togglePlayback) {
                 Group {
-                    if isLoading {
+                    if voicePlaybackCoordinator?.isLoading(playbackKey) == true {
                         ProgressView()
                             .controlSize(.small)
                             .tint(.primary)
                     } else {
                         Image(systemName: ComposerAudioDraftPreviewPresentation.playIconName(
                             isPlaying: isPlaying,
-                            didFail: didFail
+                            didFail: voicePlaybackCoordinator?.didFail(playbackKey) ?? false
                         ))
                         .font(.footnote.weight(.bold))
                     }
@@ -1233,7 +1372,7 @@ private struct ComposerAudioDraftInput: View {
 
             AudioWaveformView(
                 samples: attachment.waveformSamples,
-                progress: progress,
+                progress: voicePlaybackCoordinator?.progress(for: playbackKey) ?? 0,
                 barColor: colorScheme == .dark ? .white : .black,
                 playedColor: colorScheme == .dark ? .white : .black
             )
@@ -1251,107 +1390,20 @@ private struct ComposerAudioDraftInput: View {
         .padding(.trailing, 6)
         .frame(maxWidth: .infinity)
         .frame(minHeight: BottomInputChromeLayout.controlSize)
-        .onChange(of: attachment.id) { _, _ in
-            stopPlayback()
-            progress = 0
-            didFail = false
+        .onChange(of: attachment.id) { previous, _ in
+            voicePlaybackCoordinator?.stop(.draft(previous))
         }
         .onDisappear {
-            stopPlayback()
+            voicePlaybackCoordinator?.stop(playbackKey)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Voice message")
     }
 
     private func togglePlayback() {
-        if isPlaying {
-            player?.pause()
-            isPlaying = false
-            releaseAudioSession()
-            return
-        }
-        if player == nil || didFail {
-            loadAndPlay()
-        } else {
-            playLoadedAudio()
-        }
-    }
-
-    private func loadAndPlay() {
-        isLoading = true
-        didFail = false
-        do {
-            let next = try AVAudioPlayer(data: attachment.data)
-            next.prepareToPlay()
-            player = next
-            isLoading = false
-            playLoadedAudio()
-        } catch {
-            isLoading = false
-            didFail = true
-            isPlaying = false
-            releaseAudioSession()
-        }
-    }
-
-    private func playLoadedAudio() {
-        guard let player else { return }
-        do {
-            releaseAudioSession()
-            audioSessionLease = try VoiceAudioSession.configureForPlayback()
-        } catch {
-            didFail = true
-            isPlaying = false
-            return
-        }
-        if player.currentTime >= player.duration {
-            player.currentTime = 0
-            progress = 0
-        }
-        guard player.play() else {
-            didFail = true
-            isPlaying = false
-            releaseAudioSession()
-            return
-        }
-        didFail = false
-        isPlaying = true
-        startProgressLoop()
-    }
-
-    private func startProgressLoop() {
-        progressTask?.cancel()
-        progressTask = Task { @MainActor in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 120_000_000)
-                guard let player else { return }
-                let duration = max(0.01, player.duration)
-                progress = min(1, max(0, CGFloat(player.currentTime / duration)))
-                if !player.isPlaying {
-                    isPlaying = false
-                    releaseAudioSession()
-                    if progress >= 0.995 {
-                        progress = 0
-                        player.currentTime = 0
-                    }
-                    return
-                }
-            }
-        }
-    }
-
-    private func stopPlayback() {
-        progressTask?.cancel()
-        progressTask = nil
-        player?.stop()
-        player = nil
-        isPlaying = false
-        releaseAudioSession()
-    }
-
-    private func releaseAudioSession() {
-        VoiceAudioSession.deactivate(audioSessionLease)
-        audioSessionLease = nil
+        let data = attachment.data
+        voicePlaybackCoordinator?.togglePlayback(
+            key: playbackKey, item: attachment.displayItem, loader: ConversationMediaLoader { _ in data })
     }
 }
 

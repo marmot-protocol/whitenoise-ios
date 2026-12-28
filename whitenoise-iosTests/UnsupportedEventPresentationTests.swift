@@ -11,17 +11,14 @@ struct UnsupportedEventPresentationTests {
     /// the timeline instead of vanishing.
     @Test func anUnsupportedEventKeepsItsTimelineRow() {
         let store = TimelineStore(appState: nil, groupIdHex: hex("aa"))
-        store.applyTimelinePage(
-            TimelinePageFfi(
-                messages: [
-                    timelineRecord(messageIdHex: hex("01"), timelineAt: 1),
-                    timelineRecord(messageIdHex: hex("02"), plaintext: "{}", kind: kind, timelineAt: 2),
-                ],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ),
-            placement: .window
-        )
+        store.applyConversationWindowPage(TimelinePageFfi(
+            messages: [
+                timelineRecord(messageIdHex: hex("01"), timelineAt: 1),
+                timelineRecord(messageIdHex: hex("02"), plaintext: "{}", kind: kind, timelineAt: 2),
+            ],
+            hasMoreBefore: false,
+            hasMoreAfter: false
+        ))
 
         let kinds = store.timeline.compactMap { item -> UInt64? in
             guard case .message(let record, _) = item.kind else { return nil }
@@ -35,21 +32,18 @@ struct UnsupportedEventPresentationTests {
     @Test func aCommentShowsAsAReplyRow() throws {
         let store = TimelineStore(appState: nil, groupIdHex: hex("aa"))
         let parent = hex("01")
-        store.applyTimelinePage(
-            TimelinePageFfi(
-                messages: [
-                    timelineRecord(messageIdHex: parent, plaintext: "the parent", timelineAt: 1),
-                    // The raw `e` differs from MDK's projection, which the timeline follows.
-                    timelineRecord(
-                        messageIdHex: hex("02"), plaintext: "agreed", kind: MessageSemantics.kindComment,
-                        tags: [tag("e", hex("03")), tag("k", "9")], timelineAt: 2, replyToMessageIdHex: parent
-                    ),
-                ],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ),
-            placement: .window
-        )
+        store.applyConversationWindowPage(TimelinePageFfi(
+            messages: [
+                timelineRecord(messageIdHex: parent, plaintext: "the parent", timelineAt: 1),
+                // The raw `e` differs from MDK's projection, which the timeline follows.
+                timelineRecord(
+                    messageIdHex: hex("02"), plaintext: "agreed", kind: MessageSemantics.kindComment,
+                    tags: [tag("e", hex("03")), tag("k", "9")], timelineAt: 2, replyToMessageIdHex: parent
+                ),
+            ],
+            hasMoreBefore: false,
+            hasMoreAfter: false
+        ))
 
         let comment = try #require(record(kind: MessageSemantics.kindComment, in: store))
         #expect(store.replyTargetMessageId(for: comment) == parent)
@@ -61,28 +55,25 @@ struct UnsupportedEventPresentationTests {
     @Test func aQuotedKind1111WithoutANumericKStaysUnsupported() throws {
         let store = TimelineStore(appState: nil, groupIdHex: hex("aa"))
         let target = hex("01")
-        store.applyTimelinePage(
-            TimelinePageFfi(
-                messages: [
-                    timelineRecord(
-                        messageIdHex: target, plaintext: "{\"raw\":true}", kind: MessageSemantics.kindComment,
-                        tags: [tag("k", "custom")], timelineAt: 1
-                    ),
-                    timelineRecord(
-                        messageIdHex: hex("02"), plaintext: "what is this?", timelineAt: 2,
-                        replyToMessageIdHex: target,
-                        replyPreview: TimelineReplyPreviewFfi(
-                            messageIdHex: target, sender: hex("11"), plaintext: "{\"raw\":true}",
-                            kind: MessageSemantics.kindComment, mediaJson: nil, media: [],
-                            deleted: false
-                        )
-                    ),
-                ],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ),
-            placement: .window
-        )
+        store.applyConversationWindowPage(TimelinePageFfi(
+            messages: [
+                timelineRecord(
+                    messageIdHex: target, plaintext: "{\"raw\":true}", kind: MessageSemantics.kindComment,
+                    tags: [tag("k", "custom")], timelineAt: 1
+                ),
+                timelineRecord(
+                    messageIdHex: hex("02"), plaintext: "what is this?", timelineAt: 2,
+                    replyToMessageIdHex: target,
+                    replyPreview: TimelineReplyPreviewFfi(
+                        messageIdHex: target, sender: hex("11"), plaintext: "{\"raw\":true}",
+                        kind: MessageSemantics.kindComment, mediaJson: nil, media: [],
+                        deleted: false
+                    )
+                ),
+            ],
+            hasMoreBefore: false,
+            hasMoreAfter: false
+        ))
 
         let reply = try #require(record(kind: MessageSemantics.kindChat, in: store))
         #expect(store.replyPreview(for: reply)?.text == MessagePreview.unsupportedEventLabel)
@@ -101,19 +92,16 @@ struct UnsupportedEventPresentationTests {
             thread: inThread ? TimelineThreadRefFfi(rootMessageIdHex: hex("03"), parentMessageIdHex: hex("03")) : nil,
             deleted: false
         )
-        store.applyTimelinePage(
-            TimelinePageFfi(
-                messages: [
-                    timelineRecord(
-                        messageIdHex: hex("02"), plaintext: "thanks", timelineAt: 2,
-                        replyToMessageIdHex: target, replyPreview: quote
-                    ),
-                ],
-                hasMoreBefore: false,
-                hasMoreAfter: true
-            ),
-            placement: .window
-        )
+        store.applyConversationWindowPage(TimelinePageFfi(
+            messages: [
+                timelineRecord(
+                    messageIdHex: hex("02"), plaintext: "thanks", timelineAt: 2,
+                    replyToMessageIdHex: target, replyPreview: quote
+                ),
+            ],
+            hasMoreBefore: false,
+            hasMoreAfter: true
+        ))
 
         let reply = try #require(record(kind: MessageSemantics.kindChat, in: store))
         #expect(store.replyPreview(for: reply)?.text == (inThread ? "on it" : MessagePreview.unsupportedEventLabel))
@@ -129,23 +117,20 @@ struct UnsupportedEventPresentationTests {
             kind: MessageSemantics.kindComment, mediaJson: nil, media: [],
             deleted: true
         )
-        store.applyTimelinePage(
-            TimelinePageFfi(
-                messages: [
-                    timelineRecord(
-                        messageIdHex: target, plaintext: "", kind: MessageSemantics.kindComment,
-                        timelineAt: 1, deleted: true
-                    ),
-                    timelineRecord(
-                        messageIdHex: hex("02"), plaintext: "it's gone", timelineAt: 2,
-                        replyToMessageIdHex: target, replyPreview: quote
-                    ),
-                ],
-                hasMoreBefore: false,
-                hasMoreAfter: false
-            ),
-            placement: .window
-        )
+        store.applyConversationWindowPage(TimelinePageFfi(
+            messages: [
+                timelineRecord(
+                    messageIdHex: target, plaintext: "", kind: MessageSemantics.kindComment,
+                    timelineAt: 1, deleted: true
+                ),
+                timelineRecord(
+                    messageIdHex: hex("02"), plaintext: "it's gone", timelineAt: 2,
+                    replyToMessageIdHex: target, replyPreview: quote
+                ),
+            ],
+            hasMoreBefore: false,
+            hasMoreAfter: false
+        ))
 
         let reply = try #require(record(kind: MessageSemantics.kindChat, in: store))
         #expect(store.replyPreview(for: reply)?.text == MessagePreview.body(quote))

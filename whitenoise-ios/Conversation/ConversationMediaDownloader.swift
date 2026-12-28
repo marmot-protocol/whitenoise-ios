@@ -90,12 +90,17 @@ nonisolated enum MediaPlaintextHash {
 @MainActor
 protocol ConversationMediaCacheAccessing {
     var producerGeneration: Int { get }
+    func isCurrent(_ producerGeneration: Int) -> Bool
     func cachedData(for reference: MediaAttachmentReferenceFfi) async -> Data?
     func store(_ data: Data, for reference: MediaAttachmentReferenceFfi, producerGeneration: Int?) async
 }
 
 struct DefaultConversationMediaCache: ConversationMediaCacheAccessing {
     var producerGeneration: Int { MessageMediaCache.currentProducerEpoch() }
+
+    func isCurrent(_ producerGeneration: Int) -> Bool {
+        MessageMediaCache.isCurrent(producerGeneration)
+    }
 
     func cachedData(for reference: MediaAttachmentReferenceFfi) async -> Data? {
         await MessageMediaCache.cachedData(for: reference)
@@ -144,7 +149,8 @@ final class ConversationMediaDownloader {
         _ demand: AttachmentDemand,
         _ reference: MediaAttachmentReferenceFfi,
         _ producerGeneration: Int,
-        _ onLocalHit: (@Sendable (UInt64) -> Void)?
+        _ onLocalHit: (@Sendable (UInt64) -> Void)?,
+        _ onVerification: (@Sendable (AttachmentVerificationFfi?) -> Void)?
     ) async throws -> URL
 
     private let inFlight = MediaDownloadInFlightStore<Data>()
@@ -165,10 +171,22 @@ final class ConversationMediaDownloader {
         return verifiedKindByPlaintextHash[hash] ?? media.verifiedKind
     }
 
-    private func recordVerifiedKind(_ kind: AttachmentKindFfi?, forPlaintextHash hash: String) {
-        guard let kind, kind != .unknown else { return }
+    func recordVerifiedKind(_ kind: AttachmentKindFfi?, forPlaintextHash hash: String) {
+        // Every read reports it, and each report redraws the conversation.
+        guard let kind, kind != .unknown, verifiedKindByPlaintextHash[hash] != kind else { return }
         verifiedKindByPlaintextHash[hash] = kind
         onVerifiedKind?(hash, kind)
+    }
+
+    private func verificationRecorder(
+        for reference: MediaAttachmentReferenceFfi
+    ) -> @Sendable (AttachmentVerificationFfi?) -> Void {
+        { [weak self, hash = reference.plaintextSha256.lowercased()] verification in
+            guard let kind = verification?.kind, kind != .unknown else { return }
+            Task { @MainActor [weak self] in
+                self?.recordVerifiedKind(kind, forPlaintextHash: hash)
+            }
+        }
     }
 
     init(
@@ -198,7 +216,7 @@ final class ConversationMediaDownloader {
                 control: control
             )
         },
-        acquireAttachmentPlaybackFile: @escaping AcquireAttachmentPlaybackFile = { client, accountRef, groupIdHex, target, demand, reference, producerGeneration, onLocalHit in
+        acquireAttachmentPlaybackFile: @escaping AcquireAttachmentPlaybackFile = { client, accountRef, groupIdHex, target, demand, reference, producerGeneration, onLocalHit, onVerification in
             try await client.acquireAttachmentPlaybackFile(
                 accountRef: accountRef,
                 groupID: groupIdHex,
@@ -206,7 +224,8 @@ final class ConversationMediaDownloader {
                 demand: demand,
                 reference: reference,
                 producerGeneration: producerGeneration,
-                onLocalHit: onLocalHit
+                onLocalHit: onLocalHit,
+                onVerification: onVerification
             )
         }
     ) {
@@ -262,6 +281,7 @@ final class ConversationMediaDownloader {
                 let assets = try await client.marmot.attachmentLocalAssets(accountRef: account,
                     groupIdHex: groupIdHex, targets: [target])
                 guard let asset = assets.first, asset.reference != nil else { return nil }
+                self.recordVerifiedKind(asset.verification?.kind, forPlaintextHash: reference.plaintextSha256.lowercased())
                 return Int(exactly: asset.byteCount)
             }
             if let size = try await retainedSize() { return size }
@@ -331,12 +351,7 @@ final class ConversationMediaDownloader {
                         onLocalHit: { [recorder, cacheTicket] milliseconds in
                             recorder?.recordPerformance(.mediaCacheRead, milliseconds: milliseconds, ticket: cacheTicket)
                         },
-                        onVerification: { [weak self, hash = reference.plaintextSha256.lowercased()] verification in
-                            guard let kind = verification?.kind, kind != .unknown else { return }
-                            Task { @MainActor [weak self] in
-                                self?.recordVerifiedKind(kind, forPlaintextHash: hash)
-                            }
-                        }
+                        onVerification: self.verificationRecorder(for: reference)
                     )
                     try Task.checkCancellation()
                     guard !self.isStopped, appState.activeAccountRef == account, appState.client === client else {
@@ -359,7 +374,7 @@ final class ConversationMediaDownloader {
                    await MediaPlaintextHash.matches(cached, expectedSha256: reference.plaintextSha256) {
                     recordCacheRead(ProductAnalyticsRecorder.elapsedMilliseconds(from: cacheReadStartedAt, to: .now))
                     try Task.checkCancellation()
-                    guard !self.isStopped, self.cache.producerGeneration == producerEpoch else { throw CancellationError() }
+                    guard !self.isStopped, self.cache.isCurrent(producerEpoch) else { throw CancellationError() }
                     loadOutcome = .success
                     return cached
                 }
@@ -403,7 +418,7 @@ final class ConversationMediaDownloader {
                 guard !self.isStopped else { throw CancellationError() }
                 guard appState.activeAccountRef == accountRef, appState.client === client else { throw CancellationError() }
                 await self.cache.store(result.plaintext, for: reference, producerGeneration: producerEpoch)
-                guard self.cache.producerGeneration == producerEpoch else { throw CancellationError() }
+                guard self.cache.isCurrent(producerEpoch) else { throw CancellationError() }
                 loadOutcome = .success
                 return result.plaintext
             } catch {
@@ -461,25 +476,27 @@ final class ConversationMediaDownloader {
                         throw MediaDataError.missingAccount
                     }
                     let client = try appState.currentMarmotClient()
-                    let producerEpoch = self.cache.producerGeneration
-                    let url = try await self.acquireAttachmentPlaybackFile(
-                        client,
-                        account,
-                        groupIdHex,
-                        target,
-                        media.demand,
-                        reference,
-                        producerEpoch,
-                        { [recorder, cacheTicket] milliseconds in
-                            recorder?.recordPerformance(.mediaCacheRead, milliseconds: milliseconds, ticket: cacheTicket)
-                        }
-                    )
+                    let isCurrent: @MainActor () -> Bool = {
+                        !self.isStopped && appState.activeAccountRef == account && appState.client === client
+                    }
+                    let url = try await self.writtenPlaybackFile(demand: media.demand, isCurrent: isCurrent) {
+                        demand, producerEpoch in
+                        try await self.acquireAttachmentPlaybackFile(
+                            client,
+                            account,
+                            groupIdHex,
+                            target,
+                            demand,
+                            reference,
+                            producerEpoch,
+                            { [recorder, cacheTicket] milliseconds in
+                                recorder?.recordPerformance(.mediaCacheRead, milliseconds: milliseconds, ticket: cacheTicket)
+                            },
+                            self.verificationRecorder(for: reference)
+                        )
+                    }
                     try Task.checkCancellation()
-                    guard !self.isStopped,
-                          appState.activeAccountRef == account,
-                          appState.client === client,
-                          self.cache.producerGeneration == producerEpoch
-                    else { throw CancellationError() }
+                    guard isCurrent() else { throw CancellationError() }
                     loadOutcome = .success
                     return url
                 }
@@ -502,6 +519,29 @@ final class ConversationMediaDownloader {
                 )
             }
         }
+    }
+
+    /// Clearing the cache outdates a file that is being written to it. That is
+    /// usually about another message, so write it again. MDK checks each time
+    /// whether this attachment may still be read.
+    private func writtenPlaybackFile(
+        demand: AttachmentDemand,
+        isCurrent: @MainActor () -> Bool,
+        write: (_ demand: AttachmentDemand, _ producerEpoch: Int) async throws -> URL
+    ) async throws -> URL {
+        var demand = demand
+        for _ in 0..<3 {
+            let producerEpoch = cache.producerGeneration
+            do {
+                let url = try await write(demand, producerEpoch)
+                if cache.isCurrent(producerEpoch) { return url }
+            } catch is MessageMediaCache.Cleared {}
+            guard isCurrent(), !Task.isCancelled else { break }
+            // The bytes are on the device by now. A second Retry could restart
+            // a download the user has cancelled since.
+            if demand == .retry { demand = .explicit }
+        }
+        throw CancellationError()
     }
 
     private func resolveTarget(

@@ -673,26 +673,6 @@ struct AccountSetupTests {
         await model.drain()
     }
 
-    @Test func quietSnapshotPollerCancelsWithoutEmitting() async throws {
-        let quiet = snapshot(revision: 3)
-        let readGate = TestLatch()
-        let (reads, readSignal) = AsyncStream.makeStream(of: Void.self)
-        let poller = AccountSetupSnapshotPoller(snapshot: quiet) {
-            readSignal.yield()
-            try await readGate.wait()
-            // Cancelled mid-read: dropping this newer revision is the post-read check's job.
-            var read = quiet
-            read.revision += 1
-            return read
-        }
-        let waiting = Task { try await poller.next() }
-        var iterator = reads.makeAsyncIterator()
-        await iterator.next()
-        waiting.cancel()
-        readGate.signal()
-        await #expect(throws: CancellationError.self) { _ = try await waiting.value }
-    }
-
     @Test func missingFollowsAreSkippedWithoutPublishing() async throws {
         var initial = snapshot()
         initial.steps[0].step = .follows
@@ -1011,13 +991,22 @@ struct AccountSetupTests {
         await model.drain()
     }
 
+    /// MDK ends the updates before the cancellation returns. That end is not a
+    /// lost connection.
     @Test func interruptedCancellationResumesCancellationRatherThanChecks() async throws {
         let initial = snapshot(cancellationPending: true)
-        let client = SetupTestClient(initial: initial)
+        let gate = TestLatch()
+        defer { gate.signal() }
+        let client = SetupTestClient(initial: initial, cancelGate: gate)
         let model = AccountSetupModel(snapshot: initial)
         await model.connect(client)
-        try await settle { model.cancelled }
+        try await client.updatesEnded.wait()
+        for _ in 0..<10 { await Task.yield() }
+        gate.signal()
+        await model.drain()
         #expect(model.cancelled)
+        #expect(model.errorMessage == nil)
+        #expect(!model.hasConnectionFailure)
         #expect(await client.runCount == 0)
         #expect(await client.cancelCount == 1)
         model.suspend()
@@ -1087,21 +1076,40 @@ struct AccountSetupTests {
 /// rest of the in-process parallel suite on a starved CI runner.
 @Suite(.marmotRuntimeConcurrencyLimit)
 struct AccountSetupRuntimeTests {
-    // The poller's cancellation semantics are covered deterministically above;
-    // this bound only turns an uncancellable wait into a failure instead of a
+    // This bound only turns an uncancellable wait into a failure instead of a
     // stalled job. Starved CI runners have taken 357s for a single real-runtime
     // test, so keep it well above that. It sits around the awaited
     // cancellation rather than in a `.timeLimit` trait, which would also count
     // the time this suite spends queued at the runtime gate.
     private static let cancellationBudget = Duration.seconds(600)
 
+    @Test func whatMDKSavesDuringSetupReachesTheSubscriber() async throws {
+        try await withTestClient { client in
+            let initial = try await Self.beginSetup(client)
+            let setup = MarmotAccountSetupClient(client: client, accountID: initial.accountIdHex)
+            let subscription = try await setup.subscribe()
+            #expect(subscription.snapshot.revision == initial.revision)
+
+            let run = Task { _ = try? await setup.perform(.run) }
+            let update = try #require(try await subscription.next())
+            #expect(update.revision > initial.revision)
+
+            _ = try await setup.perform(.cancel)
+            await run.value
+        }
+    }
+
+    private static func beginSetup(_ client: MarmotClient) async throws -> OnboardingSnapshotFfi {
+        try await client.startRuntime()
+        return try await client.marmot.beginOnboarding(
+            nsec: TestKeys.randomNsec(),
+            options: OnboardingOptionsFfi(defaultRelays: ["wss://relay.invalid.test"], discoveryRelays: ["wss://relay.invalid.test"])
+        )
+    }
+
     @Test func realSnapshotSubscriptionCancelsWhileMDKIsQuiet() async throws {
         try await withTestClient { client in
-            try await client.startRuntime()
-            let initial = try await client.marmot.beginOnboarding(
-                nsec: TestKeys.randomNsec(),
-                options: OnboardingOptionsFfi(defaultRelays: ["wss://relay.invalid.test"], discoveryRelays: ["wss://relay.invalid.test"])
-            )
+            let initial = try await Self.beginSetup(client)
             let subscription = try await MarmotAccountSetupClient(client: client, accountID: initial.accountIdHex).subscribe()
             let waiting = Task { try await subscription.next() }
             await Task.yield()
@@ -1140,9 +1148,11 @@ private actor SetupTestClient: AccountSetupClient {
     let skipResult: OnboardingSnapshotFfi?
     var acknowledgments: [UInt64] = []
     let runGate: TestLatch?
+    let cancelGate: TestLatch?
+    let updatesEnded = TestLatch()
 
     init(
-        initial: OnboardingSnapshotFfi, runGate: TestLatch? = nil,
+        initial: OnboardingSnapshotFfi, runGate: TestLatch? = nil, cancelGate: TestLatch? = nil,
         profileSaveFails: Bool = false, discoveryResult: OnboardingSnapshotFfi? = nil,
         skipResult: OnboardingSnapshotFfi? = nil
     ) {
@@ -1151,14 +1161,16 @@ private actor SetupTestClient: AccountSetupClient {
         self.discoveryResult = discoveryResult
         self.skipResult = skipResult
         self.runGate = runGate
+        self.cancelGate = cancelGate
         (stream, continuation) = AsyncStream.makeStream(of: OnboardingSnapshotFfi.self)
     }
 
     nonisolated func emit(_ value: OnboardingSnapshotFfi) { continuation.yield(value) }
 
     func subscribe() async throws -> AccountSetupSubscription {
-        AccountSetupSubscription(snapshot: initial, next: { [stream] in
+        AccountSetupSubscription(snapshot: initial, next: { [stream, updatesEnded] in
             for await update in stream { return update }
+            updatesEnded.signal()
             return nil
         })
     }
@@ -1215,7 +1227,11 @@ private actor SetupTestClient: AccountSetupClient {
             value.revision += 1
             value.steps[0].status = profileSaveFails ? .retryableFailure : .passed
             return value
-        case .cancel: cancelCount += 1; return nil
+        case .cancel:
+            cancelCount += 1
+            continuation.finish()
+            try await cancelGate?.wait()
+            return nil
         case .approve:
             approvalCount += 1
             throw MarmotKitError.OnboardingActionUnavailable

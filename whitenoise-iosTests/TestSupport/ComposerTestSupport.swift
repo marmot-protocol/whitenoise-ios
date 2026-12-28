@@ -64,3 +64,56 @@ final class ComposerMarmotDouble {
         )
     }
 }
+
+/// Stands in for the chat of a message being written.
+@MainActor
+final class ComposerChatDouble: ComposerChat {
+    var isLocallyReset = false
+    /// Runs while an edit is being saved, and says whether MDK takes it.
+    var takesEdit: () async -> Bool = { true }
+    private(set) var edits: [String] = []
+    private(set) var replyTargetMessageIdHex: String?
+    private(set) var mentions: ComposerMentionDraftState?
+
+    func restoreReplyTarget(messageIdHex: String?) { replyTargetMessageIdHex = messageIdHex }
+    func restoreComposerMentionDraftState(_ state: ComposerMentionDraftState) { mentions = state }
+    func composerMentionDraftState(for draft: String) -> ComposerMentionDraftState {
+        ComposerMentionDraftState(draft: draft, selectedMentions: [])
+    }
+    func preparedComposerText(_ text: String) -> String? { text }
+    func editingText(for message: AppMessageRecordFfi) -> String { message.plaintext }
+    func editMessage(_ message: AppMessageRecordFfi, content: String) async -> Bool {
+        edits.append(content)
+        return await takesEdit()
+    }
+}
+
+/// Runs `body` with a chat in a real MDK that has only this account in it.
+@MainActor
+func withOwnChat(
+    _ body: (_ client: MarmotClient, _ appState: AppState, _ key: ConversationDraftKey) async throws -> Void
+) async throws {
+    try await withTestClient { client in
+        let watchdog = MarmotFixtureWatchdog.start("The chat's test did not complete", breaking: client)
+        defer { watchdog.cancel() }
+        let appState = AppState.test(client: client)
+        appState.setPhase(.ready)
+        try await client.startRuntime()
+        let account = try await client.marmot.createIdentityWithProfile(
+            defaultRelays: MarmotClient.unreachableTestRelays, bootstrapRelays: MarmotClient.unreachableTestRelays
+        ).account
+        appState.accountStore.accounts = [account]
+        appState.activeAccountRef = account.label
+        let groupIdHex = try await client.createGroupWithOptionsDetailed(
+            accountRef: account.label, name: "Chat", memberRefs: [],
+            options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+        ).requireCreated().groupIdHex
+        try await body(client, appState, ConversationDraftKey(accountRef: account.label, groupIdHex: groupIdHex))
+    }
+}
+
+extension MarmotClient {
+    func savedDraftText(_ key: ConversationDraftKey) async throws -> String? {
+        try await selectedMessageDraft(accountRef: key.accountRef, groupIdHex: key.groupIdHex).draft?.content
+    }
+}

@@ -6,20 +6,15 @@ import Testing
 struct DeviceLinkPresentationTests {
     // MARK: Refusals
 
-    @Test func readsTheReasonFromMDKsRuntimeRefusal() {
-        let refusal = DeviceGroupRefusal(
-            error: MarmotKitError.Runtime(details: "device group refused: device_group_busy")
-        )
+    @Test func readsTheReasonFromMDKsRefusal() {
+        let refusal = DeviceGroupRefusal(error: MarmotKitError.Refused(code: "device_group_busy"))
         #expect(refusal?.reason == "device_group_busy")
         #expect(refusal?.isUnsupported == false)
-        #expect(DeviceGroupRefusal(
-            error: MarmotKitError.Runtime(details: "device group refused: pairing_unsupported (dev only)")
-        )?.isUnsupported == true)
+        #expect(DeviceGroupRefusal(error: MarmotKitError.Refused(code: "pairing_unsupported"))?.isUnsupported == true)
     }
 
     @Test func otherErrorsAreNotDeviceGroupRefusals() {
         #expect(DeviceGroupRefusal(error: MarmotKitError.Runtime(details: "relay timeout")) == nil)
-        #expect(DeviceGroupRefusal(error: MarmotKitError.Runtime(details: "device group refused: ")) == nil)
         #expect(DeviceGroupRefusal(error: CancellationError()) == nil)
     }
 
@@ -30,7 +25,7 @@ struct DeviceLinkPresentationTests {
             #expect(!message.isEmpty)
             #expect(!message.contains(reason))
         }
-        let error = MarmotKitError.Runtime(details: "device group refused: unknown_device")
+        let error = MarmotKitError.Refused(code: "unknown_device")
         #expect(UserFacingError.message(for: error) == DeviceGroupRefusal(reason: "unknown_device").message)
     }
 
@@ -90,14 +85,14 @@ struct DeviceLinkPresentationTests {
         #expect(UnrecognizedSignInPresentation.otherPqKeyMessage(pqSignIn) != nil)
         #expect(UnrecognizedSignInPresentation.otherPqKeyMessage(normalSignIn) == nil)
 
-        let busyError = MarmotKitError.Runtime(details: "device group refused: device_group_busy")
+        let busyError = MarmotKitError.Refused(code: "device_group_busy")
         if case .busy(let message) = DeviceGroupResetResult.fromError(busyError) {
             #expect(!message.isEmpty)
         } else {
             Issue.record("Expected .busy for device_group_busy refusal")
         }
 
-        let refusedError = MarmotKitError.Runtime(details: "device group refused: no_device_group")
+        let refusedError = MarmotKitError.Refused(code: "no_device_group")
         if case .refused(let refusal) = DeviceGroupResetResult.fromError(refusedError) {
             #expect(refusal.reason == "no_device_group")
             #expect(!refusal.message.isEmpty)

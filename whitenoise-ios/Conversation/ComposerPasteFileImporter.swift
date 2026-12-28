@@ -402,7 +402,7 @@ nonisolated enum ComposerPasteFilePolicy {
 }
 
 /// Stages clipboard files into a private `.complete`-protected temporary
-/// directory off the MainActor so `ConversationView.addFileAttachments(_:)`
+/// directory off the MainActor so `ComposerAttachments.addFiles(_:)`
 /// validates and attaches them through the same path as the Files picker.
 nonisolated enum ComposerPasteFileImporter {
     static let maxFileURLRepresentationBytes = 8 * 1024

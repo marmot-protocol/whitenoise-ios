@@ -46,8 +46,6 @@ struct GroupDetailsView: View {
     @State private var sharedMediaGallery: MessageMediaGallery?
     /// Presents the tapped member contextually, with moderation scope.
     @State private var memberProfileTarget: MemberProfileTarget?
-    @State private var memberSearchText = ""
-    @State private var membersExpanded = false
     @State private var showTechnicalDetails = false
     @State private var showNotifications = false
     @State private var mediaLibraryCategory: SharedMediaLibraryPresentation.Category?
@@ -56,7 +54,6 @@ struct GroupDetailsView: View {
     @State private var showsAvatarViewer = false
     @State private var showAddContactToGroup = false
     @State private var didOpenRequestedAddMembers = false
-    @State private var memberProjectionCache = GroupMemberListProjectionCache()
     @State private var blockedUsers = BlockedUsersModel()
     @State private var blockReload = 0
     @State private var contactIdentity = ProfileAddressVerificationModel()
@@ -120,10 +117,18 @@ struct GroupDetailsView: View {
                    readiness.ownAccount == nil {
                     accountDevicesReadinessSection(readiness)
                 }
-                membersSection
+                GroupMembersSection(
+                    viewModel: viewModel,
+                    model: model,
+                    memberCount: memberCount,
+                    memberActions: memberActions(for:),
+                    onSelectMember: { member in
+                        memberProfileTarget = MemberProfileTarget(member: member)
+                    }
+                )
                 relaysSection
             }
-            if viewModel.canModerateReports {
+            if viewModel.moderation.canModerateReports {
                 Section {
                     NavigationLink {
                         GroupModerationView(conversation: viewModel)
@@ -288,7 +293,7 @@ struct GroupDetailsView: View {
                 onLoadMedia: mediaLoader,
                 forwardingContext: MediaForwardingContext(
                     viewModel: viewModel,
-                    destinationProvider: { try await viewModel.forwardDestinations() }
+                    destinationProvider: { try await viewModel.forwarding.destinations() }
                 ),
                 onGoToMessage: { messageIdHex in
                     appState.presentChat(
@@ -580,7 +585,8 @@ struct GroupDetailsView: View {
         )
     }
 
-    /// In an unaccepted invite, a tap loads the chat's pictures instead of opening one.
+    /// When avatars are held (unaccepted invite, Lockdown Mode, or fetch policy),
+    /// a tap loads the chat's pictures instead of opening one.
     private func avatarRevealButton(@ViewBuilder avatar: () -> some View) -> some View {
         Button {
             viewModel.revealAvatars()
@@ -602,10 +608,7 @@ struct GroupDetailsView: View {
            asset.availability == .ready || asset.availability == .stale {
             return true
         }
-        return appState.avatarManualReveals.isChatRevealed(
-            account: appState.activeAccountRef,
-            groupIdHex: viewModel.group.groupIdHex
-        ) && contactFallbackAvatarURL != nil
+        return viewModel.isHeaderAvatarManuallyRevealed && contactFallbackAvatarURL != nil
     }
 
     private var contactIdentitySection: some View {
@@ -616,7 +619,8 @@ struct GroupDetailsView: View {
                     npub: contactNpub,
                     profileName: contactProfileName,
                     nostrAddress: contactNip05,
-                    isAddressVerified: contactIdentity.verifiedNip05 == contactNip05
+                    isAddressVerified: contactIdentity.verifiedNip05 == contactNip05,
+                    isOfficialAccount: viewModel.isOfficialDirectChat
                 ) { size in
                     if viewModel.offersAvatarReveal {
                         avatarRevealButton {
@@ -916,6 +920,12 @@ struct GroupDetailsView: View {
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
+                            if let notice = retentionPresentation.timerNotice {
+                                Text(notice)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     } icon: {
                         Image(systemName: "timer")
@@ -987,100 +997,6 @@ struct GroupDetailsView: View {
             Label(title, systemImage: systemImage)
         }
         .contentShape(.rect)
-    }
-
-    // MARK: - People
-
-    private var membersSection: some View {
-        let details = viewModel.groupMemberDetails
-        let projection = memberProjectionCache.projection(
-            members: details,
-            profileGeneration: appState.profileRefreshGeneration,
-            resolveName: { member in
-                GroupMemberDetailsPresentation.displayName(for: member, appState: appState)
-            }
-        )
-        let filtered = GroupMemberOrdering.filtered(
-            projection.orderedMembers,
-            query: memberSearchText,
-            namesByMemberId: projection.namesByMemberId
-        )
-        let isSearching = !memberSearchText.trimmingCharacters(in: .whitespaces).isEmpty
-        let visible = GroupMemberOrdering.visible(
-            filtered,
-            isSearching: isSearching,
-            isExpanded: membersExpanded
-        )
-        return Section {
-            if viewModel.canInviteMembers {
-                Button {
-                    model.showAddMembers = true
-                } label: {
-                    Label("Add People", systemImage: "person.badge.plus")
-                }
-                .disabled(model.membershipActionInFlight)
-            }
-
-            if details.count > GroupMemberOrdering.previewCount {
-                memberSearchField
-            }
-
-            if details.isEmpty {
-                ForEach(viewModel.members, id: \.memberIdHex) { member in
-                    GroupMemberRow(
-                        member: member,
-                        isAdmin: viewModel.isAdmin(member),
-                        allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.memberIdHex)
-                    )
-                }
-            } else if filtered.isEmpty {
-                Text("No members match your search.")
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(visible, id: \.memberIdHex) { member in
-                    if member.isSelf {
-                        // Your own row is informational; your controls live in
-                        // the destructive section and Settings.
-                        GroupMemberDetailsRow(
-                            member: member,
-                            allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.memberIdHex)
-                        )
-                    } else {
-                        Button {
-                            memberProfileTarget = MemberProfileTarget(member: member)
-                        } label: {
-                            GroupMemberDetailsRow(
-                                member: member,
-                                allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.memberIdHex)
-                            )
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .swipeActions(edge: .trailing) {
-                            swipeActions(for: member)
-                        }
-                    }
-                }
-                if !isSearching, !membersExpanded, filtered.count > GroupMemberOrdering.previewCount {
-                    Button {
-                        membersExpanded = true
-                    } label: {
-                        Text(L10n.plural("See all %lld members", Int64(filtered.count)))
-                    }
-                }
-            }
-        } header: {
-            Text(L10n.plural("%lld members", Int64(memberCount)))
-        } footer: {
-            if !viewModel.canInviteMembers {
-                Text("Only admins can add or manage members.")
-            }
-        }
-    }
-
-    private var memberSearchField: some View {
-        WNSearchField(query: $memberSearchText, prompt: "Search members")
-            .wnInputRow()
     }
 
     // MARK: - Technical details
@@ -1234,8 +1150,7 @@ struct GroupDetailsView: View {
                 } else if let leaveFooter = GroupManagementPresentation.leaveFooter(
                     state: viewModel.managementState,
                     fallbackIsLastAdmin: viewModel.isLastAdmin,
-                    otherMemberCount: viewModel.otherActiveMemberCount,
-                    isArchived: viewModel.group.archived
+                    otherMemberCount: viewModel.otherActiveMemberCount
                 ), viewModel.isActiveParticipant {
                     Text(leaveFooter)
                 } else if viewModel.isGroupDisbanded {
@@ -1286,7 +1201,7 @@ struct GroupDetailsView: View {
                     Text(GroupManagementPresentation.leavingGroupComposerMessage)
                         .foregroundStyle(.secondary)
                 }
-            } else if viewModel.isActiveParticipant {
+            } else if viewModel.isActiveParticipant && !canDeleteSoloGroup {
                 Button(role: .destructive) {
                     model.pendingConfirmation = .leave
                 } label: {
@@ -1359,10 +1274,7 @@ struct GroupDetailsView: View {
         if let window = viewModel.conversationWindow {
             let availability = window.header.avatarAsset?.availability
             if availability == .ready || availability == .stale { return true }
-            if appState.avatarManualReveals.isChatRevealed(
-                account: appState.activeAccountRef,
-                groupIdHex: viewModel.group.groupIdHex
-            ) {
+            if viewModel.isHeaderAvatarManuallyRevealed {
                 return viewModel.selectedAvatarURL != nil || viewModel.selectedImageHash != nil
             }
             return false
@@ -1377,6 +1289,17 @@ struct GroupDetailsView: View {
     private var canSelfDemoteAction: Bool {
         if GroupManagementPresentation.canSelfDemote(state: viewModel.managementState) { return true }
         return viewModel.managementState == nil && isAdmin && !viewModel.isLastAdmin
+    }
+
+    private var canDeleteSoloGroup: Bool {
+        GroupManagementPresentation.canDeleteSoloGroup(
+            state: viewModel.managementState,
+            fallbackIsLastAdmin: viewModel.isLastAdmin,
+            isActiveParticipant: viewModel.isActiveParticipant,
+            departureStatus: viewModel.departureStatus,
+            isDisbanding: viewModel.isGroupDisbanding,
+            otherMemberCount: viewModel.otherActiveMemberCount
+        )
     }
 
     private func copyableDeveloperValueRow(title key: String.LocalizationValue, value: String) -> some View {
@@ -1426,35 +1349,6 @@ struct GroupDetailsView: View {
             onDemote: { Task { await model.setAdmin(member: member, admin: false, using: appState) } },
             onRemove: { Task { await model.remove(member: member, using: appState) } }
         )
-    }
-
-    @ViewBuilder
-    private func swipeActions(for member: GroupMemberDetailsFfi) -> some View {
-        let actions = memberActions(for: member)
-        if actions.contains(.remove) {
-            Button {
-                model.pendingConfirmation = .remove(member)
-            } label: {
-                Label("Remove", systemImage: "person.crop.circle.badge.minus")
-            }
-            .tint(.red)
-        }
-        if actions.contains(.demote) {
-            Button {
-                Task { await model.setAdmin(member: member, admin: false, using: appState) }
-            } label: {
-                Label("Remove Admin", systemImage: "star.slash")
-            }
-            .tint(.orange)
-        }
-        if actions.contains(.promote) {
-            Button {
-                Task { await model.setAdmin(member: member, admin: true, using: appState) }
-            } label: {
-                Label("Make Admin", systemImage: "star")
-            }
-            .tint(.orange)
-        }
     }
 
     private func memberActions(for member: GroupMemberDetailsFfi) -> [GroupMemberManagementAction] {
@@ -1528,15 +1422,10 @@ nonisolated enum ChatEncryptionStatus: Equatable, Sendable {
 
     /// GroupReInitOriginV1 (`0x8010`). MDK's `is_allowed_reinit_upgrade`
     /// only allows strictly upward ciphersuite upgrades (`0x0001 -> 0x0020`),
-    /// so an active group carrying `0x8010` is a quantum-safe upgrade successor.
+    /// so an active post-quantum group carrying `0x8010` is a quantum-safe
+    /// upgrade successor rather than a chat created directly on a post-quantum
+    /// ciphersuite.
     static let groupReInitComponentID: UInt16 = 0x8010
-
-    /// Identity Proof v3 (`0x8011`). Temporary parity with `whitenoise-mac`
-    /// for chats created directly on a post-quantum suite (without ReInit).
-    /// Note: `0x8011` can also be required on classical `0x0001` groups;
-    /// replace this heuristic once marmot-protocol/mdk#4504 exposes the
-    /// active chat ciphersuite / post-quantum status on `AppGroupMlsStateFfi`.
-    static let pqIdentityProofComponentID: UInt16 = 0x8011
 
     static func resolve(
         isReinitialized: Bool,
@@ -1555,13 +1444,17 @@ nonisolated enum ChatEncryptionStatus: Equatable, Sendable {
             }
         }
         guard isActiveGroup, let mlsState else { return nil }
-        if mlsState.requiredAppComponents.contains(groupReInitComponentID) {
-            return .upgradedToQuantumSafe
-        }
-        if mlsState.requiredAppComponents.contains(pqIdentityProofComponentID) {
+        switch mlsState.encryptionStatus {
+        case .postQuantum:
+            if mlsState.requiredAppComponents.contains(groupReInitComponentID) {
+                return .upgradedToQuantumSafe
+            }
             return .quantumSafe
+        case .classical:
+            return .standard
+        case .unavailable:
+            return nil
         }
-        return .standard
     }
 
     var symbolName: String {
@@ -1609,6 +1502,134 @@ nonisolated enum ChatEncryptionStatus: Equatable, Sendable {
             L10n.string("This chat was replaced by an upgraded chat.")
         case .standard:
             L10n.string("Not yet upgraded to quantum-safe. Upgrades automatically once everyone updates.")
+        }
+    }
+}
+
+/// Owns member search, expansion, and projection-cache state so typing into
+/// member search invalidates only this section instead of all of `GroupDetailsView`.
+private struct GroupMembersSection: View {
+    @Environment(AppState.self) private var appState
+    let viewModel: ConversationViewModel
+    let model: GroupDetailsViewModel
+    let memberCount: Int
+    let memberActions: (GroupMemberDetailsFfi) -> [GroupMemberManagementAction]
+    let onSelectMember: (GroupMemberDetailsFfi) -> Void
+
+    @State private var memberSearchText = ""
+    @State private var membersExpanded = false
+    @State private var memberProjectionCache = GroupMemberListProjectionCache()
+
+    var body: some View {
+        let details = viewModel.groupMemberDetails
+        let projection = memberProjectionCache.projection(
+            members: details,
+            profileGeneration: appState.profileRefreshGeneration,
+            resolveName: { member in
+                GroupMemberDetailsPresentation.displayName(for: member, appState: appState)
+            }
+        )
+        let filtered = projection.filtered(query: memberSearchText)
+        let isSearching = !memberSearchText.trimmingCharacters(in: .whitespaces).isEmpty
+        let visible = GroupMemberOrdering.visible(
+            filtered,
+            isSearching: isSearching,
+            isExpanded: membersExpanded
+        )
+        return Section {
+            if viewModel.canInviteMembers {
+                Button {
+                    model.showAddMembers = true
+                } label: {
+                    Label("Add People", systemImage: "person.badge.plus")
+                }
+                .disabled(model.membershipActionInFlight)
+            }
+
+            if details.count > GroupMemberOrdering.previewCount {
+                WNSearchField(query: $memberSearchText, prompt: "Search members")
+                    .wnInputRow()
+            }
+
+            if details.isEmpty {
+                ForEach(viewModel.members, id: \.memberIdHex) { member in
+                    GroupMemberRow(
+                        member: member,
+                        isAdmin: viewModel.isAdmin(member),
+                        allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.memberIdHex)
+                    )
+                }
+            } else if filtered.isEmpty {
+                Text("No members match your search.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(visible, id: \.memberIdHex) { member in
+                    if member.isSelf {
+                        // Your own row is informational; your controls live in
+                        // the destructive section and Settings.
+                        GroupMemberDetailsRow(
+                            member: member,
+                            allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.memberIdHex)
+                        )
+                    } else {
+                        Button {
+                            onSelectMember(member)
+                        } label: {
+                            GroupMemberDetailsRow(
+                                member: member,
+                                allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.memberIdHex)
+                            )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .swipeActions(edge: .trailing) {
+                            swipeActions(for: member)
+                        }
+                    }
+                }
+                if !isSearching, !membersExpanded, filtered.count > GroupMemberOrdering.previewCount {
+                    Button {
+                        membersExpanded = true
+                    } label: {
+                        Text(L10n.plural("See all %lld members", Int64(filtered.count)))
+                    }
+                }
+            }
+        } header: {
+            Text(L10n.plural("%lld members", Int64(memberCount)))
+        } footer: {
+            if !viewModel.canInviteMembers {
+                Text("Only admins can add or manage members.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func swipeActions(for member: GroupMemberDetailsFfi) -> some View {
+        let actions = memberActions(member)
+        if actions.contains(.remove) {
+            Button {
+                model.pendingConfirmation = .remove(member)
+            } label: {
+                Label("Remove", systemImage: "person.crop.circle.badge.minus")
+            }
+            .tint(.red)
+        }
+        if actions.contains(.demote) {
+            Button {
+                Task { await model.setAdmin(member: member, admin: false, using: appState) }
+            } label: {
+                Label("Remove Admin", systemImage: "star.slash")
+            }
+            .tint(.orange)
+        }
+        if actions.contains(.promote) {
+            Button {
+                Task { await model.setAdmin(member: member, admin: true, using: appState) }
+            } label: {
+                Label("Make Admin", systemImage: "star")
+            }
+            .tint(.orange)
         }
     }
 }

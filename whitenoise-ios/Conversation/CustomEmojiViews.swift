@@ -72,7 +72,8 @@ enum CustomEmojiTextComposer {
 struct CustomEmojiInlineLoader: ViewModifier {
     @Environment(\.customEmojiStore) private var store
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
-    @Environment(\.timelineRowIsVisible) private var isVisible
+    @Environment(\.timelineRowVisibility) private var rowVisibility
+    private var isVisible: Bool { rowVisibility?.isVisible ?? true }
     @Environment(\.displayScale) private var displayScale
     @ScaledMetric(relativeTo: .body) private var pointSize = CustomEmojiInlineMetrics.bodyPointSize
     @ScaledMetric(relativeTo: .body) private var baselineOffset = CustomEmojiInlineMetrics.bodyBaselineOffset
@@ -110,9 +111,11 @@ struct CustomEmojiInlineLoader: ViewModifier {
                 let revision = MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads)
                 let unique = Dictionary(resolution.inline.values.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 for (_, item) in unique.sorted(by: { $0.key < $1.key }) {
-                    guard let loaded = await store.inlineImage(for: item, pixelSize: size,
-                        scale: displayScale, policyRevision: revision),
-                          !Task.isCancelled, loaded.key.scope == store.currentScope else { continue }
+                    guard !Task.isCancelled else { return }
+                    let loaded = await store.inlineImage(for: item, pixelSize: size,
+                        scale: displayScale, policyRevision: revision)
+                    guard !Task.isCancelled else { return }
+                    guard let loaded, loaded.key.scope == store.currentScope else { continue }
                     images[loaded.key] = loaded.image
                 }
             }
@@ -170,18 +173,52 @@ struct StandaloneCustomEmoji<Fallback: View>: View {
 /// reaction event's own attachment loads, and its sanitized text until then
 /// or if it can't. VoiceOver reads the shortcode name either way.
 struct CustomEmojiReactionLabel: View {
-    @Environment(\.customEmojiStore) private var store
-    @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
-    @Environment(\.displayScale) private var displayScale
-    @ScaledMetric(relativeTo: .body) private var pointSize = CustomEmojiReactionLabel.defaultPointSize
-
     static let defaultPointSize: CGFloat = 18
-    private let maximumPointSize: CGFloat
 
     let emoji: String
     /// The reaction event whose image to show. Nil (an optimistic reaction
     /// with no event yet) has no image of its own.
     var reactionMessageIdHex: String?
+    private let pointSize: CGFloat
+    private let maximumPointSize: CGFloat
+
+    init(emoji: String, reactionMessageIdHex: String? = nil, pointSize: CGFloat = Self.defaultPointSize,
+         maximumPointSize: CGFloat = .infinity) {
+        self.emoji = emoji
+        self.reactionMessageIdHex = reactionMessageIdHex
+        self.pointSize = pointSize
+        self.maximumPointSize = maximumPointSize
+    }
+
+    var body: some View {
+        if let shortcode = CustomEmojiShortcode(reactionContent: emoji) {
+            CustomEmojiShortcodeReactionLabel(
+                emoji: emoji,
+                shortcode: shortcode,
+                reactionMessageIdHex: reactionMessageIdHex,
+                pointSize: pointSize,
+                maximumPointSize: maximumPointSize
+            )
+        } else {
+            let sanitized = ContentSanitizer.reactionEmoji(emoji)
+            Text(sanitized)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: sanitized))
+        }
+    }
+}
+
+private struct CustomEmojiShortcodeReactionLabel: View {
+    @Environment(\.customEmojiStore) private var store
+    @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
+    @Environment(\.displayScale) private var displayScale
+    @ScaledMetric(relativeTo: .body) private var pointSize = CustomEmojiReactionLabel.defaultPointSize
+
+    private let maximumPointSize: CGFloat
+
+    let emoji: String
+    let shortcode: CustomEmojiShortcode
+    let reactionMessageIdHex: String?
 
     @State private var loaded: (id: ArtworkID, image: UIImage)?
     /// The load that found no image of the reaction's own; only then may a
@@ -200,11 +237,17 @@ struct CustomEmojiReactionLabel: View {
         let policyRevision: String
     }
 
-    init(emoji: String, reactionMessageIdHex: String? = nil, pointSize: CGFloat = Self.defaultPointSize,
-         maximumPointSize: CGFloat = .infinity) {
+    init(
+        emoji: String,
+        shortcode: CustomEmojiShortcode,
+        reactionMessageIdHex: String?,
+        pointSize: CGFloat,
+        maximumPointSize: CGFloat
+    ) {
         self.maximumPointSize = maximumPointSize
         _pointSize = ScaledMetric(wrappedValue: pointSize, relativeTo: .body)
         self.emoji = emoji
+        self.shortcode = shortcode
         self.reactionMessageIdHex = reactionMessageIdHex
     }
 
@@ -221,7 +264,6 @@ struct CustomEmojiReactionLabel: View {
                     .scaledToFit()
                     .frame(width: artworkSize, height: artworkSize)
             } else if scope == nil || noArtwork == artworkID,
-                      let shortcode = CustomEmojiShortcode(reactionContent: emoji),
                       let builtin = CustomEmojiBuiltinImages.image(for: shortcode, pixelSize: size, scale: displayScale) {
                 Image(uiImage: builtin)
                     .resizable()
@@ -232,9 +274,9 @@ struct CustomEmojiReactionLabel: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: CustomEmojiShortcode.spokenReaction(emoji)))
+        .accessibilityLabel(Text(verbatim: CustomEmojiBuiltins.spokenName(shortcode)))
         .task(id: loadID) {
-            guard let store, scope != nil, CustomEmojiShortcode(reactionContent: emoji) != nil else { return }
+            guard let store, scope != nil else { return }
             let result = await store.reactionImage(
                 emoji: emoji,
                 reactionMessageIdHex: reactionMessageIdHex,
@@ -258,6 +300,279 @@ struct CustomEmojiReactionLabel: View {
                 break
             }
         }
+    }
+}
+
+/// Inline custom emoji attachment rendered inside `ComposerTextInput`'s `UITextView`.
+/// Carries its `shortcode` so plain-text `draft` extraction, copy/cut, and
+/// UTF-16 caret mapping stay exact while showing the emoji image inline.
+final class CustomEmojiTextAttachment: NSTextAttachment {
+    let shortcode: CustomEmojiShortcode
+
+    init(shortcode: CustomEmojiShortcode, image: UIImage, font: UIFont) {
+        self.shortcode = shortcode
+        super.init(data: nil, ofType: nil)
+        self.image = image
+        self.accessibilityLabel = CustomEmojiBuiltins.spokenName(shortcode)
+        let side = Self.side(for: font)
+        let yOffset = Self.yOffset(for: font, side: side)
+        self.bounds = CGRect(x: 0, y: yOffset, width: side, height: side)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    static func side(for font: UIFont) -> CGFloat {
+        let ratio = CustomEmojiInlineMetrics.bodyPointSize / 17.0
+        return round(max(12, font.pointSize * ratio))
+    }
+
+    static func yOffset(for font: UIFont, side: CGFloat) -> CGFloat {
+        round((font.capHeight - side) / 2)
+    }
+}
+
+/// Converts between plain-text composer drafts (`:shortcode:`) and `NSAttributedString`
+/// with inline `CustomEmojiTextAttachment`s, plus UTF-16 range mapping between them.
+enum CustomEmojiComposerAttributedText {
+    static func baseAttributes(font: UIFont, textColor: UIColor = .label) -> [NSAttributedString.Key: Any] {
+        [.font: font, .foregroundColor: textColor]
+    }
+
+    static func attributedString(
+        for draft: String,
+        images: [CustomEmojiShortcode: UIImage],
+        font: UIFont,
+        textColor: UIColor = .label
+    ) -> NSAttributedString {
+        let attributes = baseAttributes(font: font, textColor: textColor)
+        guard !draft.isEmpty, !images.isEmpty else {
+            return NSAttributedString(string: draft, attributes: attributes)
+        }
+        let tokens = CustomEmojiText.tokens(in: draft, resolvable: Set(images.keys))
+        guard tokens.contains(where: { if case .emoji = $0 { return true }; return false }) else {
+            return NSAttributedString(string: draft, attributes: attributes)
+        }
+        let result = NSMutableAttributedString()
+        for token in tokens {
+            switch token {
+            case .text(let run):
+                result.append(NSAttributedString(string: run, attributes: attributes))
+            case .emoji(let shortcode):
+                if let image = images[shortcode] {
+                    let attachment = CustomEmojiTextAttachment(shortcode: shortcode, image: image, font: font)
+                    let attachmentString = NSMutableAttributedString(attachment: attachment)
+                    attachmentString.addAttributes(attributes, range: NSRange(location: 0, length: attachmentString.length))
+                    result.append(attachmentString)
+                } else {
+                    result.append(NSAttributedString(string: shortcode.token, attributes: attributes))
+                }
+            }
+        }
+        return result
+    }
+
+    static func plainText(from attributedText: NSAttributedString) -> String {
+        guard attributedText.length > 0 else { return "" }
+        let raw = attributedText.string
+        guard raw.contains("\u{FFFC}") else { return raw }
+        let nsString = raw as NSString
+        var output = ""
+        output.reserveCapacity(nsString.length)
+        attributedText.enumerateAttribute(
+            .attachment,
+            in: NSRange(location: 0, length: attributedText.length)
+        ) { value, range, _ in
+            if let emoji = value as? CustomEmojiTextAttachment {
+                output += emoji.shortcode.token
+            } else {
+                output += nsString.substring(with: range)
+            }
+        }
+        return output
+    }
+
+    static func containsCustomEmojiAttachment(in attributedText: NSAttributedString, range: NSRange? = nil) -> Bool {
+        let targetRange = range ?? NSRange(location: 0, length: attributedText.length)
+        guard targetRange.length > 0 else { return false }
+        var found = false
+        attributedText.enumerateAttribute(.attachment, in: targetRange) { value, _, stop in
+            if value is CustomEmojiTextAttachment {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
+    }
+
+    static func matches(
+        attributedText: NSAttributedString,
+        draft: String,
+        images: [CustomEmojiShortcode: UIImage],
+        font: UIFont
+    ) -> Bool {
+        guard plainText(from: attributedText) == draft else { return false }
+        if images.isEmpty {
+            return !containsCustomEmojiAttachment(in: attributedText)
+        }
+        let expectedSide = CustomEmojiTextAttachment.side(for: font)
+        let resolvable = Set(images.keys)
+        let nsString = attributedText.string as NSString
+        var isMatch = true
+        attributedText.enumerateAttribute(
+            .attachment,
+            in: NSRange(location: 0, length: attributedText.length)
+        ) { value, range, stop in
+            if let emoji = value as? CustomEmojiTextAttachment {
+                guard let expectedImage = images[emoji.shortcode],
+                      emoji.image === expectedImage,
+                      emoji.bounds.width == expectedSide
+                else {
+                    isMatch = false
+                    stop.pointee = true
+                    return
+                }
+            } else if value == nil {
+                let slice = nsString.substring(with: range)
+                if !CustomEmojiText.shortcodes(in: slice, among: resolvable).isEmpty {
+                    isMatch = false
+                    stop.pointee = true
+                }
+            }
+        }
+        return isMatch
+    }
+
+    /// Updates `textStorage` in-place so existing undo/autocorrect state on
+    /// surrounding text is preserved when `:shortcode:` tokens resolve or rescale.
+    static func applyInlineAttachments(
+        to textStorage: NSTextStorage,
+        images: [CustomEmojiShortcode: UIImage],
+        font: UIFont,
+        textColor: UIColor = .label
+    ) {
+        let attributes = baseAttributes(font: font, textColor: textColor)
+        let expectedSide = CustomEmojiTextAttachment.side(for: font)
+        let resolvable = Set(images.keys)
+
+        enum Edit {
+            case replace(NSRange, NSAttributedString)
+            case updateAttachment(NSRange, CustomEmojiTextAttachment)
+        }
+
+        var edits: [Edit] = []
+        let nsString = textStorage.string as NSString
+        textStorage.enumerateAttribute(
+            .attachment,
+            in: NSRange(location: 0, length: textStorage.length)
+        ) { value, range, _ in
+            if let emoji = value as? CustomEmojiTextAttachment {
+                if let image = images[emoji.shortcode] {
+                    if emoji.image !== image || emoji.bounds.width != expectedSide {
+                        let replacement = CustomEmojiTextAttachment(shortcode: emoji.shortcode, image: image, font: font)
+                        edits.append(.updateAttachment(range, replacement))
+                    }
+                } else {
+                    edits.append(.replace(range, NSAttributedString(string: emoji.shortcode.token, attributes: attributes)))
+                }
+            } else if value == nil, !resolvable.isEmpty {
+                let slice = nsString.substring(with: range)
+                let tokens = CustomEmojiText.tokens(in: slice, resolvable: resolvable)
+                var utf16Offset = range.location
+                for token in tokens {
+                    switch token {
+                    case .text(let run):
+                        utf16Offset += (run as NSString).length
+                    case .emoji(let shortcode):
+                        let tokenLength = (shortcode.token as NSString).length
+                        let matchRange = NSRange(location: utf16Offset, length: tokenLength)
+                        utf16Offset += tokenLength
+                        if let image = images[shortcode] {
+                            let attachment = CustomEmojiTextAttachment(shortcode: shortcode, image: image, font: font)
+                            let attachmentString = NSMutableAttributedString(attachment: attachment)
+                            attachmentString.addAttributes(attributes, range: NSRange(location: 0, length: attachmentString.length))
+                            edits.append(.replace(matchRange, attachmentString))
+                        }
+                    }
+                }
+            }
+        }
+
+        textStorage.beginEditing()
+        if textStorage.length > 0 {
+            textStorage.addAttributes(attributes, range: NSRange(location: 0, length: textStorage.length))
+        }
+        for edit in edits.reversed() {
+            switch edit {
+            case .replace(let range, let replacement):
+                textStorage.replaceCharacters(in: range, with: replacement)
+            case .updateAttachment(let range, let attachment):
+                textStorage.addAttribute(.attachment, value: attachment, range: range)
+            }
+        }
+        textStorage.endEditing()
+    }
+
+    static func draftLocation(fromDisplayLocation displayLocation: Int, in attributedText: NSAttributedString) -> Int {
+        let clamped = min(max(0, displayLocation), attributedText.length)
+        guard clamped > 0 else { return 0 }
+        var offset = 0
+        attributedText.enumerateAttribute(
+            .attachment,
+            in: NSRange(location: 0, length: clamped)
+        ) { value, range, _ in
+            if let emoji = value as? CustomEmojiTextAttachment {
+                offset += (emoji.shortcode.token as NSString).length
+            } else {
+                offset += range.length
+            }
+        }
+        return offset
+    }
+
+    static func draftRange(fromDisplayRange displayRange: NSRange, in attributedText: NSAttributedString) -> NSRange {
+        let start = draftLocation(fromDisplayLocation: displayRange.location, in: attributedText)
+        let end = draftLocation(fromDisplayLocation: displayRange.location + displayRange.length, in: attributedText)
+        return NSRange(location: start, length: max(0, end - start))
+    }
+
+    static func displayLocation(fromDraftLocation draftLocation: Int, in attributedText: NSAttributedString) -> Int {
+        guard draftLocation > 0 else { return 0 }
+        var draftOffset = 0
+        var resolved: Int?
+        attributedText.enumerateAttribute(
+            .attachment,
+            in: NSRange(location: 0, length: attributedText.length)
+        ) { value, range, stop in
+            if let emoji = value as? CustomEmojiTextAttachment {
+                let tokenLength = (emoji.shortcode.token as NSString).length
+                if draftLocation <= draftOffset {
+                    resolved = range.location
+                    stop.pointee = true
+                } else if draftLocation < draftOffset + tokenLength {
+                    resolved = range.location + range.length
+                    stop.pointee = true
+                } else {
+                    draftOffset += tokenLength
+                }
+            } else {
+                if draftLocation <= draftOffset + range.length {
+                    resolved = range.location + (draftLocation - draftOffset)
+                    stop.pointee = true
+                } else {
+                    draftOffset += range.length
+                }
+            }
+        }
+        return resolved ?? attributedText.length
+    }
+
+    static func displayRange(fromDraftRange draftRange: NSRange, in attributedText: NSAttributedString) -> NSRange {
+        let start = displayLocation(fromDraftLocation: draftRange.location, in: attributedText)
+        let end = displayLocation(fromDraftLocation: draftRange.location + draftRange.length, in: attributedText)
+        return NSRange(location: start, length: max(0, end - start))
     }
 }
 

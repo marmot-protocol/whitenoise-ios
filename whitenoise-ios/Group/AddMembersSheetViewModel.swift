@@ -33,6 +33,10 @@ nonisolated struct GroupInviteSubmission: Equatable, Sendable {
 @MainActor
 @Observable
 final class AddMembersSheetViewModel {
+    // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
+    // https://github.com/swiftlang/swift/issues/88036
+    nonisolated deinit {}
+
     let directory = RecipientDirectory()
     let query = RecipientQueryModel()
     let userSearch = RecipientUserSearch()
@@ -105,12 +109,10 @@ final class AddMembersSheetViewModel {
 
     @discardableResult
     func remove(accountIdHex: String) -> Bool {
-        let previousCount = selection.count
-        selection.remove(accountIdHex: accountIdHex)
-        let normalized = accountIdHex.lowercased()
-        rolesByAccountId.removeValue(forKey: normalized)
+        guard selection.remove(accountIdHex: accountIdHex) else { return false }
+        rolesByAccountId.removeValue(forKey: accountIdHex.lowercased())
         if selection.isEmpty { isReviewing = false }
-        return selection.count != previousCount
+        return true
     }
 
     /// Coalesces changes and avoids repeating relay lookups for the same selection.

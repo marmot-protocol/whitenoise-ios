@@ -178,10 +178,8 @@ nonisolated enum AuditDeliveryPresentation {
 
     private static func relative(ms: UInt64, now: Date, locale: Locale) -> String {
         let date = Date(timeIntervalSince1970: TimeInterval(Int64(clamping: ms / 1_000)))
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = locale
-        formatter.unitsStyle = .full
-        return formatter.localizedString(for: min(date, now), relativeTo: now)
+        let clampedDate = min(date, now)
+        return RelativeDateLabel.text(for: clampedDate, relativeTo: now, locale: locale)
     }
 }
 

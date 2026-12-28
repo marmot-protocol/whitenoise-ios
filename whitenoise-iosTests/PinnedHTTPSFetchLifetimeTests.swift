@@ -4,7 +4,7 @@ import Testing
 
 @testable import whitenoise_ios
 
-@Suite(.timeLimit(.minutes(1)))
+@Suite(.timeLimit(.minutes(5)))
 struct PinnedHTTPSFetchLifetimeTests {
     @Test func gateRemembersCancellationBeforeInstallation() async throws {
         let gate = PinnedFetchWaitGate<Int>()

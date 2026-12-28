@@ -16,7 +16,7 @@ nonisolated enum WipeStage: Equatable, Hashable {
 /// stage, which has no per-item subject); `reason` is the engine's diagnostic.
 nonisolated struct WipeFailureItem: Equatable {
     enum Kind: Equatable {
-        case cleanup, notificationPreviews, decryptedMedia, accountRefresh
+        case cleanup, drafts, notificationPreviews, decryptedMedia, accountRefresh
     }
 
     let subject: String?

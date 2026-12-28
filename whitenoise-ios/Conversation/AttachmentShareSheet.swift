@@ -10,10 +10,13 @@ struct AttachmentShareSheet: View {
     @State private var confirmed = false
 
     var body: some View {
+        let effectiveWarning = file.applyingLockdownModePolicy(
+            isLockdownModeEnabled: LockdownModeStore.shared.isEnabled
+        ).warning
         // A ZStack, not a Group: a Group's modifiers apply to each child, so the
         // warning leaving for the share sheet would release the file mid-share.
         ZStack {
-            if let warning = file.warning, !confirmed {
+            if let warning = effectiveWarning, !confirmed {
                 warningView(warning)
                     .presentationDetents([.medium, .large])
             } else {
@@ -26,13 +29,14 @@ struct AttachmentShareSheet: View {
     private func warningView(_ warning: AttachmentHandoffWarning) -> some View {
         ScrollView {
             VStack(spacing: 16) {
-                Image(systemName: "exclamationmark.triangle.fill")
+                Image(systemName: symbol(for: warning))
                     .font(.largeTitle)
                     .foregroundStyle(.orange)
                     .accessibilityHidden(true)
-                Text("Be Careful with This File")
+                Text(title(for: warning))
                     .font(.title3.weight(.semibold))
                     .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
                 if let name = ContentSanitizer.compactSingleLine(file.url.lastPathComponent, maxLength: 128) {
                     Text(verbatim: name)
                         .font(.callout.monospaced())
@@ -52,6 +56,24 @@ struct AttachmentShareSheet: View {
         }
     }
 
+    private func symbol(for warning: AttachmentHandoffWarning) -> String {
+        switch warning {
+        case .lockdownModePDF:
+            "lock.shield.fill"
+        case .riskyType, .typeMismatch, .contentMismatch:
+            "exclamationmark.triangle.fill"
+        }
+    }
+
+    private func title(for warning: AttachmentHandoffWarning) -> LocalizedStringKey {
+        switch warning {
+        case .lockdownModePDF:
+            "PDF Preview Disabled in Lockdown Mode"
+        case .riskyType, .typeMismatch, .contentMismatch:
+            "Be Careful with This File"
+        }
+    }
+
     private func message(for warning: AttachmentHandoffWarning) -> String {
         switch warning {
         case .riskyType:
@@ -60,6 +82,8 @@ struct AttachmentShareSheet: View {
             L10n.formatted("This file’s name ends in .%@, but the sender described it as a different kind of file. Other apps open files by their name, so it may not be what it seems. Continue only if you trust the sender.", fileExtension)
         case .contentMismatch:
             L10n.string("This file’s contents don’t match the type the sender declared. Continue only if you trust the sender.")
+        case .lockdownModePDF:
+            L10n.string("In-app PDF preview is disabled while Lockdown Mode is on. Continue only if you trust the sender and want to open or save this file in another app.")
         }
     }
 }

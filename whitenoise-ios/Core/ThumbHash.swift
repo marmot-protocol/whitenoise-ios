@@ -147,6 +147,9 @@ nonisolated enum ThumbHash {
         var yBasis = [Double](repeating: 0, count: yStop)
 
         for y in 0..<height {
+            for cy in 0..<yStop {
+                yBasis[cy] = cos(.pi / Double(height) * (Double(y) + 0.5) * Double(cy))
+            }
             for x in 0..<width {
                 var luminance = luminanceDC
                 var p = pDC
@@ -154,9 +157,6 @@ nonisolated enum ThumbHash {
                 var alpha = alphaDC
                 for cx in 0..<xStop {
                     xBasis[cx] = cos(.pi / Double(width) * (Double(x) + 0.5) * Double(cx))
-                }
-                for cy in 0..<yStop {
-                    yBasis[cy] = cos(.pi / Double(height) * (Double(y) + 0.5) * Double(cy))
                 }
 
                 var coefficientIndex = 0
@@ -482,6 +482,10 @@ final class ThumbHashImageCache {
     }) {
         self.decoder = decoder
         images.countLimit = 128
+    }
+
+    func cachedImage(for encoded: String) -> UIImage? {
+        images.object(forKey: encoded as NSString)
     }
 
     func image(for encoded: String) async -> UIImage? {

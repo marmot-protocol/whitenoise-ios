@@ -73,7 +73,8 @@ struct UserFacingError: Equatable {
              .InvalidIdentity(let details), .InvalidKeyPackageEvent(let details),
              .StorageBusy(let details), .StorageClosed(let details),
              .SecretNotFound(let details), .KeystoreUnavailable(let details),
-             .EncryptionFailed(let details), .Io(let details), .StorageFull(let details):
+             .EncryptionFailed(let details), .Io(let details), .StorageFull(let details),
+             .Refused(let details):
             return details
         case .MediaAttachmentRejected(_, let details), .MediaUnfetchable(let details),
              .MediaDownloadFailed(let details), .ChatWindowQuery(let details):
@@ -150,6 +151,10 @@ struct UserFacingError: Equatable {
             return L10n.string("This person has no compatible invitation key available. Ask them to open White Noise and try again.")
         case .RelayCheckRunning:
             return L10n.string("A relay check is already running. Wait for it to finish, then try again.")
+        case .RelayWarningNotDismissible:
+            return L10n.string("This relay warning is critical and can’t be dismissed until it’s fixed.")
+        case .StaleRelayRepairProposal:
+            return L10n.string("Your relay settings changed before this fix could be applied. Review the updated suggestion and try again.")
         case .DirectoryLookupIncomplete:
             return L10n.string("Couldn't finish looking this person up on relays. Check your connection and try again.")
         case .GroupCatchingUp:

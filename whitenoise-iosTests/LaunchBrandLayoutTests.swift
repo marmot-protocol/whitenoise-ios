@@ -14,20 +14,8 @@ struct LaunchBrandLayoutTests {
         CGSize(width: 834, height: 1194),
     ])
     func launchAndRuntimeLoadingKeepTheSameMarkFrame(size: CGSize) async throws {
-        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(origin: .zero, size: size)
-        defer { window.isHidden = true }
-
         let launch = try #require(UIStoryboard(name: "LaunchScreen", bundle: .main).instantiateInitialViewController())
-        window.rootViewController = launch
-        window.makeKeyAndVisible()
-        launch.view.layoutIfNeeded()
-        let launchMark = try #require(Self.mark(in: launch.view))
-        // A blank splash would still lay out an empty view under the identifier.
-        let launchImage = try #require(launchMark as? UIImageView)
-        #expect(launchImage.image != nil)
-        let expected = launchMark.convert(launchMark.bounds, to: window)
+        let expected = try await Self.markFrame(in: launch, size: size)
         #expect(expected.width > 0)
         #expect(expected.height <= size.height * 0.3 + 1)
         #expect(abs(expected.midX - size.width / 2) < 1)
@@ -38,17 +26,31 @@ struct LaunchBrandLayoutTests {
                 LaunchBrandView().ignoresSafeArea()
                     .environment(\.dynamicTypeSize, textSize)
             )
-            window.rootViewController = loading
-            loading.view.layoutIfNeeded()
-            await Task.yield()
-            loading.view.layoutIfNeeded()
-            let loadingMark = try #require(Self.mark(in: loading.view))
-            #expect((loadingMark as? UIImageView)?.image != nil)
-            let actual = loadingMark.convert(loadingMark.bounds, to: window)
+            let actual = try await Self.markFrame(in: loading, size: size)
             #expect(abs(actual.minX - expected.minX) < 1)
             #expect(abs(actual.minY - expected.minY) < 1)
             #expect(abs(actual.width - expected.width) < 1)
             #expect(abs(actual.height - expected.height) < 1)
+        }
+    }
+
+    private static func markFrame(in controller: UIViewController, size: CGSize) async throws -> CGRect {
+        // UIKit can turn a landscape window back to the scene's portrait size.
+        // Give the child the requested bounds independently of the window.
+        let host = UIViewController()
+        host.addChild(controller)
+        controller.view.autoresizingMask = []
+        controller.view.frame = CGRect(origin: .zero, size: size)
+        host.view.addSubview(controller.view)
+        controller.didMove(toParent: host)
+
+        return try await withHostedWindow(host) { _ in
+            controller.view.layoutIfNeeded()
+            try #require(controller.view.bounds.size == size)
+            let mark = try #require(Self.mark(in: controller.view) as? UIImageView)
+            // A blank splash would still lay out an empty view under the identifier.
+            #expect(mark.image != nil)
+            return mark.convert(mark.bounds, to: controller.view)
         }
     }
 

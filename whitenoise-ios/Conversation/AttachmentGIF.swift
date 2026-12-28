@@ -11,14 +11,22 @@ nonisolated enum AttachmentGIF {
         let contentID: String
         let data: Data
         let id: UUID
+        let remainingFrames: Int?
         private(set) var didFail = false
         @ObservationIgnored private var isStopped = false
         @ObservationIgnored private let budget: GiphyPlaybackBudget
 
-        init(contentID: String, data: Data, id: UUID, budget: GiphyPlaybackBudget) {
+        init(
+            contentID: String,
+            data: Data,
+            id: UUID,
+            remainingFrames: Int? = nil,
+            budget: GiphyPlaybackBudget
+        ) {
             self.contentID = contentID
             self.data = data
             self.id = id
+            self.remainingFrames = remainingFrames
             self.budget = budget
         }
 
@@ -146,22 +154,36 @@ struct AttachmentGIFPlayback<Content: View>: View {
             isEligible: activity == .active && scenePhase == .active && !reduceMotion && lockdownMode.attachmentScope != .off)
     }
 
+    private struct PreparedAnimation: Sendable {
+        let remainingFrames: Int?
+    }
+
     var body: some View {
         content(taskID.isEligible && taskID.contentID != nil && playback?.contentID == contentID
             && playback?.didFail == false ? playback : nil)
             .task(id: taskID) {
                 stop()
                 guard taskID.isEligible, let data else { return }
-                let canPlay = await Task.detached(priority: .utility) {
-                    guard let source = try? AttachmentGIF.animatedSource(from: data) else { return false }
-                    return CGImageSourceGetCount(source) > 1
+                let prepared: PreparedAnimation? = await Task.detached(priority: .utility) {
+                    guard let source = try? AttachmentGIF.animatedSource(from: data) else { return nil }
+                    let frameCount = CGImageSourceGetCount(source)
+                    guard frameCount > 1 else { return nil }
+                    return PreparedAnimation(
+                        remainingFrames: GiphyAnimatedImageUIView.remainingFrames(for: source, frameCount: frameCount)
+                    )
                 }.value
-                guard canPlay, !Task.isCancelled, let id = await GiphyPlaybackBudget.shared.acquire() else { return }
+                guard let prepared, !Task.isCancelled, let id = await GiphyPlaybackBudget.shared.acquire() else { return }
                 guard !Task.isCancelled else {
                     GiphyPlaybackBudget.shared.release(id)
                     return
                 }
-                playback = AttachmentGIF.Playback(contentID: contentID, data: data, id: id, budget: .shared)
+                playback = AttachmentGIF.Playback(
+                    contentID: contentID,
+                    data: data,
+                    id: id,
+                    remainingFrames: prepared.remainingFrames,
+                    budget: .shared
+                )
             }
             .onDisappear { stop() }
     }
@@ -177,6 +199,7 @@ struct AttachmentGIFImage: UIViewRepresentable {
     let data: Data
     let playbackID: UUID
     let contentMode: UIView.ContentMode
+    var remainingFrames: Int?? = nil
     let onCompletion: (GiphyAnimatedImageUIView.PlaybackEnd) -> Void
 
     func makeUIView(context: Context) -> GiphyAnimatedImageUIView {
@@ -185,7 +208,13 @@ struct AttachmentGIFImage: UIViewRepresentable {
 
     func updateUIView(_ view: GiphyAnimatedImageUIView, context: Context) {
         view.contentMode = contentMode
-        view.play(data: data, id: playbackID, loopMode: .source, onCompletion: onCompletion)
+        view.play(
+            data: data,
+            id: playbackID,
+            loopMode: .source,
+            precomputedRemainingFrames: remainingFrames,
+            onCompletion: onCompletion
+        )
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: GiphyAnimatedImageUIView, context: Context) -> CGSize? {

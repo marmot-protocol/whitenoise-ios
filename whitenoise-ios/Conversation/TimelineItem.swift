@@ -10,12 +10,10 @@ nonisolated enum MessageStatus: Hashable {
     case failed
 }
 
-/// One renderable row in a conversation. Either a message bubble or a
-/// system-style event (member joined/left, profile changed, etc.).
+/// One renderable row in a conversation.
 struct TimelineItem: Identifiable, Hashable {
     enum Kind: Hashable {
         case message(record: AppMessageRecordFfi, status: MessageStatus)
-        case systemEvent(SystemEvent)
     }
 
     let id: String
@@ -23,18 +21,6 @@ struct TimelineItem: Identifiable, Hashable {
     let timestamp: UInt64
 
     var rowFrameKey: String { id }
-}
-
-/// System-rendered timeline events. We don't carry a full enum from the FFI
-/// for v1 — the only state-change event marmot-app exposes per-group is
-/// "the group record updated", so we project that into a small set of
-/// presentational variants the view can render.
-enum SystemEvent: Hashable {
-    case groupCreated
-    case groupRenamed(String)
-    case groupArchived
-    case groupUnarchived
-    case rosterChanged
 }
 
 nonisolated struct MessageClusterPresentation: Equatable, Hashable {
@@ -69,6 +55,24 @@ nonisolated struct MessageClusterPresentation: Equatable, Hashable {
     )
 }
 
+/// Adjacent rows usually share a calendar day. Use a half-open interval
+/// so midnight starts a new day even across daylight saving transitions.
+nonisolated struct TimelineDayLookup {
+    let calendar: Calendar
+    private var interval: DateInterval?
+
+    init(calendar: Calendar) {
+        self.calendar = calendar
+    }
+
+    mutating func start(for timestamp: UInt64) -> Date {
+        let date = Date(timeIntervalSince1970: TimeInterval(timestamp))
+        if let interval, date >= interval.start, date < interval.end { return interval.start }
+        interval = calendar.dateInterval(of: .day, for: date)
+        return interval?.start ?? calendar.startOfDay(for: date)
+    }
+}
+
 nonisolated enum MessageClusterProjection {
     static let maximumGap: UInt64 = 5 * 60
 
@@ -90,6 +94,7 @@ nonisolated enum MessageClusterProjection {
         var result: [String: MessageClusterPresentation] = [:]
         result.reserveCapacity(timeline.count)
         var previous: PreviousMessage?
+        var days = TimelineDayLookup(calendar: calendar)
 
         for item in timeline {
             guard case .message(let record, _) = item.kind,
@@ -103,8 +108,7 @@ nonisolated enum MessageClusterProjection {
             let outgoing = MessageOwnership.isMine(
                 direction: record.direction, sender: record.sender, myAccountId: myAccountId
             )
-            let date = Date(timeIntervalSince1970: TimeInterval(item.timestamp))
-            let day = calendar.startOfDay(for: date)
+            let day = days.start(for: item.timestamp)
             let continuesPrevious: Bool
             if let previous, historyImportBoundaries[item.id] == nil {
                 continuesPrevious = previous.sender == record.sender
@@ -201,18 +205,6 @@ extension TimelineItem {
             id: "msg:\(tempId)",
             kind: .message(record: record, status: .sending),
             timestamp: sortTimestamp(for: record)
-        )
-    }
-
-    static func systemEvent(
-        id: String,
-        event: SystemEvent,
-        timestamp: UInt64
-    ) -> TimelineItem {
-        TimelineItem(
-            id: "evt:\(id)",
-            kind: .systemEvent(event),
-            timestamp: timestamp
         )
     }
 }

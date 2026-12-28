@@ -84,6 +84,39 @@ struct ChatSplitSelectionTests {
         )
         #expect(
             ChatSplitSelection.detailIdentity(
+                showDevices: true,
+                showMediaLibrary: true,
+                showSettings: false,
+                showShareInDetail: false,
+                activeAccountIdHex: "acct-1",
+                selectedNavigationId: firstNav,
+                settingsDetailResetGeneration: 2
+            ) == .devices(resetGeneration: 2)
+        )
+        #expect(
+            ChatSplitSelection.detailIdentity(
+                showDevices: false,
+                showRelays: true,
+                showMediaLibrary: true,
+                showSettings: false,
+                showShareInDetail: false,
+                activeAccountIdHex: "acct-1",
+                selectedNavigationId: firstNav,
+                settingsDetailResetGeneration: 3
+            ) == .relays(resetGeneration: 3)
+        )
+        #expect(
+            ChatSplitSelection.detailIdentity(
+                showDevices: false,
+                showMediaLibrary: true,
+                showSettings: false,
+                showShareInDetail: false,
+                activeAccountIdHex: "acct-1",
+                selectedNavigationId: firstNav
+            ) == .mediaLibrary
+        )
+        #expect(
+            ChatSplitSelection.detailIdentity(
                 showDevices: false,
                 showSettings: false,
                 showShareInDetail: false,

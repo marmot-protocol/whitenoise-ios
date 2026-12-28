@@ -503,7 +503,7 @@ struct RecipientSearchTests {
 
         let directory = RecipientDirectory { _ in
             RecipientDirectoryReads(
-                chatList: { _ in [chatListRow(groupIdHex: "chat", title: "Chat")] },
+                chatList: { _ in [presentedRow(chatListRow(groupIdHex: "chat", title: "Chat"))] },
                 memberIdsPage: { _, groupIdsHex in
                     groupIdsHex.map {
                         AppGroupMemberIdsFfi(

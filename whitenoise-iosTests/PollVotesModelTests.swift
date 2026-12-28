@@ -139,36 +139,30 @@ struct PollVotesModelTests {
         let id = Self.pollA
         #expect(store.pollReprojectionRevision(for: id) == 0)
 
-        store.applyTimelineRecord(pollRecord(id: id, votes: [1, 0]))
+        store.show([pollRecord(id: id, votes: [1, 0])])
         let first = store.pollReprojectionRevision(for: id)
         #expect(first > 0)
 
-        // A window reload re-applies the unchanged row.
-        store.applyTimelineRecord(pollRecord(id: id, votes: [1, 0]))
+        store.show([pollRecord(id: id, votes: [1, 0])])
         #expect(store.pollReprojectionRevision(for: id) == first)
 
         // A new vote changes the tally.
-        store.applyTimelineRecord(pollRecord(id: id, votes: [1, 1]))
+        store.show([pollRecord(id: id, votes: [1, 1])])
         let afterVote = store.pollReprojectionRevision(for: id)
         #expect(afterVote > first)
 
-        // A live upsert counts even when the tally is unchanged (a re-vote).
-        store.applyTimelineRecord(pollRecord(id: id, votes: [1, 1]), trigger: .messageEditedOrReprojected)
-        let afterLive = store.pollReprojectionRevision(for: id)
-        #expect(afterLive > afterVote)
-
         // Deletion reprojects the row without a tally.
-        store.applyTimelineRecord(pollRecord(id: id, votes: nil, deleted: true))
+        store.show([pollRecord(id: id, votes: nil, deleted: true)])
         let afterDelete = store.pollReprojectionRevision(for: id)
-        #expect(afterDelete > afterLive)
+        #expect(afterDelete > afterVote)
 
-        store.removeTimelineRecord(messageIdHex: id)
+        store.show([])
         #expect(store.pollReprojectionRevision(for: id) > afterDelete)
     }
 
     @Test func nonPollRowsNeverGetARevision() {
         let store = TimelineStore(appState: nil, groupIdHex: Self.group)
-        store.applyTimelineRecord(pollRecord(id: Self.pollA, votes: nil, kind: MessageSemantics.kindChat))
+        store.show([pollRecord(id: Self.pollA, votes: nil, kind: MessageSemantics.kindChat)])
         #expect(store.pollReprojectionRevision(for: Self.pollA) == 0)
     }
 
@@ -344,8 +338,7 @@ struct PollVotesModelTests {
     /// A re-vote for the same option changes only the voter's `votedAt`: the
     /// window path sees an identical poll row and skips it, so the runtime
     /// projection event MDK emits for the response is what invalidates.
-    @Test(.marmotRuntimeConcurrencyLimit)
-    func aSameTallyReVoteInvalidatesThroughRuntimeEventsAfterTheWindowDeduplicatesIt() async throws {
+    @Test func aSameTallyReVoteInvalidatesThroughRuntimeEventsAfterTheWindowDeduplicatesIt() {
         let row = pollRecord(id: Self.pollA, votes: [2, 1])
         let store = TimelineStore(appState: nil, groupIdHex: Self.group)
         store.applyConversationWindowPage(TimelinePageFfi(messages: [row], hasMoreBefore: false, hasMoreAfter: false))
@@ -353,27 +346,19 @@ struct PollVotesModelTests {
         store.applyConversationWindowPage(TimelinePageFfi(messages: [row], hasMoreBefore: false, hasMoreAfter: false))
         #expect(store.pollReprojectionRevision(for: Self.pollA) == windowRevision)
 
-        try await withTestClient { client in
-            let state = AppState.test(client: client)
-            state.accountStore.accounts = [
-                AccountSummaryFfi(label: "alice", accountIdHex: Self.me, localSigning: true, signedOut: false, running: true)
-            ]
-            state.activeAccountRef = "alice"
-            state.setPhase(.ready)
-            let generation = try #require(state.runtimeEventsGeneration)
-            state.pollVotesInvalidation.begin(Self.watch)
+        let router = RuntimeEventRouter()
+        let host = RuntimeEventHostDouble()
+        router.pollVotesInvalidation.begin(Self.watch)
+        let reVote = MarmotEventFfi.projectionUpdated(update: projectionUpdate(
+            changes: [.upsert(trigger: .messageEditedOrReprojected, message: row)]))
+        router.handle(reVote, generation: 1, host: host)
+        #expect(router.pollVotesInvalidation.revision == 1)
+        router.handle(reVote, generation: 1, host: host)
+        #expect(router.pollVotesInvalidation.revision == 2)
 
-            let reVote = MarmotEventFfi.projectionUpdated(update: projectionUpdate(
-                changes: [.upsert(trigger: .messageEditedOrReprojected, message: row)]))
-            state.handleRuntimeEvent(reVote, generation: generation)
-            #expect(state.pollVotesInvalidation.revision == 1)
-            state.handleRuntimeEvent(reVote, generation: generation)
-            #expect(state.pollVotesInvalidation.revision == 2)
-
-            // Events from a replaced runtime are ignored.
-            state.handleRuntimeEvent(reVote, generation: generation - 1)
-            #expect(state.pollVotesInvalidation.revision == 2)
-        }
+        // Events from a replaced runtime are ignored.
+        router.handle(reVote, generation: 0, host: host)
+        #expect(router.pollVotesInvalidation.revision == 2)
     }
 
     // MARK: Avatars

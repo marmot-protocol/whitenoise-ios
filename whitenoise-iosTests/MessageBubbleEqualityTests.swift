@@ -59,6 +59,14 @@ import Testing
         #expect(unresolved == MessageBubble(record: record, status: .sent, mediaItems: [attachment()]))
     }
 
+    @Test func identifyingAnAttachmentRedraws() {
+        let record = message(id: hex("01"))
+        var identified = attachment()
+        identified.verifiedKind = .pdf
+        #expect(MessageBubble(record: record, status: .sent, mediaItems: [attachment()])
+            != MessageBubble(record: record, status: .sent, mediaItems: [identified]))
+    }
+
     @Test func largeAttachmentEqualityAndHashingUseContentTokenWithoutScanningMappedBytes() throws {
         // Above the 64 KiB inline-digest cutoff, payloads receive an O(1) identity token
         // so equality and hashing never scan or fault mapped bytes.

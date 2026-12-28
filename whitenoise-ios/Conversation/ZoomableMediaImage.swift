@@ -9,6 +9,7 @@ struct ZoomableMediaImage: UIViewRepresentable {
     let onZoomChanged: (Bool) -> Void
     var gifData: Data?
     var playbackID: UUID?
+    var gifRemainingFrames: Int?? = nil
     var onGIFCompletion: ((GiphyAnimatedImageUIView.PlaybackEnd) -> Void)?
 
     func makeUIView(context: Context) -> MediaImageScrollView {
@@ -21,7 +22,12 @@ struct ZoomableMediaImage: UIViewRepresentable {
         view.onTap = onTap
         view.onZoomChanged = onZoomChanged
         view.display(image)
-        view.displayGIF(data: gifData, id: playbackID, onCompletion: onGIFCompletion)
+        view.displayGIF(
+            data: gifData,
+            id: playbackID,
+            precomputedRemainingFrames: gifRemainingFrames,
+            onCompletion: onGIFCompletion
+        )
         if !isSelected { view.setZoomScale(1, animated: false) }
     }
 
@@ -54,12 +60,18 @@ final class MediaImageScrollView: WNZoomScrollView {
     func displayGIF(
         data: Data?,
         id: UUID?,
+        precomputedRemainingFrames: Int?? = nil,
         onCompletion: ((GiphyAnimatedImageUIView.PlaybackEnd) -> Void)? = nil
     ) {
         guard playbackID != id else { return }
         playbackID = id
         if let data, let id {
-            imageView.play(data: data, id: id, loopMode: .source) { [weak self] end in
+            imageView.play(
+                data: data,
+                id: id,
+                loopMode: .source,
+                precomputedRemainingFrames: precomputedRemainingFrames
+            ) { [weak self] end in
                 if end == .failed, let self, playbackID == id {
                     imageView.image = displayedImage
                 }

@@ -39,6 +39,7 @@ nonisolated struct GroupDetailsMarmotCalls: Sendable {
     var forgetGroupLocal: @MainActor (MarmotClient, _ accountRef: String, _ groupIdHex: String) async throws -> Bool
     /// Clears every decrypted media file after a local group reset; false if some remain.
     var clearResetMedia: @MainActor () async -> Bool
+    var groupManagementState: @MainActor (AppState, _ accountRef: String, _ groupIdHex: String) async throws -> GroupManagementStateFfi
     var deleteGroupLocal: @MainActor (AppState, _ accountRef: String, _ groupIdHex: String) async throws -> Bool
     var cancelLeave: @MainActor (
         MarmotClient, _ accountRef: String, _ groupIdHex: String
@@ -139,6 +140,12 @@ nonisolated struct GroupDetailsMarmotCalls: Sendable {
         },
         clearResetMedia: {
             await MessageMediaCache.purgeAllDecryptedMedia()
+        },
+        groupManagementState: { appState, accountRef, groupIdHex in
+            try await appState.currentMarmotClient().groupManagementState(
+                accountRef: accountRef,
+                groupIdHex: groupIdHex
+            )
         },
         deleteGroupLocal: { appState, accountRef, groupIdHex in
             try await appState.currentMarmotClient().deleteGroupLocal(accountRef: accountRef, groupIdHex: groupIdHex)

@@ -40,18 +40,17 @@ final class ConversationEditProjectionCache {
         return preparedSummaries[id]?.editCount ?? 0
     }
 
-    /// Mirrors an authoritative timeline row and returns every original message
-    /// id whose displayed body may have changed.
+    /// Mirrors an authoritative timeline row.
     func setRecord(
         _ record: AppMessageRecordFfi,
         invalidated: Bool,
         deleted: Bool
-    ) -> Set<String> {
-        var affected = removeStoredEdit(messageIdHex: record.messageIdHex)
+    ) {
+        removeStoredEdit(messageIdHex: record.messageIdHex)
         guard case .edit(let targetMessageIdHex) = MessageSemantics.classify(record),
               !record.messageIdHex.isEmpty,
               !targetMessageIdHex.isEmpty
-        else { return affected }
+        else { return }
 
         editsById[record.messageIdHex] = StoredEdit(
             record: record,
@@ -59,7 +58,6 @@ final class ConversationEditProjectionCache {
             isUsable: !invalidated && !deleted
         )
         editIdsByTarget[targetMessageIdHex, default: []].insert(record.messageIdHex)
-        affected.insert(targetMessageIdHex)
 
         // The overlay clears on ANY matching authoritative arrival. An
         // invalidated or deleted record is the authority saying the edit was
@@ -70,14 +68,12 @@ final class ConversationEditProjectionCache {
            optimistic.plaintext == record.plaintext {
             optimisticByTarget[targetMessageIdHex] = nil
         }
-        return affected
     }
 
-    @discardableResult
-    func removeRecord(messageIdHex: String) -> Set<String> {
+    func removeRecord(messageIdHex: String) {
         preparedIDs.remove(messageIdHex)
         preparedSummaries[messageIdHex] = nil
-        return removeStoredEdit(messageIdHex: messageIdHex)
+        removeStoredEdit(messageIdHex: messageIdHex)
     }
 
     func displayRecord(for base: AppMessageRecordFfi) -> AppMessageRecordFfi {
@@ -156,12 +152,11 @@ final class ConversationEditProjectionCache {
         return (edit.plaintext, edit.contentTokens)
     }
 
-    private func removeStoredEdit(messageIdHex: String) -> Set<String> {
-        guard let previous = editsById.removeValue(forKey: messageIdHex) else { return [] }
+    private func removeStoredEdit(messageIdHex: String) {
+        guard let previous = editsById.removeValue(forKey: messageIdHex) else { return }
         editIdsByTarget[previous.targetMessageIdHex]?.remove(messageIdHex)
         if editIdsByTarget[previous.targetMessageIdHex]?.isEmpty == true {
             editIdsByTarget[previous.targetMessageIdHex] = nil
         }
-        return [previous.targetMessageIdHex]
     }
 }

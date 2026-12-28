@@ -9,32 +9,39 @@ nonisolated enum GroupMemberOrdering {
 
     static func ordered(
         _ members: [GroupMemberDetailsFfi],
-        namesByMemberId: [String: String]
+        foldedNamesByMemberId: [String: String]
     ) -> [GroupMemberDetailsFfi] {
-        members.sorted { lhs, rhs in
-            if lhs.isSelf != rhs.isSelf { return lhs.isSelf }
-            if lhs.isAdmin != rhs.isAdmin { return lhs.isAdmin }
-            let lhsName = folded(namesByMemberId[lhs.memberIdHex] ?? "")
-            let rhsName = folded(namesByMemberId[rhs.memberIdHex] ?? "")
-            if lhsName != rhsName { return lhsName < rhsName }
-            return lhs.memberIdHex.lowercased() < rhs.memberIdHex.lowercased()
+        let keyed = members.map { member in
+            (
+                member: member,
+                foldedName: foldedNamesByMemberId[member.memberIdHex] ?? "",
+                lowerId: member.memberIdHex.lowercased()
+            )
         }
+        return keyed.sorted { lhs, rhs in
+            if lhs.member.isSelf != rhs.member.isSelf { return lhs.member.isSelf }
+            if lhs.member.isAdmin != rhs.member.isAdmin { return lhs.member.isAdmin }
+            if lhs.foldedName != rhs.foldedName { return lhs.foldedName < rhs.foldedName }
+            return lhs.lowerId < rhs.lowerId
+        }.map(\.member)
     }
 
-    /// Case- and diacritic-insensitive name filter, with an npub prefix match
-    /// so a pasted key fragment still finds its member.
+    /// Filter using precomputed folded display names and lowercased npubs so
+    /// keystrokes avoid re-folding every member on each character typed.
     static func filtered(
         _ members: [GroupMemberDetailsFfi],
         query: String,
-        namesByMemberId: [String: String]
+        foldedNamesByMemberId: [String: String],
+        lowercasedNpubByMemberId: [String: String]
     ) -> [GroupMemberDetailsFfi] {
         let needle = folded(query)
         guard !needle.isEmpty else { return members }
         return members.filter { member in
-            if folded(namesByMemberId[member.memberIdHex] ?? "").contains(needle) {
+            if (foldedNamesByMemberId[member.memberIdHex] ?? "").contains(needle) {
                 return true
             }
-            return member.npub.lowercased().hasPrefix(needle)
+            let lowerNpub = lowercasedNpubByMemberId[member.memberIdHex] ?? member.npub.lowercased()
+            return lowerNpub.hasPrefix(needle)
         }
     }
 
@@ -49,7 +56,7 @@ nonisolated enum GroupMemberOrdering {
         return Array(members.prefix(previewCount))
     }
 
-    private static func folded(_ value: String) -> String {
+    static func folded(_ value: String) -> String {
         value
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
@@ -63,7 +70,17 @@ nonisolated enum GroupMemberOrdering {
 final class GroupMemberListProjectionCache {
     struct Projection {
         let orderedMembers: [GroupMemberDetailsFfi]
-        let namesByMemberId: [String: String]
+        let foldedNamesByMemberId: [String: String]
+        let lowercasedNpubByMemberId: [String: String]
+
+        func filtered(query: String) -> [GroupMemberDetailsFfi] {
+            GroupMemberOrdering.filtered(
+                orderedMembers,
+                query: query,
+                foldedNamesByMemberId: foldedNamesByMemberId,
+                lowercasedNpubByMemberId: lowercasedNpubByMemberId
+            )
+        }
     }
 
     private var cachedMembers: [GroupMemberDetailsFfi]?
@@ -82,17 +99,22 @@ final class GroupMemberListProjectionCache {
             return cachedProjection
         }
 
-        var namesByMemberId: [String: String] = [:]
-        namesByMemberId.reserveCapacity(members.count)
+        var foldedNamesByMemberId: [String: String] = [:]
+        var lowercasedNpubByMemberId: [String: String] = [:]
+        foldedNamesByMemberId.reserveCapacity(members.count)
+        lowercasedNpubByMemberId.reserveCapacity(members.count)
         for member in members {
-            namesByMemberId[member.memberIdHex] = resolveName(member)
+            let name = resolveName(member)
+            foldedNamesByMemberId[member.memberIdHex] = GroupMemberOrdering.folded(name)
+            lowercasedNpubByMemberId[member.memberIdHex] = member.npub.lowercased()
         }
         let projection = Projection(
             orderedMembers: GroupMemberOrdering.ordered(
                 members,
-                namesByMemberId: namesByMemberId
+                foldedNamesByMemberId: foldedNamesByMemberId
             ),
-            namesByMemberId: namesByMemberId
+            foldedNamesByMemberId: foldedNamesByMemberId,
+            lowercasedNpubByMemberId: lowercasedNpubByMemberId
         )
         cachedMembers = members
         cachedProfileGeneration = profileGeneration

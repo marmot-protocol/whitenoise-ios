@@ -222,7 +222,7 @@ private final class RecipientReadsStub: Sendable {
                 }
                 await gate?.pause()
                 if fails { throw StubReadError.failed }
-                return self.rows[accountRef] ?? []
+                return (self.rows[accountRef] ?? []).map { presentedRow($0) }
             },
             memberIdsPage: { _, groupIdsHex in
                 if self.failsMemberPages { throw StubReadError.failed }

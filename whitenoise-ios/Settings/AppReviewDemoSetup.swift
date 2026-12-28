@@ -5,12 +5,23 @@ import Observation
 struct AppReviewDemoCheckpoint: Codable, Equatable {
     let originalAccountRef: String
     let originalAccountIdHex: String
-    let initialAccountRefs: [String]
     var johnnyAccountRef: String?
     var johnnyAccountIdHex: String?
+    /// Set when setup saves a Johnny it created. Older versions could save a
+    /// profile the user had added instead, and left this out.
+    var createdJohnny: Bool?
     var johnnyProfilePublished = false
     var groupIdHex: String?
     var completed = false
+
+    /// Johnny from an earlier run, or nil if he has yet to be created.
+    func savedJohnny(in accounts: [AccountSummaryFfi]) throws -> AccountSummaryFfi? {
+        guard let johnnyAccountRef else { return nil }
+        guard let johnny = accounts.first(where: { $0.label == johnnyAccountRef }),
+              johnnyAccountIdHex == nil || johnnyAccountIdHex == johnny.accountIdHex
+        else { throw AppReviewDemoCoordinator.DemoError.demoProfileMissing }
+        return johnny
+    }
 }
 
 @MainActor
@@ -19,9 +30,14 @@ struct AppReviewDemoCheckpointStore {
 
     let defaults: UserDefaults
 
+    /// The saved setup, unless it's unfinished and its Johnny may be the
+    /// user's own profile.
     func load() -> AppReviewDemoCheckpoint? {
-        guard let data = defaults.data(forKey: Self.storageKey) else { return nil }
-        return try? JSONDecoder().decode(AppReviewDemoCheckpoint.self, from: data)
+        guard let data = defaults.data(forKey: Self.storageKey),
+              let checkpoint = try? JSONDecoder().decode(AppReviewDemoCheckpoint.self, from: data),
+              checkpoint.completed || checkpoint.johnnyAccountRef == nil || checkpoint.createdJohnny == true
+        else { return nil }
+        return checkpoint
     }
 
     func save(_ checkpoint: AppReviewDemoCheckpoint) throws {
@@ -75,11 +91,10 @@ final class AppReviewDemoCoordinator {
         case ready(groupIdHex: String, accountRef: String)
     }
 
-    private enum DemoError: LocalizedError {
+    enum DemoError: LocalizedError {
         case unavailable
         case originalProfileMissing
         case demoProfileMissing
-        case ambiguousCreatedProfile
         case setupRecoveryRequired
         case setupTimedOut
         case invitationTimedOut
@@ -93,8 +108,6 @@ final class AppReviewDemoCoordinator {
                 L10n.string("The original profile is no longer available. Clear the saved demo setup and try again.")
             case .demoProfileMissing:
                 L10n.string("Johnny’s saved demo profile is no longer available. Clear the saved demo setup and try again.")
-            case .ambiguousCreatedProfile:
-                L10n.string("The demo profile could not be identified safely. Clear the saved demo setup and try again.")
             case .setupRecoveryRequired:
                 L10n.string("A profile needs account-setup recovery before the demo can continue.")
             case .setupTimedOut:
@@ -183,8 +196,7 @@ final class AppReviewDemoCoordinator {
 
         var checkpoint = checkpointStore.load() ?? AppReviewDemoCheckpoint(
             originalAccountRef: active.label,
-            originalAccountIdHex: active.accountIdHex,
-            initialAccountRefs: appState.accounts.map(\.label)
+            originalAccountIdHex: active.accountIdHex
         )
         do {
             try checkpointStore.save(checkpoint)
@@ -381,36 +393,17 @@ final class AppReviewDemoCoordinator {
         appState: AppState,
         store: AppReviewDemoCheckpointStore
     ) async throws -> AccountSummaryFfi {
-        let client = try appState.currentMarmotClient()
-        let accounts = try await client.listAccounts()
-        let johnny: AccountSummaryFfi
+        let accounts = try await appState.currentMarmotClient().listAccounts()
+        if let johnny = try checkpoint.savedJohnny(in: accounts) { return johnny }
 
-        if let johnnyAccountRef = checkpoint.johnnyAccountRef {
-            guard let existing = accounts.first(where: { $0.label == johnnyAccountRef }) else {
-                throw DemoError.demoProfileMissing
-            }
-            johnny = existing
-        } else {
-            let candidates = accounts.filter { !checkpoint.initialAccountRefs.contains($0.label) }
-            if candidates.count == 1, let existing = candidates.first {
-                johnny = existing
-            } else if candidates.isEmpty {
-                status = .running(.creatingJohnny)
-                let creation = try await createJohnnyWhenReady(appState: appState)
-                johnny = creation.account
-            } else {
-                throw DemoError.ambiguousCreatedProfile
-            }
-            checkpoint.johnnyAccountRef = johnny.label
-            checkpoint.johnnyAccountIdHex = johnny.accountIdHex
-            try store.save(checkpoint)
-        }
-
-        guard checkpoint.johnnyAccountIdHex == nil
-                || checkpoint.johnnyAccountIdHex == johnny.accountIdHex
-        else { throw DemoError.ambiguousCreatedProfile }
+        // Creation can be interrupted before it is saved. Looking for that
+        // profile could find one of the user's, so the setup makes another.
+        status = .running(.creatingJohnny)
+        let johnny = try await createJohnnyWhenReady(appState: appState).account
+        checkpoint.johnnyAccountRef = johnny.label
         checkpoint.johnnyAccountIdHex = johnny.accountIdHex
-
+        checkpoint.createdJohnny = true
+        try store.save(checkpoint)
         return johnny
     }
 

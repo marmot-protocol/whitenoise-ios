@@ -11,7 +11,7 @@ final class ChatListViewport {
     private struct Pending {
         let groupId: String?
         let offset: CGFloat
-        let sequence: UInt64
+        var sequence: UInt64
         var retainedMinY: CGFloat?
         /// Set when the container lays out only the rows around its viewport.
         var lazy: LazyRestoration?
@@ -19,7 +19,7 @@ final class ChatListViewport {
     /// What finding the pending row takes once a lazy container has dropped it.
     private struct LazyRestoration {
         /// Row positions in the replacement.
-        let order: [String: Int]
+        var order: [String: Int]
         /// The viewport's offset before it was first moved toward the row.
         let startOffset: CGFloat
         /// Where the viewport was last put; anything beyond it is the reader's own scrolling.
@@ -58,7 +58,9 @@ final class ChatListViewport {
     }
 
     func endProgrammaticScroll(_ token: UUID) {
-        if programmaticScroll == token { programmaticScroll = nil }
+        guard programmaticScroll == token else { return }
+        programmaticScroll = nil
+        reportRowsOnScreen()
     }
     private var topRequested = false
 
@@ -80,7 +82,7 @@ final class ChatListViewport {
             ancestor = current.superview
         }
         // A lazy restoration for a window that has since been replaced can no longer be met.
-        if let pending, pending.lazy != nil, view.sequence > pending.sequence { self.pending = nil }
+        if let pending, pending.lazy != nil, view.sequence > pending.sequence { finishRestoration() }
         restoreIfReady(from: view)
         searchForPendingRowIfDropped(seenFrom: view)
     }
@@ -115,13 +117,15 @@ final class ChatListViewport {
         return frame.isEmpty ? nil : frame
     }
 
-    private func visibleRows() -> [(id: String, offset: CGFloat, height: CGFloat)] {
+    /// While another screen covers the list, its rows are still laid out but in no window.
+    private func visibleRows(evenIfCovered: Bool = false) -> [(id: String, offset: CGFloat, height: CGFloat)] {
         pruneDeadRows()
         guard let scrollView else { return [] }
         let top = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
         let bottom = scrollView.contentOffset.y + scrollView.bounds.height - scrollView.adjustedContentInset.bottom
         return rows.compactMap { id, row in
-            guard let view = row.view, view.window != nil else { return nil }
+            guard let view = row.view,
+                  evenIfCovered ? view.isDescendant(of: scrollView) : view.window != nil else { return nil }
             let rect = view.convert(view.bounds, to: scrollView)
             guard rect.maxY > top, rect.minY < bottom else { return nil }
             return (id, rect.minY - top, rect.height)
@@ -134,11 +138,12 @@ final class ChatListViewport {
 
     /// The row nearest the middle of the viewport. A lazy container keeps the
     /// rows around its viewport, so this one best survives an estimated move.
-    private func middleRow() -> (id: String, offset: CGFloat)? {
+    /// A row that an earlier window has dropped can still be on screen.
+    private func middleRow(of rowIDs: [String]) -> (id: String, offset: CGFloat)? {
         guard let scrollView else { return nil }
         let middle = (scrollView.bounds.height - scrollView.adjustedContentInset.top
             - scrollView.adjustedContentInset.bottom) / 2
-        return visibleRows().min {
+        return visibleRows(evenIfCovered: true).filter { rowIDs.contains($0.id) }.min {
             abs($0.offset + $0.height / 2 - middle) < abs($1.offset + $1.height / 2 - middle)
         }.map { ($0.id, $0.offset) }
     }
@@ -148,6 +153,35 @@ final class ChatListViewport {
     }
 
     func cancelRestoration() { pending = nil }
+
+    /// Whether the reader's row still has to be put back. Until then, what is on screen is not the reader's place.
+    var isRestoringPlace: Bool { pending != nil }
+
+    /// Gets the rows on screen, judged from their own frames. SwiftUI can still count rows that only passed by, or report
+    /// them once they are gone.
+    var didShowRows: ((Set<String>) -> Void)?
+    private var isReportScheduled = false
+
+    /// Call when a row may have come on screen. While the app itself moves the list, back to the reader's row or to another
+    /// message, nothing is reported. The rows that are on screen after that are.
+    func reportRowsOnScreen() {
+        guard didShowRows != nil, !isReportScheduled else { return }
+        isReportScheduled = true
+        // Rows register one at a time during a layout pass, so which ones are on screen is only known after it.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            isReportScheduled = false
+            guard pending == nil, programmaticScroll == nil else { return }
+            let visible = Set(visibleRows().map(\.id))
+            if !visible.isEmpty { didShowRows?(visible) }
+        }
+    }
+
+    private func finishRestoration() {
+        guard pending != nil else { return }
+        pending = nil
+        reportRowsOnScreen()
+    }
 
     /// `lazyRowIDs` is the outgoing window's rows, in order, when the container
     /// lays out only the rows around its viewport.
@@ -162,11 +196,16 @@ final class ChatListViewport {
             Dictionary(snapshot.messages.enumerated().map { (displayID($1.timeline.messageIdHex), $0) },
                        uniquingKeysWith: { first, _ in first })
         }
+        // Until the pending row is back in its place, what is on screen is not the reader's.
+        if let order, let id = pending?.groupId, pending?.lazy != nil, order[id] != nil {
+            pending?.lazy?.order = order
+            return
+        }
         let anchor: ChatListAnchorOutcomeFfi
         switch snapshot.anchor.kind {
         case .recoveredNext, .recoveredPrevious: anchor = .recovered(groupIdHex: id, index: index)
         default:
-            let visible = lazyRowIDs == nil ? visibleRow() : middleRow()
+            let visible = if let lazyRowIDs { middleRow(of: lazyRowIDs) } else { visibleRow() }
             if let visible, snapshot.messages.contains(where: { displayID($0.timeline.messageIdHex) == visible.id }) {
                 anchor = .retained(groupIdHex: visible.id, index: index)
             } else {
@@ -190,8 +229,13 @@ final class ChatListViewport {
     /// could be restored. Moving the viewport by their estimated height keeps
     /// the row laid out; `restoreIfReady` then corrects the estimate. Call once
     /// the replacement's rows are in the model and before they render, so the
-    /// container lays out the new rows at the new offset in one pass.
-    func followPendingRow() {
+    /// container lays out the new rows at the new offset in one pass. The same
+    /// rows can get a new `sequence` before that; they still hold the pending row.
+    func followPendingRow(in sequence: UInt64) {
+        if let pending, pending.sequence != sequence {
+            self.pending?.sequence = sequence
+            self.pending?.lazy?.isSearchScheduled = false
+        }
         guard var pending, var lazy = pending.lazy, lazy.estimatedMove != 0, let scrollView else { return }
         let offset = lazy.place(at: lazy.startOffset + lazy.estimatedMove, from: scrollView.contentOffset.y)
         lazy.estimatedMove = 0
@@ -231,8 +275,10 @@ final class ChatListViewport {
             restoreIfReady(from: row)
             return
         }
+        // Like restoring, this waits while another screen covers the list.
+        guard scrollView.window != nil else { return }
         guard lazy.searches < Self.maximumRowSearches, let target = lazy.order[id] else {
-            self.pending = nil
+            finishRestoration()
             return
         }
         let laidOut = rows.compactMap { rowID, row -> (index: Int, minY: CGFloat)? in
@@ -241,7 +287,7 @@ final class ChatListViewport {
             return (index, view.convert(view.bounds, to: scrollView).minY)
         }
         guard let nearest = laidOut.min(by: { abs($0.index - target) < abs($1.index - target) }) else {
-            self.pending = nil
+            finishRestoration()
             return
         }
         let estimatedMinY = nearest.minY + Self.estimatedHeight(
@@ -263,7 +309,7 @@ final class ChatListViewport {
         let retainedRow: ChatListAnchorView? = if case .retained(let id, _) = anchor,
                                                   let view = rows[id]?.view, view.groupId == id { view } else { nil }
         guard retainedRow != nil || !Self.isUserScrolling(scrollView) else {
-            pending = nil
+            finishRestoration()
             return
         }
         let visible = visibleRow()
@@ -302,6 +348,8 @@ final class ChatListViewport {
               let scrollView, view.window != nil else { return }
         isRestoring = true
         defer { isRestoring = false }
+        // From here on, what is on screen is the reader's place again.
+        finishRestoration()
         if Self.isUserScrolling(scrollView) {
             if let previousMinY = pending.retainedMinY {
                 let delta = view.convert(view.bounds, to: scrollView).minY - previousMinY
@@ -312,7 +360,6 @@ final class ChatListViewport {
                     scrollView.contentOffset.y += delta
                 }
             }
-            self.pending = nil
             return
         }
         let insets = scrollView.adjustedContentInset
@@ -325,7 +372,6 @@ final class ChatListViewport {
         }
         let maximum = max(-insets.top, scrollView.contentSize.height - scrollView.bounds.height + insets.bottom)
         scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: min(maximum, max(-insets.top, target))), animated: false)
-        self.pending = nil
     }
 
     private static func isUserScrolling(_ scrollView: UIScrollView) -> Bool {

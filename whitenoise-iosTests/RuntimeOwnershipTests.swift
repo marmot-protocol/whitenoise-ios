@@ -59,7 +59,7 @@ private actor ScriptedRuntimeFactory {
 
 @MainActor
 private func runtimeOwnershipDeniedNotifications() -> AppNotifications {
-    AppNotifications(
+    AppNotifications.test(
         requestAuthorizationHandler: { false },
         authorizationStatusProvider: { .denied },
         remoteNotificationRegistrar: {}
@@ -349,7 +349,7 @@ struct RuntimeOwnershipTests {
         let promptStarted = TestLatch()
         let promptAnswered = TestLatch()
         let promptCancelled = TestLatch()
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: {
                 promptStarted.signal()
                 try await withTaskCancellationHandler {
@@ -408,6 +408,89 @@ struct RuntimeOwnershipTests {
         await appState.startRuntimeSuspension().value
     }
 
+    /// Suspension can close the runtime under the send itself, or under the
+    /// question of what became of a send that had just failed.
+    @Test(arguments: [false, true])
+    func aSendCutOffBySuspensionIsSettledByTheRebuiltRuntime(whileAsking: Bool) async throws {
+        let appState = try TestRuntimeScope.own(AppState.test(
+            client: TestRuntimeScope.own(MarmotClient.testClient(), ownsRoot: true),
+            notifications: runtimeOwnershipDeniedNotifications(),
+            accountDefaults: IsolatedAccountDefaults.make()
+        ))
+        await appState.bootstrap()
+        _ = try await appState.createIdentity()
+        let timeline = TimelineStore(appState: appState, groupIdHex: hex("aa"))
+        let marmot = ComposerMarmotDouble()
+        let composer = ComposerModel(
+            appState: appState, groupIdHex: hex("aa"), timelineStore: timeline, marmotCalls: marmot.calls)
+        composer.canSendMessages = { true }
+        let cutOff = TestLatch()
+        func suspend() async {
+            await appState.startRuntimeSuspension().value
+            cutOff.signal()
+        }
+        marmot.sendText = { _, _, _, _ in
+            if !whileAsking { await suspend() }
+            throw ForegroundRuntimeMutationError.runtimeUnavailable
+        }
+        // Like the live read: no runtime, no answer. MDK never admitted the send.
+        marmot.localSendStatus = { _, _, _ in
+            if !cutOff.isSignalled { await suspend() }
+            _ = try appState.currentMarmotClient()
+            return nil
+        }
+
+        let send = Task { await composer.send("cut off") }
+        try await cutOff.wait()
+        await appState.startForegroundActivation().value
+        await send.value
+
+        let row = try #require(timeline.timeline.first)
+        #expect(timeline.failedTransientRecord(rowId: row.id) != nil)
+
+        await appState.startRuntimeSuspension().value
+    }
+
+    /// MDK stopped waiting for its worker, which may still take the send. Once
+    /// that runtime is gone, MDK's answer is final.
+    @Test func aSendMDKMayStillTakeIsSettledWhenTheChatReconnectsToANewRuntime() async throws {
+        let appState = try TestRuntimeScope.own(AppState.test(
+            client: TestRuntimeScope.own(MarmotClient.testClient(), ownsRoot: true),
+            notifications: runtimeOwnershipDeniedNotifications(),
+            accountDefaults: IsolatedAccountDefaults.make()
+        ))
+        await appState.bootstrap()
+        let account = try await appState.createIdentity()
+        let groupID = try await appState.currentMarmotClient().createGroupWithOptionsDetailed(
+            accountRef: account.label, name: "Chat", memberRefs: [],
+            options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+        ).requireCreated().groupIdHex
+        let marmot = ComposerMarmotDouble()
+        marmot.sendText = { _, _, _, _ in throw MarmotKitError.AccountWorkerResponseTimedOut }
+        var questions = 0
+        marmot.localSendStatus = { _, _, _ in questions += 1; return nil }
+        let chat = ConversationViewModel(
+            appState: appState, group: group(name: "Chat", id: groupID), composerMarmotCalls: marmot.calls)
+        chat.composer.canSendMessages = { true }
+        func hasFailed() throws -> Bool {
+            let row = try #require(chat.timelineStore.timeline.first)
+            return chat.timelineStore.failedTransientRecord(rowId: row.id) != nil
+        }
+
+        await chat.composer.send("slow")
+        await chat.start()
+        try await eventually { questions == 2 }
+        #expect(try !hasFailed())
+
+        await appState.startRuntimeSuspension().value
+        await appState.startForegroundActivation().value
+        await chat.start()
+        try await eventually { questions == 3 }
+        #expect(try hasFailed())
+
+        await appState.startRuntimeSuspension().value
+    }
+
     @Test func runtimeLeaseRejectsASecondOwnerUntilTheFinalHandleDrops() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("MarmotLeaseTests-\(UUID().uuidString)", isDirectory: true)
@@ -443,31 +526,58 @@ struct RuntimeOwnershipTests {
         try await replacement.shutdownAndClose()
     }
 
-    @Test func notificationActionContentionFailsImmediatelyAndReleasesSuspensionGate() async throws {
+    /// The notification extension usually has the database open only for a moment.
+    @Test func notificationActionWaitsUntilTheDatabaseIsFree() async throws {
         var initialClient: MarmotClient? = try TestRuntimeScope.own(
             MarmotClient.testClient(), ownsRoot: true, retainingClient: false)
+        let rootPath = try #require(initialClient?.rootPath)
+        let relayUrls = try #require(initialClient?.relayUrls)
+        let attempts = Mutex(0)
         let appState = AppState.test(
             client: initialClient,
             notifications: runtimeOwnershipDeniedNotifications(),
-            runtimeClientFactory: { _, _, _, _ in
-                throw MarmotKitError.RuntimeBusy
-            }
+            runtimeClientFactory: { _, _, cursorPersistence, telemetryConfig in
+                guard attempts.withLock({ $0 += 1; return $0 }) > 3 else { throw MarmotKitError.RuntimeBusy }
+                return try TestRuntimeScope.own(
+                    MarmotClient(
+                        rootPath: rootPath, relayUrls: relayUrls,
+                        cursorPersistence: cursorPersistence, telemetryConfig: telemetryConfig),
+                    ownsRoot: false, retainingClient: false)
+            },
+            runtimeRetrySleeper: AppStateTestResources.immediateRetry
         )
         initialClient = nil
         appState.setAppSceneActive(true)
         await appState.bootstrap()
         await appState.startRuntimeSuspension().value
 
-        do {
-            _ = try await appState.runtimeLifecycle.startRuntimeForNotificationAction(actionID: UUID())
-            Issue.record("Expected notification action contention to fall back")
-        } catch let error as NotificationActionError {
-            guard case .runtimeUnavailable = error else {
-                Issue.record("Unexpected notification action error")
-                return
-            }
-        }
+        let lease = try await appState.runtimeLifecycle.startRuntimeForNotificationAction(actionID: UUID())
+        #expect(lease.ownsEphemeralRuntime)
+        #expect(attempts.withLock { $0 } == 4)
+        await appState.runtimeLifecycle.suspendRuntimeAfterNotificationAction(lease)
+    }
 
+    @Test func notificationActionStopsWaitingForTheDatabaseWhenItsTimeIsUp() async throws {
+        var initialClient: MarmotClient? = try TestRuntimeScope.own(
+            MarmotClient.testClient(), ownsRoot: true, retainingClient: false)
+        let sleeper = ControlledSleeper()
+        let appState = AppState.test(
+            client: initialClient,
+            notifications: runtimeOwnershipDeniedNotifications(),
+            runtimeClientFactory: { _, _, _, _ in throw MarmotKitError.RuntimeBusy },
+            runtimeRetrySleeper: { try await sleeper.sleep($0) }
+        )
+        initialClient = nil
+        appState.setAppSceneActive(true)
+        await appState.bootstrap()
+        await appState.startRuntimeSuspension().value
+
+        let actionID = UUID()
+        let start = Task { try await appState.runtimeLifecycle.startRuntimeForNotificationAction(actionID: actionID) }
+        try await eventually { sleeper.sleepingCount == 1 }
+        start.cancel()
+
+        await #expect(throws: NotificationActionError.runtimeUnavailable) { _ = try await start.value }
         #expect(!appState.runtimeLifecycle.isRuntimeSuspendingNow)
         #expect(appState.client == nil)
         #expect(appState.runtimeSuspendedForBackground)
@@ -545,7 +655,7 @@ struct RuntimeOwnershipTests {
         //    AND posts a local failure notification (not a windowless toast).
         var coldFactoryCalls = 0
         var scheduledFailureTitles: [String] = []
-        let coldNotifications = AppNotifications(
+        let coldNotifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .authorized },
             remoteNotificationRegistrar: {},
@@ -939,7 +1049,7 @@ struct RuntimeOwnershipTests {
         await seedState.startRuntimeSuspension().value
 
         var recordedBadges: [Int] = []
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .authorized },
             remoteNotificationRegistrar: {},
@@ -1014,7 +1124,7 @@ struct RuntimeOwnershipTests {
         let drainEntered = TestLatch()
         let drainRelease = TestLatch()
         var scheduledFailureTitles: [String] = []
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .authorized },
             remoteNotificationRegistrar: {},
@@ -1493,7 +1603,7 @@ struct RuntimeOwnershipTests {
         let relayUrls = try #require(initialClient?.relayUrls)
         var leasedEphemeral: MarmotClient?
         var scheduledFailureTitles: [String] = []
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .authorized },
             remoteNotificationRegistrar: {},
@@ -1674,7 +1784,7 @@ struct RuntimeOwnershipTests {
 
         var scheduledFailureTitles: [String] = []
         let removedDeliveredIDs = Mutex<[[String]]>([])
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .authorized },
             remoteNotificationRegistrar: {},
@@ -1728,8 +1838,14 @@ struct RuntimeOwnershipTests {
 
         // 2. A rejected reply (and any background action) dispatches immediately
         //    through the delegate path before any scene phase or bootstrap.
-        await notifications.dispatchActionResponse(.rejectedReply(route))
+        let tooLong = String(repeating: "x", count: ContentSanitizer.maxMessageLength + 1)
+        await notifications.dispatchActionResponse(try #require(NotificationActionRouting.operation(
+            actionIdentifier: NotificationActionCategory.replyActionIdentifier, userText: tooLong, route: route)))
         #expect(scheduledFailureTitles.count == 1)
+        // Neither does a reply that iOS leaves no time for.
+        await coldAppState.performNotificationAction(
+            .reply(route, text: "no time left"), backgroundBatchCutoff: .now - .seconds(1))
+        #expect(scheduledFailureTitles.count == 2)
         #expect(constructedModes.isEmpty)
 
         // 3. A reply action dispatches immediately on a cold UI-less launch via
@@ -1753,6 +1869,11 @@ struct RuntimeOwnershipTests {
         #expect(coldAppState.pendingChatId == created.groupIdHex)
         #expect(coldAppState.client?.cursorPersistence == .advance)
         #expect(constructedModes == [.frozen, .advance])
+
+        // 5. The chat opens with what wasn't sent.
+        let draft = await coldAppState.conversationDraftStore.snapshot(
+            accountRef: account.label, groupIdHex: created.groupIdHex)
+        #expect(draft?.canonicalText == "\(tooLong)\nno time left")
 
         await coldAppState.startRuntimeSuspension().value
     }
@@ -1896,6 +2017,68 @@ struct RuntimeOwnershipTests {
         #expect(suspensionFinished)
     }
 
+    /// iOS can end the app while a reply still waits for the one before it.
+    @Test func aReplyIsKeptBeforeItsTurn() async throws {
+        let seedClient = try TestRuntimeScope.own(
+            MarmotClient.testClient(), ownsRoot: true, retainingClient: false)
+        let rootPath = seedClient.rootPath
+        let relayUrls = seedClient.relayUrls
+        let seedState = AppState.test(
+            client: seedClient,
+            notifications: runtimeOwnershipDeniedNotifications(),
+            accountDefaults: IsolatedAccountDefaults.make()
+        )
+        seedState.setAppSceneActive(true)
+        await seedState.bootstrap()
+        let account = try await seedState.createIdentity()
+        let groupIdHex = try await seedClient.createGroupWithOptionsDetailed(
+            accountRef: account.label, name: "Queued replies", memberRefs: [],
+            options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+        ).requireCreated().groupIdHex
+        await seedState.startRuntimeSuspension().value
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let draftFile = directory.appendingPathComponent("drafts.json")
+        let isOpening = TestLatch()
+        let mayOpen = TestLatch()
+        defer { mayOpen.signal() }
+        let notifications = AppNotifications.test(notificationRequestScheduler: { _ in })
+        let appState = AppState.test(
+            notifications: notifications,
+            conversationDraftStore: ConversationDraftStore(legacyFileURL: draftFile),
+            runtimeClientFactory: { _, _, _, _ in
+                isOpening.signal()
+                await mayOpen.hold()
+                throw NotificationActionError.runtimeUnavailable
+            }
+        )
+        notifications.configure(appState: appState)
+        let route = LocalNotificationRoute(
+            accountRef: account.label, groupIdHex: groupIdHex, notificationKey: "queued", messageIdHex: nil)
+        let first = Task { await notifications.dispatchActionResponse(.reply(route, text: "first")) }
+        try await isOpening.wait()
+        let isQueued = TestLatch()
+        let second = Task {
+            // Accepting a response doesn't suspend before it is queued.
+            isQueued.signal()
+            await notifications.dispatchActionResponse(.reply(route, text: "second"))
+        }
+        try await isQueued.wait()
+
+        let relaunched = AppState.test(
+            client: try TestRuntimeScope.own(
+                MarmotClient(rootPath: rootPath, relayUrls: relayUrls), ownsRoot: false, retainingClient: false),
+            conversationDraftStore: ConversationDraftStore(legacyFileURL: draftFile))
+        relaunched.setPhase(.ready)
+        #expect(await relaunched.conversationDraftStore.snapshot(
+            accountRef: account.label, groupIdHex: groupIdHex)?.canonicalText == "first\nsecond")
+
+        mayOpen.signal()
+        await first.value
+        await second.value
+    }
+
     @Test func queuedColdLaunchNotificationActionsShareBatchCutoffAndResetWhenQueueDrains() async throws {
         // Seed an account + group so real queued `.reply` operations execute
         // end-to-end through `AppNotifications`' serial action queue.
@@ -1921,7 +2104,7 @@ struct RuntimeOwnershipTests {
 
         var fakeNow = ContinuousClock.now
         var scheduledFailureTitles: [String] = []
-        let notifications = AppNotifications(
+        let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .authorized },
             remoteNotificationRegistrar: {},

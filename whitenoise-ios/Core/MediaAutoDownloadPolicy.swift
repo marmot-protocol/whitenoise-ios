@@ -201,7 +201,6 @@ final class MediaAutoDownloadStore {
 
     var isLockdownModeEnabled: Bool { lockdownMode.isEnabled }
     var isRestrictedByLockdownMode: Bool { lockdownMode.attachmentScope == .off }
-    var lockdownAvatarScope: MediaAutoLoadScope { lockdownMode.avatarScope }
     var lockdownAttachmentScope: MediaAutoLoadScope { lockdownMode.attachmentScope }
     var needsMDKTrustedSendersSync: Bool {
         lockdownMode.avatarScope == .contacts
@@ -286,7 +285,7 @@ final class MediaAutoDownloadStore {
 
     func apply(_ reading: MediaConnectivityState.Reading) {
         switch connectivity.apply(reading) {
-        case .stale:
+        case .stale, .unchanged:
             return
         case .applied:
             break
@@ -380,12 +379,15 @@ final class MediaAutoDownloadStore {
 
     private static let lockdownBaselinePrefix = "media.lockdownFetchBaseline:"
 
-    private static func lockdownBaselineKey(accountIdHex: String) -> String {
+    static func lockdownBaselineKey(accountIdHex: String) -> String {
         "\(lockdownBaselinePrefix)\(accountIdHex.lowercased())"
     }
 
-    func clearLockdownBaseline(accountID: String) {
-        defaults.removeObject(forKey: Self.lockdownBaselineKey(accountIdHex: accountID))
+    /// Forgets a removed profile's download choices.
+    static func clear(accountIdHex: String, defaults: UserDefaults) {
+        guard !accountIdHex.isEmpty else { return }
+        defaults.removeObject(forKey: storageKey(accountIdHex: accountIdHex))
+        defaults.removeObject(forKey: lockdownBaselineKey(accountIdHex: accountIdHex))
     }
 
     func clearAllLockdownBaselines() {
@@ -556,7 +558,7 @@ final class MediaAutoDownloadStore {
 
     func didApplyAutomaticFetchPolicy(accountID: String, clearsBaseline: Bool) {
         guard clearsBaseline else { return }
-        clearLockdownBaseline(accountID: accountID)
+        defaults.removeObject(forKey: Self.lockdownBaselineKey(accountIdHex: accountID))
     }
 
     /// Whether automatic downloads of `type` can fire for at least some senders
@@ -590,6 +592,7 @@ nonisolated struct MediaConnectivityState: Equatable {
 
     enum Outcome: Equatable {
         case stale
+        case unchanged
         case applied
         case restored
     }
@@ -607,6 +610,9 @@ nonisolated struct MediaConnectivityState: Equatable {
         let previous = latest
         if let previous, reading.generation <= previous.generation { return .stale }
         latest = reading
+        if let previous, previous.satisfied == reading.satisfied, previous.networks == reading.networks {
+            return .unchanged
+        }
         return reading.satisfied && previous?.satisfied == false ? .restored : .applied
     }
 }

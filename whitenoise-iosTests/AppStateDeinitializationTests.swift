@@ -18,7 +18,7 @@ final class AppStateDeinitializationTests: XCTestCase {
             withUnsafeCurrentTask { XCTAssertNil($0) }
             AppStateDeinitializationContext.$isReleasing.withValue(true) {
                 var state: AppState? = .test(
-                    notifications: AppNotifications(),
+                    notifications: AppNotifications.test(),
                     accountDefaults: IsolatedAccountDefaults.make(),
                     erasureDefaults: IsolatedAccountDefaults.make()
                 )

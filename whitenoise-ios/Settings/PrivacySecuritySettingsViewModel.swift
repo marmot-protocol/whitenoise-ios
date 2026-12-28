@@ -70,10 +70,6 @@ final class PrivacySecuritySettingsViewModel {
     /// account-scoped state before awaiting a *different* account's projection.
     private var loadedAccountRef: String?
 
-    var auditToggleDisabled: Bool {
-        actionGate.isRunning || auditSaving || auditSettings == nil
-    }
-
     var auditDeleteDisabled: Bool {
         actionGate.isRunning || auditDeleting || auditSaving
     }

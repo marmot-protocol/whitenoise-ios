@@ -2,6 +2,73 @@ import Foundation
 import Observation
 import MarmotKit
 
+/// Shared local-only search metadata for retained attachments across in-chat
+/// search, the account-wide Media & Files browser, and Chats search. Never
+/// triggers network fetches or attachment downloads.
+nonisolated enum AttachmentSearchMetadata {
+    static func categoryLabels(for kind: MediaAttachmentKind) -> [String] {
+        let candidates: [String]
+        switch kind {
+        case .image:
+            candidates = [
+                L10n.string("Photo"),
+                L10n.string("Photos"),
+                L10n.string("Image"),
+                L10n.string("Media"),
+                "Photo",
+                "Image",
+                "Media",
+            ]
+        case .video:
+            candidates = [
+                L10n.string("Video"),
+                L10n.string("Media"),
+                "Video",
+                "Media",
+            ]
+        case .audio:
+            candidates = [
+                L10n.string("Voice message"),
+                L10n.string("Voice"),
+                L10n.string("Audio"),
+                "Voice message",
+                "Voice",
+                "Audio",
+            ]
+        case .document, .unsupported:
+            candidates = [
+                L10n.string("Files"),
+                L10n.string("Documents"),
+                "File",
+                "Document",
+            ]
+        }
+        var seen = Set<String>()
+        return candidates.filter { !$0.isEmpty && seen.insert($0.localizedLowercase).inserted }
+    }
+
+    static func searchableLabels(for attachment: MessageMediaAttachment) -> [String] {
+        var labels: [String] = []
+        let fileName = attachment.fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !fileName.isEmpty {
+            labels.append(fileName)
+        }
+        let mediaType = attachment.mediaType.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !mediaType.isEmpty {
+            labels.append(mediaType)
+        }
+        labels.append(contentsOf: categoryLabels(for: attachment.kind))
+        return labels
+    }
+
+    static func matches(query: String, attachment: MessageMediaAttachment) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        guard attachment.rejectionKind == nil else { return false }
+        return searchableLabels(for: attachment).contains { $0.localizedStandardContains(trimmed) }
+    }
+}
+
 /// One searchable timeline row: the row's timeline id, its message id, and the
 /// budget-bounded plain-text haystack derived from the message body.
 nonisolated struct ConversationSearchEntry: Equatable {
@@ -139,7 +206,12 @@ final class ConversationSearchModel {
 
     private(set) var isActive = false
     private(set) var matches: [ConversationSearchMatch] = [] {
-        didSet { matchingItemIDs = Set(matches.map(\.itemId)) }
+        didSet {
+            let nextIDs = Set(matches.map(\.itemId))
+            if matchingItemIDs != nextIDs {
+                matchingItemIDs = nextIDs
+            }
+        }
     }
     private(set) var matchingItemIDs: Set<String> = []
     private(set) var currentIndex: Int?
@@ -163,7 +235,6 @@ final class ConversationSearchModel {
     @ObservationIgnored private var analyticsTicket: ProductAnalyticsRecorder.Ticket?
     @ObservationIgnored private var observedQuery = false
     @ObservationIgnored private var observedMatch = false
-    @ObservationIgnored private var searchFailed = false
 
     @ObservationIgnored private var scrollGeneration = 0
 
@@ -203,22 +274,21 @@ final class ConversationSearchModel {
         analyticsTicket = analytics?.ticket()
         observedQuery = false
         observedMatch = false
-        searchFailed = false
     }
 
     @discardableResult
     func end() -> Task<Void, Never>? {
         guard isActive else { return nil }
-        let outcome: ProductSearchOutcome = searchFailed ? .failure : (observedMatch ? .success : (observedQuery ? .empty : .cancelled))
+        let outcome: ProductSearchOutcome = observedMatch ? .success : (observedQuery ? .empty : .cancelled)
         let observation = analytics?.record(.search(outcome), ticket: analyticsTicket)
         analyticsTicket = nil
         isActive = false
-        nextPollDeadline = nil
-        query = ""
-        matches = []
-        currentIndex = nil
-        scrollRequest = nil
-        olderPageRequest = nil
+        if nextPollDeadline != nil { nextPollDeadline = nil }
+        if !query.isEmpty { query = "" }
+        if !matches.isEmpty { matches = [] }
+        if currentIndex != nil { currentIndex = nil }
+        if scrollRequest != nil { scrollRequest = nil }
+        if olderPageRequest != nil { olderPageRequest = nil }
         return observation
     }
 
@@ -288,10 +358,16 @@ final class ConversationSearchModel {
     private func refreshMatches() {
         guard isActive, hasQuery else { return }
         let anchorId = currentMatch?.itemId
-        matches = currentMatches()
+        let nextMatches = currentMatches()
+        if matches != nextMatches {
+            matches = nextMatches
+        }
         observedMatch = observedMatch || !matches.isEmpty
-        currentIndex = ConversationSearchEngine.reanchoredIndex(of: anchorId, in: matches)
+        let nextIndex = ConversationSearchEngine.reanchoredIndex(of: anchorId, in: matches)
             ?? ConversationSearchEngine.initialIndex(matchCount: matches.count)
+        if currentIndex != nextIndex {
+            currentIndex = nextIndex
+        }
     }
 
     func refreshAfterSearchableContentChange(allowScrollTo: (String) -> Bool = { _ in true }) {
@@ -335,26 +411,33 @@ final class ConversationSearchModel {
         await runOlderPagingStep(wrapIfExhausted: false)
     }
 
-    func notePagingFailure() { if isActive { searchFailed = true } }
-
     private func currentMatches() -> [ConversationSearchMatch] {
         guard hasQuery else {
-            nextPollDeadline = nil
+            if nextPollDeadline != nil { nextPollDeadline = nil }
             return []
         }
         let entries = entriesProvider()
         let now = Date.now
-        nextPollDeadline = entries.lazy.compactMap(\.poll).compactMap {
+        let nextDeadline = entries.lazy.compactMap(\.poll).compactMap {
             PollPresentation.deadlineRefresh(for: $0, now: now)
         }.min()
+        if nextPollDeadline != nextDeadline {
+            nextPollDeadline = nextDeadline
+        }
         return ConversationSearchEngine.matches(for: query, in: entries, now: now)
     }
 
     private func recomputeForQueryChange() {
         observedQuery = observedQuery || hasQuery
-        matches = currentMatches()
+        let nextMatches = currentMatches()
+        if matches != nextMatches {
+            matches = nextMatches
+        }
         observedMatch = observedMatch || !matches.isEmpty
-        currentIndex = ConversationSearchEngine.initialIndex(matchCount: matches.count)
+        let nextIndex = ConversationSearchEngine.initialIndex(matchCount: matches.count)
+        if currentIndex != nextIndex {
+            currentIndex = nextIndex
+        }
         requestScrollToCurrentMatch()
     }
 

@@ -7,15 +7,18 @@ import AVFoundation
 import AVKit
 import UniformTypeIdentifiers
 
-private struct TimelineRowVisibleEnvironmentKey: EnvironmentKey {
-    static let defaultValue = true
+@Observable
+@MainActor
+final class TimelineRowVisibility {
+    // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
+    // https://github.com/swiftlang/swift/issues/88036
+    nonisolated deinit {}
+
+    var isVisible = false
 }
 
 extension EnvironmentValues {
-    var timelineRowIsVisible: Bool {
-        get { self[TimelineRowVisibleEnvironmentKey.self] }
-        set { self[TimelineRowVisibleEnvironmentKey.self] = newValue }
-    }
+    @Entry var timelineRowVisibility: TimelineRowVisibility?
 
     @Entry var mediaOpenIntent: MediaOpenIntent? = nil
 
@@ -381,6 +384,91 @@ nonisolated enum MessageBodyCollapsePresentation {
     static func shouldCollapse(_ text: String) -> Bool {
         snippet(text) != nil
     }
+
+    /// Count only as far as the collapsed excerpt, without joining the whole message.
+    static func collapsedCharacterBudget(
+        for blocks: [MarkdownDisplayBlock],
+        isExpanded: Bool = false
+    ) -> Int? {
+        guard !isExpanded else { return nil }
+        var offset = 0
+        var remainingLines = maxCollapsedLines
+        var hasEmittedField = false
+        var previousEndedWithCR = false
+        var budget: Int?
+
+        func visitFieldSeparatorIfNeeded() -> Bool {
+            guard hasEmittedField else {
+                hasEmittedField = true
+                return true
+            }
+            if previousEndedWithCR {
+                // In `joined(separator: "\n")`, a trailing `\r` fuses with the separator `\n` into one Character.
+                previousEndedWithCR = false
+                return true
+            }
+            if offset == maxCollapsedCharacters {
+                budget = offset
+                return false
+            }
+            remainingLines -= 1
+            if remainingLines == 0 {
+                budget = offset
+                return false
+            }
+            offset += 1
+            return true
+        }
+
+        func visit(_ blocks: [MarkdownDisplayBlock]) {
+            for block in blocks {
+                guard budget == nil else { return }
+                switch block {
+                case .paragraph(let text), .heading(let text), .codeBlock(let text, _):
+                    guard visitFieldSeparatorIfNeeded() else { return }
+                    var lastCharacter: Character?
+                    // Iterating AttributedString's character view is costly on scrolling rows.
+                    for character in String(text.characters) {
+                        if offset == maxCollapsedCharacters {
+                            budget = offset
+                            return
+                        }
+                        if character.isNewline {
+                            remainingLines -= 1
+                            if remainingLines == 0 {
+                                budget = offset
+                                return
+                            }
+                        }
+                        offset += 1
+                        lastCharacter = character
+                    }
+                    previousEndedWithCR = (lastCharacter == "\r")
+
+                case .blockQuote(let nested):
+                    visit(nested)
+
+                case .list(let items, _):
+                    for item in items {
+                        visit(item.blocks)
+                        if budget != nil { return }
+                    }
+
+                case .thematicBreak:
+                    guard visitFieldSeparatorIfNeeded() else { return }
+                    if offset == maxCollapsedCharacters {
+                        budget = offset
+                        return
+                    }
+                    offset += 1
+                    previousEndedWithCR = false
+                }
+            }
+        }
+
+        visit(blocks)
+        return budget
+    }
 }
 
 /// One chat bubble. Aligned right for our own messages, left for everyone
@@ -417,6 +505,7 @@ extension MessageBubble: Equatable {
             && Self.sameMedia(lhs.mediaItems, rhs.mediaItems)
             && lhs.customEmoji == rhs.customEmoji
             && lhs.markdownBlocks == rhs.markdownBlocks
+            && lhs.markdownContainsTimestamps == rhs.markdownContainsTimestamps
             && lhs.allowsLinkPreviews == rhs.allowsLinkPreviews
             && lhs.poll == rhs.poll
             && lhs.reactions == rhs.reactions
@@ -452,6 +541,128 @@ extension MessageBubble: Equatable {
     }
 }
 
+// Keep the bubble content independent of the layout used for the sender lane.
+struct TranscriptLine<Identity: View, Header: View>: ViewModifier {
+    let showsSenderIdentity: Bool
+    let mine: Bool
+    let oppositeInset: CGFloat
+    let bubbleMaxWidth: CGFloat?
+    @ViewBuilder let identity: () -> Identity
+    @ViewBuilder let header: () -> Header
+
+    func body(content: Content) -> some View {
+        // Keep the bubble in the same slot if a group changes to a direct chat mid-gesture.
+        TranscriptLineLayout(mine: mine, oppositeInset: oppositeInset, bubbleMaxWidth: bubbleMaxWidth) {
+            if showsSenderIdentity {
+                identity().layoutValue(key: TranscriptLineRole.self, value: .avatar)
+                header()
+                    .modifier(ReplySwipeContentOffset())
+                    .layoutValue(key: TranscriptLineRole.self, value: .sender)
+            }
+            content.modifier(ReplySwipeContentOffset())
+        }
+    }
+}
+
+nonisolated private enum TranscriptLineRole: LayoutValueKey {
+    case avatar, sender, bubble
+    static let defaultValue = Self.bubble
+}
+
+private struct TranscriptLineLayout: Layout {
+    let mine: Bool
+    let oppositeInset: CGFloat
+    let bubbleMaxWidth: CGFloat?
+
+    struct Fit {
+        let proposedWidth: CGFloat?
+        let oppositeInset: CGFloat
+        let bubbleMaxWidth: CGFloat?
+        let size: CGSize
+        let proposal: ProposedViewSize
+        let avatar: CGSize
+        let labelOffset: CGFloat
+        let bodyOffset: CGFloat
+        let avatarOffset: CGFloat
+        let hasLabel: Bool
+    }
+
+    private func fit(_ proposal: ProposedViewSize, _ views: Subviews) -> Fit {
+        let count = views.count
+        let hasAvatar = count > 1 && views[0][TranscriptLineRole.self] == .avatar
+        let hasLabel = count > 1 && views[count - 2][TranscriptLineRole.self] == .sender
+        let avatar = hasAvatar ? views[0].sizeThatFits(.unspecified) : .zero
+        let available = proposal.width.flatMap { $0.isFinite ? max(0, $0 - oppositeInset - avatar.width) : nil }
+        let width = bubbleMaxWidth.map { min($0, available ?? $0) } ?? available
+        let inner = ProposedViewSize(width: width, height: nil)
+        let label = hasLabel ? views[count - 2].sizeThatFits(inner) : .zero
+        let labelSpace = hasLabel ? label.height + 4 : 0
+        let bubble = views[count - 1]
+        let body: CGSize
+        let bottom: CGFloat
+        if hasAvatar {
+            let dimensions = bubble.dimensions(in: inner)
+            body = CGSize(width: dimensions.width, height: dimensions.height)
+            bottom = dimensions[VerticalAlignment.messageSurfaceBottom]
+        } else {
+            body = bubble.sizeThatFits(inner)
+            bottom = 0
+        }
+        let start = max(0, avatar.height - labelSpace - bottom)
+        let naturalWidth = avatar.width + max(label.width, body.width) + oppositeInset
+        let size = CGSize(
+            width: proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? naturalWidth,
+            height: start + labelSpace + body.height
+        )
+        return Fit(
+            proposedWidth: proposal.width, oppositeInset: oppositeInset, bubbleMaxWidth: bubbleMaxWidth,
+            size: size, proposal: inner, avatar: avatar, labelOffset: start,
+            bodyOffset: start + labelSpace, avatarOffset: start + labelSpace + bottom - avatar.height,
+            hasLabel: hasLabel
+        )
+    }
+
+    func makeCache(subviews: Subviews) -> Fit? { nil }
+
+    func updateCache(_ cache: inout Fit?, subviews: Subviews) {
+        cache = nil
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Fit?) -> CGSize {
+        let measured = fit(proposal, subviews)
+        cache = measured
+        return measured.size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Fit?) {
+        let f: Fit
+        if let cache, cache.proposedWidth == bounds.width,
+           cache.oppositeInset == oppositeInset, cache.bubbleMaxWidth == bubbleMaxWidth {
+            f = cache
+        } else {
+            f = fit(.init(width: bounds.width, height: nil), subviews)
+        }
+        let x = mine ? bounds.maxX : bounds.minX + f.avatar.width
+        let anchor: UnitPoint = mine ? .topTrailing : .topLeading
+        if f.avatar.width > 0 {
+            subviews[0].place(
+                at: CGPoint(x: bounds.minX, y: bounds.minY + f.avatarOffset),
+                anchor: .topLeading, proposal: .unspecified
+            )
+        }
+        if f.hasLabel {
+            subviews[subviews.count - 2].place(
+                at: CGPoint(x: x, y: bounds.minY + f.labelOffset),
+                anchor: anchor, proposal: f.proposal
+            )
+        }
+        subviews[subviews.count - 1].place(
+            at: CGPoint(x: x, y: bounds.minY + f.bodyOffset),
+            anchor: anchor, proposal: f.proposal
+        )
+    }
+}
+
 struct MessageBubble: View {
     struct MediaOpenScope: Equatable {
         let model: ObjectIdentifier
@@ -478,7 +689,6 @@ struct MessageBubble: View {
     }
 
     @Environment(\.messageActionBodySize) private var actionBodySize
-    @Environment(\.messageActionHoldsEnabled) private var messageActionHoldsEnabled
     @Environment(\.actionRowMeasurementKey) private var actionRowMeasurementKey
     @Environment(AppState.self) private var appState
     @Environment(\.appDensity) private var density
@@ -506,6 +716,7 @@ struct MessageBubble: View {
     /// already excluded from `mediaItems`.
     var customEmoji: CustomEmojiRowResolution = .empty
     var markdownBlocks: [MarkdownDisplayBlock]? = nil
+    var markdownContainsTimestamps = true
     var allowsLinkPreviews = true
     var incompleteMarkdown = false
     var poll: PollProjectionFfi? = nil
@@ -546,7 +757,6 @@ struct MessageBubble: View {
     @State private var mediaGallery: MessageMediaGallery?
     @State private var pendingExternalLink: PendingMessageExternalLink?
     @State private var showsUnsupportedEventData = false
-    @State private var linkPreviewSettings = LinkPreviewSettingsStore.shared
 
     private var isFromMe: Bool {
         !usesReviewLayout && !displaysReader && MessageOwnership.isMine(
@@ -635,6 +845,7 @@ struct MessageBubble: View {
         let standaloneCustomEmoji: CustomEmojiShortcode?
         let hasVisibleBodyText: Bool
         let widensTextForReactions: Bool
+        let offersSourceReader: Bool
         let precomputedSanitizedBody: String?
 
         static func resolve(
@@ -718,6 +929,7 @@ struct MessageBubble: View {
                 standaloneCustomEmoji: standaloneCustomEmoji,
                 hasVisibleBodyText: hasVisibleBodyText,
                 widensTextForReactions: widensTextForReactions,
+                offersSourceReader: offersSourceReader,
                 precomputedSanitizedBody: cachedSanitizedBody
             )
         }
@@ -744,10 +956,11 @@ struct MessageBubble: View {
     }
 
     private var linkPreviewURL: URL? {
-        Self.resolvedLinkPreviewURL(
+        guard markdownBlocks != nil, allowsLinkPreviews, debugStyle == nil else { return nil }
+        return Self.resolvedLinkPreviewURL(
             markdownBlocks: markdownBlocks,
             allowsLinkPreviews: allowsLinkPreviews,
-            showsLinkPreviews: linkPreviewSettings.showsPreview(
+            showsLinkPreviews: LinkPreviewSettingsStore.shared.showsPreview(
                 forSender: record.sender,
                 isFromMe: isFromMe,
                 viewerAccountKey: appState.activeAccountRef,
@@ -821,10 +1034,10 @@ struct MessageBubble: View {
                 url: link.url,
                 displayHost: link.displayHost,
                 confirmationReasons: link.confirmationReasons,
-                onOpen: {
+                onOpen: link.allowsExternalOpen ? {
                     pendingExternalLink = nil
                     openURL(link.url)
-                },
+                } : nil,
                 onCopy: {
                     pendingExternalLink = nil
                     if let target = MessageLinkTarget(url: link.url) {
@@ -858,7 +1071,7 @@ struct MessageBubble: View {
                 .id(Data(record.plaintext.utf8))
         } else {
             ScrollView {
-                messageBodyContent(snippet: nil)
+                messageBodyContent(collapse: .none)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
             }
@@ -870,6 +1083,7 @@ struct MessageBubble: View {
         let location = showsStandardBody ? sharedLocation : nil
         let userCard = showsStandardBody && location == nil ? sharedUser : nil
         let previewURL = showsStandardBody && location == nil && userCard == nil ? linkPreviewURL : nil
+        let offersReader = offersSourceReader
         let presentation = BodyPresentation.resolve(
             plaintext: record.plaintext,
             hasMarkdownTokens: !record.contentTokens.blocks.isEmpty,
@@ -885,80 +1099,78 @@ struct MessageBubble: View {
             hasSharedLocation: location != nil,
             hasLinkPreviewURL: previewURL != nil,
             showsReactionStrip: showsReactionStrip,
-            offersSourceReader: offersSourceReader,
+            offersSourceReader: offersReader,
             resolvableCustomEmoji: customEmoji.shortcodes,
             searchQuery: searchQuery,
             sanitizedBody: { sanitizedBodyText }
         )
-        return HStack(alignment: .messageSurfaceBottom, spacing: 0) {
-            if isFromMe { Spacer(minLength: oppositeInset) }
-
-            if showsSenderIdentity, !isFromMe, clusterPresentation.reservesIdentityLane {
-                GroupMessageIdentityLane(
-                    accountIdHex: record.sender,
-                    showsAvatar: clusterPresentation.showsAvatar,
-                    projectedName: identityName?(record.sender),
-                    projectedAvatar: identityAvatar?(record.sender),
-                    usesProjection: identityAvatar != nil,
-                    nativeAsset: identityAvatarAsset?(record.sender),
-                    usesNativeAsset: identityAvatarAsset != nil,
-                    onTap: onSenderAvatarTap
-                )
-                .environment(\.avatarMonogramFont, .subheadline.weight(.semibold))
-                .padding(.trailing, 7)
-                .zIndex(1)
-            }
-
-            VStack(alignment: isFromMe ? .trailing : .leading, spacing: 4) {
-                if showsSenderIdentity, !isFromMe, clusterPresentation.showsSenderName {
+        let mine = isFromMe
+        return MessageBubbleChromeLayout(isFromMe: mine, spacing: 0, widensTextForReactions: presentation.widensTextForReactions) {
+            messageSurface(
+                presentation: presentation,
+                remoteGiphyMedia: giphyMedia,
+                sharedLocation: location,
+                sharedUser: userCard,
+                linkPreviewURL: previewURL
+            )
+                .modifier(MessageActionHold(isEnabled: showMessageActions != nil, onDoubleTap: onDoubleTapReact) {
+                    showMessageActions?(.bubble)
+                })
+                .background(alignment: .leading) { BubbleReplyIndicator() }
+                .background(alignment: .bottomTrailing) {
+                    if !showsMetadataFooter {
+                        Color.clear
+                            .frame(width: 1, height: 1)
+                            .accessibilityRepresentation {
+                                messageMetadataFooter.accessibilityElement(children: .combine)
+                            }
+                            .allowsHitTesting(false)
+                    }
+                }
+                .background {
+                    if let key = actionRowMeasurementKey {
+                        GeometryReader { proxy in
+                            Color.clear.preference(key: RowFramesKey.self, value: [
+                                RowFramePreference(part: .bubble, key: key, frame: proxy.frame(in: .global))
+                            ])
+                        }
+                    }
+                }
+            bubbleMetadataRow
+        }
+        .modifier(TranscriptLine(
+            showsSenderIdentity: showsSenderIdentity,
+            mine: mine,
+            oppositeInset: oppositeInset,
+            bubbleMaxWidth: bubbleMaxWidth,
+            identity: {
+                if !mine, clusterPresentation.reservesIdentityLane {
+                    let showsAvatar = clusterPresentation.showsAvatar
+                    GroupMessageIdentityLane(
+                        accountIdHex: record.sender,
+                        showsAvatar: showsAvatar,
+                        projectedName: showsAvatar ? identityName?(record.sender) : nil,
+                        projectedAvatar: showsAvatar ? identityAvatar?(record.sender) : nil,
+                        usesProjection: identityAvatar != nil,
+                        nativeAsset: showsAvatar ? identityAvatarAsset?(record.sender) : nil,
+                        usesNativeAsset: identityAvatarAsset != nil,
+                        onTap: onSenderAvatarTap
+                    )
+                    .environment(\.avatarMonogramFont, .subheadline.weight(.semibold))
+                    .padding(.trailing, 7)
+                    .zIndex(1)
+                }
+            },
+            header: {
+                if !mine, clusterPresentation.showsSenderName {
                     if let onSenderAvatarTap {
                         Button(action: onSenderAvatarTap) { senderLabel }.buttonStyle(.plain)
                     } else {
                         senderLabel
                     }
                 }
-
-                MessageBubbleChromeLayout(isFromMe: isFromMe, spacing: 0, widensTextForReactions: presentation.widensTextForReactions) {
-                    messageSurface(
-                        presentation: presentation,
-                        remoteGiphyMedia: giphyMedia,
-                        sharedLocation: location,
-                        sharedUser: userCard,
-                        linkPreviewURL: previewURL
-                    )
-                        .alignmentGuide(.messageSurfaceBottom) { $0[.bottom] }
-                        .modifier(MessageActionHold(isEnabled: showMessageActions != nil, onDoubleTap: onDoubleTapReact) {
-                            showMessageActions?(.bubble)
-                        })
-                        .background(alignment: .leading) { BubbleReplyIndicator() }
-                        .background(alignment: .bottomTrailing) {
-                            if !showsMetadataFooter {
-                                Color.clear
-                                    .frame(width: 1, height: 1)
-                                    .accessibilityRepresentation {
-                                        messageMetadataFooter.accessibilityElement(children: .combine)
-                                    }
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                        .background {
-                            if let key = actionRowMeasurementKey {
-                                GeometryReader { proxy in
-                                    Color.clear.preference(key: RowFramesKey.self, value: [
-                                        RowFramePreference(part: .bubble, key: key, frame: proxy.frame(in: .global))
-                                    ])
-                                }
-                            }
-                        }
-                    bubbleMetadataRow
-                }
             }
-            .frame(maxWidth: bubbleMaxWidth, alignment: isFromMe ? .trailing : .leading)
-            .modifier(ReplySwipeContentOffset())
-            .layoutPriority(1)
-
-            if !isFromMe { Spacer(minLength: oppositeInset) }
-        }
+        ))
         .environment(\.mediaSenderAccountIdHex, record.sender)
         .environment(\.avatarGroupIdHex, record.groupIdHex)
         .padding(.horizontal, ChatBubbleMetrics.timelineMargin)
@@ -985,6 +1197,60 @@ struct MessageBubble: View {
             .padding(.leading, 12)
     }
 
+    // Keep the hold recognizer and the metadata outside the choice of text renderer.
+    private func plainTranscriptText(
+        _ presentation: BodyPresentation,
+        location: SharedLocation?,
+        preview: URL?,
+        giphy: RemoteGiphyMedia?
+    ) -> String? {
+        guard markdownBlocks == nil, !isDeleted, record.kind == MessageSemantics.kindChat,
+              mediaItems.isEmpty, record.sticker == nil, customEmoji.isEmpty,
+              location == nil, preview == nil, giphy == nil, replyPreview == nil,
+              debugStyle == nil, agentActivity == nil, !isAgentCommentary,
+              presentation.standaloneEmoji == nil, !presentation.offersSourceReader,
+              actionBodySize == nil, readingSpeech == nil, searchQuery == nil,
+              status == .received || status == .sent || status == .sending else { return nil }
+        return presentation.precomputedSanitizedBody ?? sanitizedBodyText
+    }
+
+    private func plainTextSurface(_ text: String) -> some View {
+        let metrics = density.metrics
+        return MessageTextBubbleLayout(fitsQuote: false, widensForReactions: showsReactionStrip) {
+            if let snippet = MessageBodyCollapsePresentation.snippet(text, isExpanded: isBodyExpanded) {
+                messageBodyText(
+                    hasReply: false,
+                    precomputedSanitizedBody: text,
+                    precomputedSnippet: snippet,
+                    offersSourceReader: false
+                )
+            } else {
+                Text(verbatim: text)
+                    .padding(.horizontal, TimelineTextRenderer.mentionHorizontalOutset)
+                    .clipped()
+                    .padding(.horizontal, -TimelineTextRenderer.mentionHorizontalOutset)
+                    .foregroundStyle(isFromMe ? MessageBubblePalette.sentForeground : MessageBubblePalette.receivedForeground)
+                    .padding(.horizontal, metrics.bubbleHorizontalInset)
+                    .padding(.vertical, metrics.bubbleVerticalInset)
+                    .background { bodyMeasurement }
+            }
+        }
+        .font(.body)
+        .background { bubbleBackground }
+        .clipShape(.rect(cornerRadius: ChatBubbleMetrics.cornerRadius, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var bodyMeasurement: some View {
+        if let key = actionRowMeasurementKey {
+            GeometryReader { proxy in
+                Color.clear.preference(key: RowFramesKey.self, value: [
+                    RowFramePreference(part: .body, key: key, frame: CGRect(origin: .zero, size: proxy.size))
+                ])
+            }
+        }
+    }
+
     @ViewBuilder
     private func messageSurface(
         presentation: BodyPresentation,
@@ -993,7 +1259,10 @@ struct MessageBubble: View {
         sharedUser: SharedUser?,
         linkPreviewURL: URL?
     ) -> some View {
-        if isDeleted {
+        if sharedUser == nil, let text = plainTranscriptText(presentation, location: sharedLocation, preview: linkPreviewURL, giphy: remoteGiphyMedia) {
+            plainTextSurface(text)
+                .opacity(status == .sending ? 0.7 : 1)
+        } else if isDeleted {
             deletedBubble
         } else if let sticker = record.sticker, showsStandardBody {
             stickerMessageContent(
@@ -1258,15 +1527,17 @@ struct MessageBubble: View {
                             }
                         }
                     } else {
-                        if let previewURL {
-                            LinkPreviewCard(url: previewURL, isFromMe: isFromMe) {
+                        if let previewURL, let accountID = appState.activeAccount?.accountIdHex {
+                            let key = LinkPreviewLoader.Key(accountID: accountID, url: previewURL)
+                            LinkPreviewCard(key: key, isFromMe: isFromMe) {
                                 _ = handleMessageLink(previewURL)
                             }
-                            .id(previewURL)
+                            .id(key)
                         }
                         messageBodyText(
                             hasReply: replyPreview != nil,
-                            precomputedSanitizedBody: presentation.precomputedSanitizedBody
+                            precomputedSanitizedBody: presentation.precomputedSanitizedBody,
+                            offersSourceReader: presentation.offersSourceReader
                         )
                     }
                     if let debugStyle, debugStyle.isUserVisibleBubble {
@@ -1393,7 +1664,8 @@ struct MessageBubble: View {
                 messageBodyText(
                     hasReply: false,
                     richWidth: contentWidth,
-                    precomputedSanitizedBody: presentation.precomputedSanitizedBody
+                    precomputedSanitizedBody: presentation.precomputedSanitizedBody,
+                    offersSourceReader: presentation.offersSourceReader
                 )
             }
         }
@@ -1422,13 +1694,7 @@ struct MessageBubble: View {
                 .padding(.horizontal, 6)
                 .padding(.bottom, 3)
             case .checkFailed:
-                let hint: LocalizedStringKey = messageActionHoldsEnabled && showMessageActions != nil
-                    ? "Couldn’t verify the recording. Touch and hold this message to try again." : "Couldn’t verify the recording."
-                Text(hint)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.bottom, 3)
+                VoiceTranscriptCheckFailedHint(hasMessageActions: showMessageActions != nil)
             case nil: EmptyView()
             }
         }
@@ -1522,19 +1788,61 @@ struct MessageBubble: View {
             && (incompleteMarkdown || TranscriptMessagePreview.requiresReader(record.plaintext))
     }
 
+    private struct ReviewExcerptFade: ViewModifier {
+        let enabled: Bool
+
+        func body(content: Content) -> some View {
+            if enabled {
+                content.mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0),
+                            .init(color: .black, location: 0.88),
+                            .init(color: .clear, location: 1)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+            } else {
+                content
+            }
+        }
+    }
+
+    private enum BodyCollapse {
+        case none
+        case markdownBudget(Int)
+        case plainSnippet(String)
+
+        var isCollapsed: Bool {
+            if case .none = self { return false }
+            return true
+        }
+    }
+
     private func messageBodyText(
         hasReply: Bool,
         richWidth: CGFloat? = nil,
-        precomputedSanitizedBody: String? = nil
+        precomputedSanitizedBody: String? = nil,
+        precomputedSnippet: String? = nil,
+        offersSourceReader: Bool
     ) -> some View {
+        let isExpanded = isBodyExpanded || searchQuery != nil
         let fallbackBody = markdownBlocks == nil ? (precomputedSanitizedBody ?? sanitizedBodyText) : nil
-        let snippet = MessageBodyCollapsePresentation.snippet(
-            markdownBlocks?.flatMap { $0.textFields(for: .excerpt) }.joined(separator: "\n") ?? fallbackBody ?? "",
-            isExpanded: isBodyExpanded || searchQuery != nil
-        )
-        let fadesReviewExcerpt = usesReviewLayout && snippet != nil
+        let collapse: BodyCollapse
+        if isExpanded {
+            collapse = .none
+        } else if let markdownBlocks {
+            collapse = MessageBodyCollapsePresentation.collapsedCharacterBudget(for: markdownBlocks)
+                .map(BodyCollapse.markdownBudget) ?? .none
+        } else {
+            collapse = (precomputedSnippet ?? MessageBodyCollapsePresentation.snippet(fallbackBody ?? ""))
+                .map(BodyCollapse.plainSnippet) ?? .none
+        }
+        let fadesReviewExcerpt = usesReviewLayout && collapse.isCollapsed
         return VStack(alignment: .leading, spacing: 5) {
-            messageBodyContent(snippet: snippet, fallbackBody: fallbackBody)
+            messageBodyContent(collapse: collapse, fallbackBody: fallbackBody)
                 // The body mask also needs room for mention corners outside the text bounds.
                 .padding(.horizontal, TimelineTextRenderer.mentionHorizontalOutset)
                 .frame(
@@ -1542,24 +1850,10 @@ struct MessageBubble: View {
                     alignment: .topLeading
                 )
                 .clipped()
-                .mask {
-                    if fadesReviewExcerpt {
-                        LinearGradient(
-                            stops: [
-                                .init(color: .black, location: 0),
-                                .init(color: .black, location: 0.88),
-                                .init(color: .clear, location: 1)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    } else {
-                        Rectangle()
-                    }
-                }
+                .modifier(ReviewExcerptFade(enabled: fadesReviewExcerpt))
                 .padding(.horizontal, -TimelineTextRenderer.mentionHorizontalOutset)
 
-            if snippet != nil || offersSourceReader {
+            if collapse.isCollapsed || offersSourceReader {
                 Button {
                     onExpandBody()
                 } label: {
@@ -1607,35 +1901,33 @@ struct MessageBubble: View {
         // Measure a reply body on the same width as its quote so a lifted excerpt keeps both edges.
         .frame(maxWidth: hasReply ? .infinity : nil, alignment: .leading)
         .frame(width: actionBodySize?.width, height: actionBodySize?.height, alignment: .topLeading)
-        .background {
-            if let key = actionRowMeasurementKey {
-                GeometryReader { proxy in
-                    Color.clear.preference(key: RowFramesKey.self, value: [
-                        RowFramePreference(part: .body, key: key, frame: CGRect(origin: .zero, size: proxy.size))
-                    ])
-                }
-            }
-        }
+        .background { bodyMeasurement }
     }
 
     @ViewBuilder
-    private func messageBodyContent(snippet: String?, fallbackBody: String? = nil) -> some View {
+    private func messageBodyContent(collapse: BodyCollapse, fallbackBody: String? = nil) -> some View {
         if customEmoji.isEmpty {
-            messageBodyTextContent(snippet: snippet, fallbackBody: fallbackBody)
+            messageBodyTextContent(collapse: collapse, fallbackBody: fallbackBody)
         } else {
-            messageBodyTextContent(snippet: snippet, fallbackBody: fallbackBody)
+            messageBodyTextContent(collapse: collapse, fallbackBody: fallbackBody)
                 .modifier(CustomEmojiInlineLoader(resolution: customEmoji))
         }
     }
 
     @ViewBuilder
-    private func messageBodyTextContent(snippet: String?, fallbackBody: String? = nil) -> some View {
+    private func messageBodyTextContent(collapse: BodyCollapse, fallbackBody: String? = nil) -> some View {
         if let blocks = markdownBlocks {
             let quoteColor = isFromMe ? MessageBubblePalette.sentForeground.opacity(0.8) : Color.accentColor
-            let visible = snippet.map {
-                MarkdownDisplayBlock.excerpt(blocks, characterBudget: $0.count, emoji: customEmoji.shortcodes,
-                                             countingBlockSeparators: true)
-            } ?? blocks
+            let visible: [MarkdownDisplayBlock] = if case .markdownBudget(let budget) = collapse {
+                MarkdownDisplayBlock.excerpt(
+                    blocks,
+                    characterBudget: budget,
+                    emoji: customEmoji.shortcodes,
+                    countingBlockSeparators: true
+                )
+            } else {
+                blocks
+            }
             Group {
                 if actionBodySize != nil, visible.count == 1, let inline = visible[0].inlineText, customEmoji.isEmpty {
                     liftedInlineText(inline)
@@ -1644,30 +1936,40 @@ struct MessageBubble: View {
                         // The measured body exceeds this frame. Start with a bounded
                         // excerpt and keep whole code or quote lines where possible.
                         ForEach(MarkdownDisplayBlock.menuExcerptBudgets(for: visible), id: \.self) { budget in
-                            MarkdownMessageView(blocks: MarkdownDisplayBlock.excerpt(visible, characterBudget: budget, emoji: customEmoji.shortcodes),
-                                                quoteBar: quoteColor)
+                            MarkdownMessageView(
+                                blocks: MarkdownDisplayBlock.excerpt(visible, characterBudget: budget, emoji: customEmoji.shortcodes),
+                                quoteBar: quoteColor,
+                                containsTimestamps: markdownContainsTimestamps
+                            )
                         }
                         Text(verbatim: "…")
                     }
                 } else {
-                    MarkdownMessageView(blocks: visible, quoteBar: quoteColor)
+                    MarkdownMessageView(
+                        blocks: visible,
+                        quoteBar: quoteColor,
+                        containsTimestamps: markdownContainsTimestamps
+                    )
                 }
             }
             .tint(MessageBubblePalette.foreground(isFromMe: isFromMe))
             .environment(\.messageTextIsOutgoing, isFromMe)
-            .environment(\.showsCodeBlockCopyButton, actionBodySize == nil && snippet == nil)
+            .environment(\.showsCodeBlockCopyButton, actionBodySize == nil && !collapse.isCollapsed)
             .environment(\.openURL, OpenURLAction(handler: handleMessageLink))
-            .environment(\.copyMessageLink, MessageLinkCopyAction { [appState] target in
-                MessageLinkCopyAction.copy(target, presenting: appState)
-            })
         } else {
             // Records without parsed tokens (non-chat kinds, optimistic
             // sends, pre-markdown history) keep the plain path.
-            let text = AttributedString(snippet.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) + "…" } ?? fallbackBody ?? sanitizedBodyText)
-            if actionBodySize != nil {
-                liftedInlineText(text)
+            let plainText: String = if case .plainSnippet(let snippet) = collapse {
+                snippet.trimmingCharacters(in: .whitespacesAndNewlines) + "…"
             } else {
-                MarkdownLinkText(text.highlightingTimelineMatches(searchQuery))
+                fallbackBody ?? sanitizedBodyText
+            }
+            if actionBodySize != nil {
+                liftedInlineText(AttributedString(plainText))
+            } else if searchQuery == nil, customEmoji.isEmpty {
+                Text(verbatim: plainText)
+            } else {
+                MarkdownLinkText(AttributedString(plainText).highlightingTimelineMatches(searchQuery))
             }
         }
     }
@@ -1700,7 +2002,16 @@ struct MessageBubble: View {
                 pendingExternalLink = PendingMessageExternalLink(
                     url: target,
                     displayHost: displayHost,
-                    confirmationReasons: reasons
+                    confirmationReasons: reasons,
+                    allowsExternalOpen: true
+                )
+                return .handled
+            case .copyOnly(let target, let displayHost, let reasons):
+                pendingExternalLink = PendingMessageExternalLink(
+                    url: target,
+                    displayHost: displayHost,
+                    confirmationReasons: reasons,
+                    allowsExternalOpen: false
                 )
                 return .handled
             case .blocked:
@@ -1715,7 +2026,10 @@ struct MessageBubble: View {
             appState.presentChat(groupIdHex: groupIdHex)
             return .handled
         case .confirmExternal(let external):
-            pendingExternalLink = PendingMessageExternalLink(url: external)
+            pendingExternalLink = PendingMessageExternalLink(url: external, allowsExternalOpen: true)
+            return .handled
+        case .copyOnly(let copyable):
+            pendingExternalLink = PendingMessageExternalLink(url: copyable, allowsExternalOpen: false)
             return .handled
         case .blocked:
             return .discarded
@@ -1782,17 +2096,11 @@ struct MessageBubble: View {
             isFromMe: isFromMe
         )
 
-        return HStack(spacing: 8) {
-            if timestampOnLeading {
-                messageMetadataFooter
-                Spacer(minLength: 8)
-            } else {
-                Spacer(minLength: 8)
-                messageMetadataFooter
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, density.metrics.bubbleHorizontalInset)
+        // Leave the same minimum gap on the side opposite the timestamp.
+        return messageMetadataFooter
+            .padding(timestampOnLeading ? .trailing : .leading, 16)
+            .frame(maxWidth: .infinity, alignment: timestampOnLeading ? .leading : .trailing)
+            .padding(.horizontal, density.metrics.bubbleHorizontalInset)
     }
 
     private func reactionMetadata(showsTimestamp: Bool) -> some View {
@@ -1810,9 +2118,11 @@ struct MessageBubble: View {
                     }
                     .layoutValue(key: ReactionMetadataSubviewRoleKey.self, value: .reaction(index))
                 }
-                ForEach(0..<max(1, pills.count), id: \.self) { hiddenRenderedCount in
-                    let hiddenCount = preHiddenCount + hiddenRenderedCount
-                    if hiddenCount > 0 {
+                // A lone visible reaction has no overflow variant.
+                if preHiddenCount > 0 || pills.count > 1 {
+                    let firstHidden = preHiddenCount > 0 ? 0 : 1
+                    ForEach(firstHidden..<max(1, pills.count), id: \.self) { hiddenRenderedCount in
+                        let hiddenCount = preHiddenCount + hiddenRenderedCount
                         let includesMine = allPills.suffix(hiddenRenderedCount + allPills.count - pills.count).contains(where: \.mine)
                         reactionChip(emoji: nil, mine: includesMine) {
                             if pills.isEmpty {
@@ -1859,25 +2169,10 @@ struct MessageBubble: View {
 
     private func reactionChip<Label: View>(emoji: String?, mine: Bool,
                                            @ViewBuilder label: () -> Label) -> some View {
-        label()
-            .font(.system(size: 12, weight: .bold, design: .monospaced))
-            .foregroundStyle(Color.primary)
-            .padding(.horizontal, 7)
-            .frame(minWidth: ReactionPillPresentation.minimumWidth)
-            .frame(height: ReactionPillPresentation.height)
-            .background(mine ? Color(.systemGray4) : Color(.secondarySystemBackground), in: Capsule())
-            .overlay { Capsule().strokeBorder(Color(.opaqueSeparator), lineWidth: 1) }
-            .fixedSize()
-            .frame(height: 44, alignment: .top)
-            // The strip proposes zero width to omitted chips, including their hit targets.
-            .frame(minWidth: 0, maxWidth: .infinity)
-            .clipped()
-            .contentShape(.rect)
-            .gesture(
-                LongPressGesture()
-                    .onEnded { _ in onOpenReactionPicker?() }
-                    .exclusively(before: TapGesture().onEnded { onShowReactionDetails(emoji) })
-            )
+        label().modifier(ReactionChipStyle(
+            emoji: emoji, mine: mine, onOpenReactionPicker: onOpenReactionPicker,
+            onShowReactionDetails: onShowReactionDetails
+        ))
     }
 
     private func reactionLabel(_ tally: ConversationViewModel.ReactionTally) -> some View {
@@ -1904,8 +2199,7 @@ struct MessageBubble: View {
     }
 
     private var timeLabel: String {
-        _ = appState.markdownTimestampClock.formatGeneration
-        return Self.timeLabel(recordedAt: record.recordedAt)
+        appState.markdownTimestampClock.shortTime(Date(timeIntervalSince1970: TimeInterval(record.recordedAt)))
     }
 
     @ViewBuilder
@@ -1922,20 +2216,23 @@ struct MessageBubble: View {
             MessageBubblePalette.receivedBackground
         }
     }
+}
 
-    /// Incoming bubbles use the prototype's opaque system-gray surface in both
-    /// appearances. Keeping this semantic avoids a per-row appearance branch.
-    static func receivedBubbleColor(dark: Bool) -> UIColor {
-        .systemGray5
-    }
+/// Isolated child so reading `messageActionHoldsEnabled` only invalidates
+/// voice-transcript failure rows rather than every visible `MessageBubble`.
+private struct VoiceTranscriptCheckFailedHint: View {
+    @Environment(\.messageActionHoldsEnabled) private var messageActionHoldsEnabled
+    let hasMessageActions: Bool
 
-    static func timeLabel(
-        recordedAt: UInt64,
-        locale: Locale = .autoupdatingCurrent,
-        formatters: RelativeTimeFormatters? = nil
-    ) -> String {
-        let date = Date(timeIntervalSince1970: TimeInterval(recordedAt))
-        return RelativeTime.shortTime(date, locale: locale, formatters: formatters)
+    var body: some View {
+        let hint: LocalizedStringKey = messageActionHoldsEnabled && hasMessageActions
+            ? "Couldn’t verify the recording. Touch and hold this message to try again."
+            : "Couldn’t verify the recording."
+        Text(hint)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.bottom, 3)
     }
 }
 
@@ -2052,6 +2349,35 @@ nonisolated private struct ReactionMetadataSubviewRoleKey: LayoutValueKey {
     static let defaultValue = ReactionMetadataSubviewRole.unassigned
 }
 
+private struct ReactionChipStyle: ViewModifier {
+    let emoji: String?
+    let mine: Bool
+    let onOpenReactionPicker: (() -> Void)?
+    let onShowReactionDetails: (String?) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .font(.system(size: 12, weight: .bold, design: .monospaced))
+            .foregroundStyle(Color.primary)
+            .padding(.horizontal, 7)
+            .frame(minWidth: ReactionPillPresentation.minimumWidth,
+                   minHeight: ReactionPillPresentation.height, maxHeight: ReactionPillPresentation.height)
+            .background(mine ? Color(.systemGray4) : Color(.secondarySystemBackground), in: Capsule())
+            .overlay { Capsule().strokeBorder(Color(.opaqueSeparator), lineWidth: 1) }
+            .fixedSize()
+            .frame(height: 44, alignment: .top)
+            // The strip proposes zero width to omitted chips, including their hit targets.
+            .frame(minWidth: 0, maxWidth: .infinity)
+            .clipped()
+            .contentShape(.rect)
+            .gesture(
+                LongPressGesture()
+                    .onEnded { _ in onOpenReactionPicker?() }
+                    .exclusively(before: TapGesture().onEnded { onShowReactionDetails(emoji) })
+            )
+    }
+}
+
 private struct ReactionPillLayout: Layout {
     struct Cache {
         var sizes: [CGSize]
@@ -2087,15 +2413,11 @@ private struct ReactionPillLayout: Layout {
         subviews: Subviews,
         cache: inout Cache
     ) -> CGSize {
-        let naturalWidth = fitting(
-            availableWidth: .greatestFiniteMagnitude,
-            cache: cache
-        ).requiredWidth
         let width: CGFloat
         if let proposedWidth = proposal.width, proposedWidth.isFinite {
             width = max(0, proposedWidth)
         } else {
-            width = naturalWidth
+            width = fitting(availableWidth: .greatestFiniteMagnitude, cache: cache).requiredWidth
         }
         let fit = fitting(availableWidth: width, cache: cache)
         cache.resolvedWidth = width
@@ -2223,8 +2545,8 @@ private struct ReactionMetadataRowLayout: Layout {
         let strip = subviews[0]
         let footer = subviews.dropFirst().first?.sizeThatFits(.unspecified) ?? .zero
         let reserved = footer.width > 0 ? footer.width + ReactionMetadataFitting.metadataSpacing : 0
-        let idealWidth = (strip.sizeThatFits(.unspecified).width + reserved).rounded(.up)
-        let width = proposedWidth.flatMap { $0.isFinite ? max(0, $0) : nil } ?? idealWidth
+        let width = proposedWidth.flatMap { $0.isFinite ? max(0, $0) : nil }
+            ?? (strip.sizeThatFits(.unspecified).width + reserved).rounded(.up)
         let available = max(0, width - reserved)
         var reactions = strip.sizeThatFits(.init(width: available, height: nil))
         let stacksFooter = footer.width > 0 && reactions.width > available
@@ -2266,6 +2588,7 @@ private struct PendingMessageExternalLink: Identifiable, Equatable {
     let url: URL
     var displayHost: MarkdownLinkDisplayHostFfi?
     var confirmationReasons: [MarkdownLinkConfirmationReasonFfi] = []
+    let allowsExternalOpen: Bool
 
     var id: String { url.absoluteString }
 }
@@ -2277,7 +2600,8 @@ nonisolated enum MessageExternalLinkConfirmation {
     static func displayText(
         for url: URL,
         displayHost: MarkdownLinkDisplayHostFfi?,
-        reasons: [MarkdownLinkConfirmationReasonFfi]
+        reasons: [MarkdownLinkConfirmationReasonFfi],
+        allowsExternalOpen: Bool = true
     ) -> String {
         let base: String
         let displayedURL = elided(ContentSanitizer.textRun(url.absoluteString), maxCharacters: maxDisplayedURLCharacters)
@@ -2291,11 +2615,13 @@ nonisolated enum MessageExternalLinkConfirmation {
             } else {
                 unicode
             }
-            base = hostText.isEmpty
-                ? L10n.formatted("This link opens:\n%@", displayedURL)
-                : L10n.formatted("This link opens %@:\n%@", hostText, displayedURL)
+            base = headerText(
+                host: hostText.isEmpty ? nil : hostText,
+                displayedURL: displayedURL,
+                allowsExternalOpen: allowsExternalOpen
+            )
         } else {
-            base = displayText(for: url)
+            base = displayText(for: url, allowsExternalOpen: allowsExternalOpen)
         }
         let notes = reasons.map(reasonDescription)
         guard !notes.isEmpty else { return base }
@@ -2321,12 +2647,22 @@ nonisolated enum MessageExternalLinkConfirmation {
         }
     }
 
-    static func displayText(for url: URL) -> String {
+    static func displayText(for url: URL, allowsExternalOpen: Bool = true) -> String {
         let displayedURL = elided(ContentSanitizer.textRun(url.absoluteString), maxCharacters: maxDisplayedURLCharacters)
-        if let host = hostDisplay(for: url) {
-            return L10n.formatted("This link opens %@:\n%@", host, displayedURL)
+        return headerText(host: hostDisplay(for: url), displayedURL: displayedURL, allowsExternalOpen: allowsExternalOpen)
+    }
+
+    private static func headerText(host: String?, displayedURL: String, allowsExternalOpen: Bool) -> String {
+        if allowsExternalOpen {
+            if let host {
+                return L10n.formatted("This link opens %@:\n%@", host, displayedURL)
+            }
+            return L10n.formatted("This link opens:\n%@", displayedURL)
         }
-        return L10n.formatted("This link opens:\n%@", displayedURL)
+        if let host {
+            return L10n.formatted("This link points to %@:\n%@", host, displayedURL)
+        }
+        return L10n.formatted("This link points to:\n%@", displayedURL)
     }
 
     private static func hostDisplay(for url: URL) -> String? {
@@ -2543,50 +2879,6 @@ private struct MessageMediaGrid: View {
     }
 }
 
-private struct MessageMediaTileCornerClip: ViewModifier {
-    let corners: MessageMediaTileCornerRadii
-    let radius: CGFloat
-
-    @Environment(\.layoutDirection) private var layoutDirection
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if corners.hasRoundedCorners {
-            content.clipShape(MessageMediaRoundedTileShape(
-                corners: corners,
-                radius: radius,
-                layoutDirection: layoutDirection
-            ))
-        } else {
-            content
-        }
-    }
-}
-
-private extension View {
-    func messageMediaTileCornerClip(_ corners: MessageMediaTileCornerRadii, radius: CGFloat) -> some View {
-        modifier(MessageMediaTileCornerClip(corners: corners, radius: radius))
-    }
-}
-
-private struct MessageMediaRoundedTileShape: Shape {
-    let corners: MessageMediaTileCornerRadii
-    let radius: CGFloat
-    let layoutDirection: LayoutDirection
-
-    func path(in rect: CGRect) -> Path {
-        let roundedCorners = corners.uiRectCorners(layoutDirection: layoutDirection)
-        guard !roundedCorners.isEmpty else { return Path(rect) }
-
-        let boundedRadius = min(max(0, radius), rect.width / 2, rect.height / 2)
-        return Path(UIBezierPath(
-            roundedRect: rect,
-            byRoundingCorners: roundedCorners,
-            cornerRadii: CGSize(width: boundedRadius, height: boundedRadius)
-        ).cgPath)
-    }
-}
-
 private struct MessageMediaAttachmentContent: View {
     let messageID: String
     let items: [MessageMediaAttachment]
@@ -2652,36 +2944,6 @@ private struct MessageMediaAttachmentContent: View {
             onLoadMedia: onLoadMedia, onOpenImage: onOpenImage, onOpenVideo: onOpenVideo)
             .id(item.id)
             .clipShape(.rect(cornerRadius: 12))
-    }
-}
-
-nonisolated struct MessageMediaTileCornerRadii: Equatable, Sendable {
-    let topLeading: Bool
-    let topTrailing: Bool
-    let bottomLeading: Bool
-    let bottomTrailing: Bool
-
-    static let none = MessageMediaTileCornerRadii(
-        topLeading: false,
-        topTrailing: false,
-        bottomLeading: false,
-        bottomTrailing: false
-    )
-
-    var hasRoundedCorners: Bool {
-        topLeading || topTrailing || bottomLeading || bottomTrailing
-    }
-
-    func uiRectCorners(layoutDirection: LayoutDirection) -> UIRectCorner {
-        var roundedCorners: UIRectCorner = []
-        let isRightToLeft = layoutDirection == .rightToLeft
-
-        if topLeading { roundedCorners.insert(isRightToLeft ? .topRight : .topLeft) }
-        if topTrailing { roundedCorners.insert(isRightToLeft ? .topLeft : .topRight) }
-        if bottomLeading { roundedCorners.insert(isRightToLeft ? .bottomRight : .bottomLeft) }
-        if bottomTrailing { roundedCorners.insert(isRightToLeft ? .bottomLeft : .bottomRight) }
-
-        return roundedCorners
     }
 }
 
@@ -2766,36 +3028,6 @@ enum MessageMediaGridPresentation {
             overflowCount: hiddenCount(totalCount: count)
         )
     }
-
-    static func columnCount(totalCount: Int) -> Int {
-        totalCount <= 1 ? 1 : 2
-    }
-
-    static func rowCount(totalCount: Int) -> Int {
-        let visible = visibleCount(totalCount: totalCount)
-        let columns = columnCount(totalCount: totalCount)
-        guard visible > 0 else { return 0 }
-        return Int(ceil(Double(visible) / Double(columns)))
-    }
-
-    static func roundedCorners(totalCount: Int, tileIndex: Int) -> MessageMediaTileCornerRadii {
-        let visibleCount = visibleCount(totalCount: totalCount)
-        guard tileIndex >= 0, tileIndex < visibleCount else { return .none }
-
-        let columns = columnCount(totalCount: totalCount)
-        let rows = rowCount(totalCount: totalCount)
-        let row = tileIndex / columns
-        let column = tileIndex % columns
-
-        let lastRowItemCount = visibleCount - ((rows - 1) * columns)
-        let isOnlyItemInLastRow = row == rows - 1 && lastRowItemCount == 1
-        return MessageMediaTileCornerRadii(
-            topLeading: row == 0 && column == 0,
-            topTrailing: row == 0 && column == columns - 1,
-            bottomLeading: row == rows - 1 && column == 0,
-            bottomTrailing: row == rows - 1 && (column == columns - 1 || isOnlyItemInLastRow)
-        )
-    }
 }
 
 nonisolated enum MessageVisualMediaBubblePresentation {
@@ -2831,25 +3063,46 @@ nonisolated enum MessageVisualMediaBubblePresentation {
     }
 }
 
+nonisolated private func normalizedSHA256CacheKey(for item: MessageMediaAttachment) -> String {
+    if let raw = item.reference?.plaintextSha256, raw.utf8.count == 64 {
+        var hasUppercase = false
+        var isValid = true
+        for byte in raw.utf8 {
+            if (0x30...0x39).contains(byte) || (0x61...0x66).contains(byte) {
+                continue
+            } else if (0x41...0x46).contains(byte) {
+                hasUppercase = true
+            } else {
+                isValid = false
+                break
+            }
+        }
+        if isValid {
+            return "sha256:\(hasUppercase ? raw.lowercased() : raw)"
+        }
+    }
+    return "item:\(item.id)"
+}
+
 nonisolated enum MessageVideoThumbnailPresentation {
     static func cacheKey(for item: MessageMediaAttachment) -> String {
-        if let hash = item.reference?.plaintextSha256.lowercased(),
-           hash.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil
-        {
-            return "sha256:\(hash)"
-        }
-        return "item:\(item.id)"
+        normalizedSHA256CacheKey(for: item)
     }
 }
 
 nonisolated enum MessageMediaThumbnailPresentation {
     static func cacheKey(for item: MessageMediaAttachment) -> String {
-        if let hash = item.reference?.plaintextSha256.lowercased(),
-           hash.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil
-        {
-            return "sha256:\(hash)"
-        }
-        return "item:\(item.id)"
+        normalizedSHA256CacheKey(for: item)
+    }
+
+    static func sharedMediaPixelSize(scale: CGFloat) -> Int {
+        max(1, Int(ceil(120 * scale)))
+    }
+
+    /// Shared Media can open its gallery from a matching timeline thumbnail.
+    /// Keep the original bytes for that size even when the tile only needs pixels.
+    static func cachedSource(_ data: Data, maxPixelSize: Int, scale: CGFloat, needsSourceData: Bool) -> Data? {
+        needsSourceData || maxPixelSize == sharedMediaPixelSize(scale: scale) ? data : nil
     }
 }
 
@@ -2861,12 +3114,7 @@ nonisolated enum MessageAudioBubblePresentation {
     }
 
     static func cacheKey(for item: MessageMediaAttachment) -> String {
-        if let hash = item.reference?.plaintextSha256.lowercased(),
-           hash.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil
-        {
-            return "sha256:\(hash)"
-        }
-        return "item:\(item.id)"
+        normalizedSHA256CacheKey(for: item)
     }
 
     static func durationLabel(_ duration: Double?) -> String? {
@@ -2889,7 +3137,8 @@ private struct MessageMediaTile: View {
     let onOpenVideo: (MessageMediaAttachment) -> Void
 
     @Environment(\.displayScale) private var displayScale
-    @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
+    @Environment(\.timelineRowVisibility) private var rowVisibility
+    private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
     @State private var image: UIImage?
     @State private var gifData: Data?
     @State private var gifReplay = 0
@@ -2904,15 +3153,45 @@ private struct MessageMediaTile: View {
         MessageMediaThumbnailPresentation.cacheKey(for: item)
     }
 
+    private var maxThumbnailPixelSize: Int {
+        max(1, Int(ceil(max(size.width, size.height) * displayScale)))
+    }
+
+    private var canReplayGIF: Bool {
+        item.isGIF && loadedImageID == item.id && gifData != nil
+    }
+
+    private var hasUsableThumbnail: Bool {
+        guard let cached = MessageMediaThumbnailDecoder.cachedThumbnail(
+            for: thumbnailCacheKey, maxPixelSize: maxThumbnailPixelSize
+        ) else { return false }
+        return !needsSourceData || cached.sourceData != nil
+    }
+
+    private var needsSourceData: Bool { item.supportsAnimatedPlayback || item.reference == nil }
+
+    private var displayedImage: UIImage? {
+        guard item.isImage else { return nil }
+        if loadedImageID == item.id {
+            if let image { return image }
+            if didFail { return nil }
+        }
+        return MessageMediaThumbnailDecoder.cachedThumbnail(
+            for: thumbnailCacheKey,
+            maxPixelSize: maxThumbnailPixelSize
+        )?.image
+    }
+
     var body: some View {
+        let currentImage = displayedImage
         ZStack {
-            if item.isImage, loadedImageID == item.id, let image {
-                AttachmentGIFPlayback(contentID: item.id, data: gifData, activity: isTimelineRowVisible ? .active : .inactive) { playback in
+            if item.isImage, let currentImage {
+                AttachmentGIFPlayback(contentID: item.id, data: loadedImageID == item.id ? gifData : nil, activity: isTimelineRowVisible ? .active : .inactive) { playback in
                     if let playback {
                         AttachmentGIFImage(data: playback.data, playbackID: playback.id, contentMode: .scaleAspectFill,
-                            onCompletion: playback.finish)
+                            remainingFrames: .some(playback.remainingFrames), onCompletion: playback.finish)
                     } else {
-                        Image(uiImage: image).resizable().scaledToFill()
+                        Image(uiImage: currentImage).resizable().scaledToFill()
                     }
                 }
                 .id(gifReplay)
@@ -2953,7 +3232,7 @@ private struct MessageMediaTile: View {
                     .font(.title2.weight(.medium))
                     .foregroundStyle(.white)
                     .allowsHitTesting(false)
-            } else if item.isGIF, loadedImageID == item.id, image != nil {
+            } else if item.isGIF, currentImage != nil {
                 Text("GIF")
                     .font(.caption)
                     .padding(.horizontal, 7)
@@ -2965,7 +3244,7 @@ private struct MessageMediaTile: View {
                     .allowsHitTesting(false)
             }
 
-            if awaitingManualDownload, !(item.isGIF && loadedImageID == item.id && image != nil) {
+            if awaitingManualDownload && !canReplayGIF {
                 Image(systemName: "arrow.down.circle.fill")
                     .font(.title)
                     .symbolRenderingMode(.palette)
@@ -2979,11 +3258,12 @@ private struct MessageMediaTile: View {
         .task(id: TimelineMediaTaskID(contentID: item.id, isVisible: isTimelineRowVisible,
             policyRevision: MediaAutoDownloadStore.shared.attachmentPolicyRevision(allowingAutomaticLoads: allowsAutomaticMediaLoads))) {
             guard isTimelineRowVisible else { return }
-            // The auto-download policy gates only the automatic fetch: a
-            // cached thumbnail always renders, and a tap always downloads.
-            let maxPixelSize = max(1, Int(ceil(max(size.width, size.height) * displayScale)))
-            if item.isImage,
-               MessageMediaThumbnailDecoder.cachedThumbnail(for: thumbnailCacheKey, maxPixelSize: maxPixelSize) == nil,
+            if explicitReadInFlight || canReplayGIF {
+                awaitingManualDownload = false
+                return
+            }
+            // A still thumbnail cannot authorize a fetch for missing animation bytes.
+            if item.isImage, !hasUsableThumbnail,
                !(allowsAutomaticMediaLoads && MediaAutoDownloadStore.shared.shouldAutoDownload(
                    .image,
                    senderAccountIdHex: mediaSenderAccountIdHex,
@@ -3000,7 +3280,7 @@ private struct MessageMediaTile: View {
         }
         .onTapGesture {
             let request = openIntent?.begin()
-            if item.isGIF, loadedImageID == item.id, gifData != nil {
+            if canReplayGIF {
                 gifReplay &+= 1
                 return
             }
@@ -3064,7 +3344,7 @@ private struct MessageMediaTile: View {
     }
 
     private func loadImageIfNeeded(scale: CGFloat, demand: AttachmentDemand = .automatic) async -> Data? {
-        guard item.isImage, demand != .automatic || (!explicitReadInFlight && !didFail) else { return nil }
+        guard item.isImage, item.allowsAutomaticImageDecoding, demand != .automatic || (!explicitReadInFlight && !didFail) else { return nil }
         let request = UUID()
         imageRequest = request
         explicitReadInFlight = demand != .automatic
@@ -3078,10 +3358,12 @@ private struct MessageMediaTile: View {
         let cached = demand == .retry ? nil : MessageMediaThumbnailDecoder.cachedThumbnail(for: thumbnailCacheKey, maxPixelSize: maxPixelSize)
         // Identical photos share decoded thumbnails. An explicit open still needs
         // the tapped slot's own bytes and acquisition state.
-        if let cached, demand == .automatic || item.reference == nil {
+        if let cached, demand == .automatic || item.reference == nil,
+           !needsSourceData || cached.sourceData != nil {
             image = cached.image
             gifData = item.supportsAnimatedPlayback ? cached.sourceData : nil
             loadedImageID = item.id
+            awaitingManualDownload = false
             didFail = false
             return cached.sourceData
         }
@@ -3123,8 +3405,17 @@ private struct MessageMediaTile: View {
             image = decoded
             gifData = item.supportsAnimatedPlayback ? data : nil
             loadedImageID = item.id
-            if cached == nil {
-                MessageMediaThumbnailDecoder.store(decoded, sourceData: data, for: thumbnailCacheKey, maxPixelSize: maxPixelSize)
+            awaitingManualDownload = false
+            let storedSourceData = MessageMediaThumbnailPresentation.cachedSource(
+                data, maxPixelSize: maxPixelSize, scale: scale, needsSourceData: needsSourceData
+            )
+            if cached == nil || (storedSourceData != nil && cached?.sourceData == nil) {
+                MessageMediaThumbnailDecoder.store(
+                    decoded,
+                    sourceData: storedSourceData,
+                    for: thumbnailCacheKey,
+                    maxPixelSize: maxPixelSize
+                )
             }
             return data
         } catch {
@@ -3149,16 +3440,20 @@ struct MessageMediaPlaceholderBackground: View {
     let height: CGFloat
     var usesSentBubbleColors = false
 
+    @State private var loadedThumbhash: String?
     @State private var image: UIImage?
-    @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
+    @Environment(\.timelineRowVisibility) private var rowVisibility
+    private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
 
     var body: some View {
+        let displayedImage = (loadedThumbhash == thumbhash ? image : nil)
+            ?? thumbhash.flatMap(ThumbHashImageCache.shared.cachedImage(for:))
         ZStack {
             (usesSentBubbleColors
                 ? MessageBubblePalette.sentForeground.opacity(MessageBubbleReplyLayout.sentCardOpacity)
                 : Color(.tertiarySystemFill))
-            if let image {
-                Image(uiImage: image)
+            if let displayedImage {
+                Image(uiImage: displayedImage)
                     .resizable()
                     .scaledToFill()
                     .frame(width: width, height: height)
@@ -3176,11 +3471,22 @@ struct MessageMediaPlaceholderBackground: View {
             contentID: thumbhash ?? "",
             isVisible: isTimelineRowVisible
         )) {
+            guard isTimelineRowVisible, let thumbhash else {
+                image = nil
+                loadedThumbhash = nil
+                return
+            }
+            if let cached = ThumbHashImageCache.shared.cachedImage(for: thumbhash) {
+                image = cached
+                loadedThumbhash = thumbhash
+                return
+            }
             image = nil
-            guard isTimelineRowVisible, let thumbhash else { return }
+            loadedThumbhash = nil
             let decoded = await ThumbHashImageCache.shared.image(for: thumbhash)
             guard !Task.isCancelled else { return }
             image = decoded
+            loadedThumbhash = thumbhash
         }
     }
 }
@@ -3198,7 +3504,8 @@ private struct MessageReplyMediaThumbnail: View {
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
     @Environment(\.mediaSenderAccountIdHex) private var mediaSenderAccountIdHex
     @Environment(\.displayScale) private var displayScale
-    @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
+    @Environment(\.timelineRowVisibility) private var rowVisibility
+    private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
     @State private var image: UIImage?
     @State private var loadedItemID: String?
 
@@ -3259,7 +3566,7 @@ private struct MessageReplyMediaThumbnail: View {
         }
 
         let maxPixelSize = max(1, Int(ceil(side * displayScale)))
-        if item.isImage {
+        if item.isImage, item.allowsAutomaticImageDecoding {
             let cacheKey = MessageMediaThumbnailPresentation.cacheKey(for: item)
             if let cached = MessageMediaThumbnailDecoder.cachedThumbnail(
                 for: cacheKey,
@@ -3288,7 +3595,9 @@ private struct MessageReplyMediaThumbnail: View {
             ), !Task.isCancelled else { return }
             MessageMediaThumbnailDecoder.store(
                 thumbnail,
-                sourceData: data,
+                sourceData: MessageMediaThumbnailPresentation.cachedSource(
+                    data, maxPixelSize: maxPixelSize, scale: displayScale, needsSourceData: item.supportsAnimatedPlayback
+                ),
                 for: cacheKey,
                 maxPixelSize: maxPixelSize
             )
@@ -3445,7 +3754,8 @@ private struct MessageVideoAttachmentView: View {
     @State private var previewThumbnail: UIImage?
     @State private var localDuration: Double?
     @State private var lastAdmittedRequest: TimelineMediaTaskID?
-    @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
+    @Environment(\.timelineRowVisibility) private var rowVisibility
+    private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
 
     private var thumbnailCacheKey: String {
         MessageVideoThumbnailPresentation.cacheKey(for: item)
@@ -3570,19 +3880,11 @@ private struct MessageAudioAttachmentView: View {
     @Environment(\.allowsAutomaticMediaLoads) private var allowsAutomaticMediaLoads
     @Environment(\.voicePlaybackCoordinator) private var voicePlaybackCoordinator
     @Environment(\.mediaSenderAccountIdHex) private var mediaSenderAccountIdHex
-    @State private var player: AVAudioPlayer?
     @State private var prefetchedAudio: TimelineMediaTaskID?
-    @State private var isLoading = false
-    @State private var didFail = false
-    @State private var isPlaying = false
-    @State private var progress: CGFloat = 0
     @State private var durationSeconds: Double?
     @State private var waveformSamples: [CGFloat]
-    @State private var speedIndex = 0
-    @State private var progressTask: Task<Void, Never>?
-    @State private var playbackLoadTask: Task<Void, Never>?
-    @State private var audioSessionLease: VoiceAudioSession.Lease?
-    @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
+    @Environment(\.timelineRowVisibility) private var rowVisibility
+    private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
 
     @ScaledMetric(relativeTo: .subheadline)
     private var playIconSize: CGFloat = 16
@@ -3590,7 +3892,6 @@ private struct MessageAudioAttachmentView: View {
     private var speedBadgeWidth: CGFloat = 38
     @ScaledMetric(relativeTo: .caption)
     private var speedBadgeHeight: CGFloat = 28
-    private let speeds: [Float] = [1, 1.5, 2]
     private var playbackKey: VoicePlaybackItemKey {
         VoicePlaybackItemKey(messageIdHex: messageID, attachmentID: item.id)
     }
@@ -3598,23 +3899,23 @@ private struct MessageAudioAttachmentView: View {
         MessageAudioBubblePresentation.cacheKey(for: item)
     }
 
-    private var effectiveIsPlaying: Bool {
-        voicePlaybackCoordinator?.isPlaying(playbackKey) ?? isPlaying
+    private var isPlaying: Bool {
+        voicePlaybackCoordinator?.isPlaying(playbackKey) ?? false
     }
 
-    private var effectiveIsLoading: Bool {
-        voicePlaybackCoordinator?.isLoading(playbackKey) ?? isLoading
+    private var isLoading: Bool {
+        voicePlaybackCoordinator?.isLoading(playbackKey) ?? false
     }
 
-    private var effectiveDidFail: Bool {
-        voicePlaybackCoordinator?.didFail(playbackKey) ?? didFail
+    private var didFail: Bool {
+        voicePlaybackCoordinator?.didFail(playbackKey) ?? false
     }
 
-    private var effectiveProgress: CGFloat {
-        voicePlaybackCoordinator?.progress(for: playbackKey) ?? progress
+    private var progress: CGFloat {
+        voicePlaybackCoordinator?.progress(for: playbackKey) ?? 0
     }
 
-    private var effectiveDuration: Double? {
+    private var duration: Double? {
         voicePlaybackCoordinator?.duration(for: playbackKey) ?? durationSeconds ?? item.durationSeconds
     }
 
@@ -3645,10 +3946,10 @@ private struct MessageAudioAttachmentView: View {
         HStack(spacing: 0) {
             Button(action: togglePlayback) {
                 Group {
-                    if effectiveIsLoading || isUploading {
+                    if isLoading || isUploading {
                         ProgressView().controlSize(.small)
                     } else {
-                        Image(systemName: MessageAudioBubblePresentation.playbackIconName(isPlaying: effectiveIsPlaying, didFail: effectiveDidFail))
+                        Image(systemName: MessageAudioBubblePresentation.playbackIconName(isPlaying: isPlaying, didFail: didFail))
                             .font(.system(size: playIconSize, weight: .semibold))
                     }
                 }
@@ -3657,21 +3958,21 @@ private struct MessageAudioAttachmentView: View {
             }
             .buttonStyle(.plain)
             .disabled(isUploading)
-            .accessibilityLabel(isUploading ? L10n.string("Sending…") : effectiveIsPlaying ? L10n.string("Pause audio message") : L10n.string("Play audio message"))
+            .accessibilityLabel(isUploading ? L10n.string("Sending…") : isPlaying ? L10n.string("Pause audio message") : L10n.string("Play audio message"))
 
-            AudioWaveformView(samples: waveformSamples, progress: effectiveProgress,
+            AudioWaveformView(samples: waveformSamples, progress: progress,
                               barColor: foregroundColor.opacity(0.4), playedColor: foregroundColor, fitsAvailableWidth: true)
                 .frame(height: 32)
 
-            if let duration = effectiveDuration,
-               let remaining = MessageAudioBubblePresentation.durationLabel(duration * (1 - Double(effectiveProgress))) {
+            if let duration,
+               let remaining = MessageAudioBubblePresentation.durationLabel(duration * (1 - Double(progress))) {
                 Text(remaining)
                     .font(.caption.monospacedDigit())
                     .fixedSize()
                     .padding(.horizontal, 6)
             }
-            Button(action: cycleSpeed) {
-                Text(speedLabel)
+            Button { voicePlaybackCoordinator?.cycleSpeed() } label: {
+                Text(voicePlaybackCoordinator?.speedLabel ?? "1x")
                     .font(.caption.weight(.bold))
                     .frame(width: speedBadgeWidth, height: speedBadgeHeight)
                     .background(controlFill, in: Capsule())
@@ -3681,18 +3982,10 @@ private struct MessageAudioAttachmentView: View {
         }
         .foregroundStyle(foregroundColor)
         .frame(width: width)
-        .onDisappear {
-            if voicePlaybackCoordinator == nil {
-                stopPlayback()
-            }
-        }
         .task(id: prefetchID) {
             let request = prefetchID
             guard request.isVisible, prefetchedAudio != request else { return }
             await prefetchIfNeeded(request)
-        }
-        .onChange(of: isTimelineRowVisible) { _, isVisible in
-            if !isVisible, voicePlaybackCoordinator == nil { stopPlayback() }
         }
     }
 
@@ -3702,7 +3995,7 @@ private struct MessageAudioAttachmentView: View {
         if let metadata { applyMetadata(metadata) }
         // Metadata can come from a different message with the same audio.
         // Automatic acquisition belongs to this row’s original slot.
-        guard player == nil, !isLoading, allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.shouldAutoDownload(
+        guard allowsAutomaticMediaLoads, MediaAutoDownloadStore.shared.shouldAutoDownload(
             .audio,
             senderAccountIdHex: mediaSenderAccountIdHex,
             isFromMe: isFromMe
@@ -3727,80 +4020,8 @@ private struct MessageAudioAttachmentView: View {
         isFromMe ? MessageBubblePalette.sentForeground.opacity(0.18) : Color.primary.opacity(0.08)
     }
 
-    private var speedLabel: String {
-        if let voicePlaybackCoordinator {
-            return voicePlaybackCoordinator.speedLabel
-        }
-        return switch speeds[speedIndex] {
-        case 1: "1x"
-        case 1.5: "1.5x"
-        default: "2x"
-        }
-    }
-
     private func togglePlayback() {
-        if let voicePlaybackCoordinator {
-            voicePlaybackCoordinator.togglePlayback(key: playbackKey, item: item, loader: onLoadMedia)
-            return
-        }
-        if isPlaying {
-            pausePlayback()
-            return
-        }
-        if player == nil || didFail {
-            // Store the load+play task so it can be cancelled when the view
-            // disappears mid-load; cancel any prior in-flight load first so we
-            // never stack redundant loads. Mirrors the `progressTask` pattern.
-            playbackLoadTask?.cancel()
-            playbackLoadTask = Task { await loadAndPlay() }
-        } else {
-            playLoadedAudio()
-        }
-    }
-
-    private func cycleSpeed() {
-        if let voicePlaybackCoordinator {
-            voicePlaybackCoordinator.cycleSpeed()
-            return
-        }
-        speedIndex = (speedIndex + 1) % speeds.count
-        player?.rate = speeds[speedIndex]
-        if isPlaying {
-            player?.play()
-            player?.rate = speeds[speedIndex]
-        }
-    }
-
-    private func loadAndPlay() async {
-        let demand = AttachmentDemand.userTap(afterFailure: didFail)
-        isLoading = true
-        didFail = false
-        defer { isLoading = false }
-        do {
-            let data = try await onLoadMedia.data(for: item, demand: demand)
-            // The view may have disappeared (and `stopPlayback` cancelled this
-            // task) while the decrypt/download was in flight. Bail before
-            // touching player state or acquiring the audio-session lease so a
-            // gone view never starts invisible, uncontrollable playback.
-            guard AudioPlaybackLoadOutcome.resolve(isCancelled: Task.isCancelled) == .proceed else { return }
-            let metadata = await audioMetadata(from: data)
-            let next = try await MessageAudioPlayerPreparer.preparedPlayer(from: data)
-            guard AudioPlaybackLoadOutcome.resolve(isCancelled: Task.isCancelled) == .proceed else { return }
-            player = next
-            let playableMetadata = MessageAudioMetadata(
-                durationSeconds: metadata.durationSeconds ?? next.duration,
-                samples: metadata.samples
-            )
-            MessageAudioMetadataCache.store(playableMetadata, for: metadataCacheKey)
-            applyMetadata(playableMetadata)
-            playLoadedAudio()
-        } catch {
-            // A cancelled load is an expected disappearance, not a failure;
-            // don't flip the bubble into the retry/failed state for it.
-            if Task.isCancelled { return }
-            didFail = true
-            isPlaying = false
-        }
+        voicePlaybackCoordinator?.togglePlayback(key: playbackKey, item: item, loader: onLoadMedia)
     }
 
     private var embeddedMetadata: MessageAudioMetadata? {
@@ -3839,96 +4060,6 @@ private struct MessageAudioAttachmentView: View {
         durationSeconds = metadata.durationSeconds
         waveformSamples = MediaWaveformAnalyzer.normalized(metadata.samples)
     }
-
-    private func playLoadedAudio() {
-        guard let player else { return }
-        do {
-            releaseAudioSession()
-            audioSessionLease = try VoiceAudioSession.configureForPlayback()
-        } catch {
-            failPlaybackStart()
-            return
-        }
-        if player.currentTime >= player.duration {
-            player.currentTime = 0
-        }
-        player.enableRate = true
-        player.rate = speeds[speedIndex]
-        guard player.play() else {
-            failPlaybackStart()
-            return
-        }
-        player.rate = speeds[speedIndex]
-        didFail = false
-        isPlaying = true
-        startProgressLoop()
-    }
-
-    private func pausePlayback() {
-        progressTask?.cancel()
-        progressTask = nil
-        player?.pause()
-        isPlaying = false
-        releaseAudioSession()
-    }
-
-    private func failPlaybackStart() {
-        progressTask?.cancel()
-        progressTask = nil
-        releaseAudioSession()
-        didFail = true
-        isPlaying = false
-    }
-
-    private func startProgressLoop() {
-        progressTask?.cancel()
-        progressTask = Task { @MainActor in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 120_000_000)
-                guard !Task.isCancelled else { return }
-                guard let player else { return }
-                let duration = max(0.01, player.duration)
-                progress = min(1, max(0, CGFloat(player.currentTime / duration)))
-                if !player.isPlaying {
-                    finishPlayback()
-                    if progress >= 0.995 {
-                        progress = 0
-                        player.currentTime = 0
-                    }
-                    return
-                }
-            }
-        }
-    }
-
-    private func finishPlayback() {
-        progressTask?.cancel()
-        progressTask = nil
-        isPlaying = false
-        releaseAudioSession()
-    }
-
-    private func stopPlayback() {
-        progressTask?.cancel()
-        progressTask = nil
-        // Cancel any in-flight load+play task. Without this, a load resolving
-        // after the view disappeared would start playback (and acquire the
-        // `.playback` lease) on a view that is no longer on screen.
-        playbackLoadTask?.cancel()
-        playbackLoadTask = nil
-        let shouldDeactivate = isPlaying || player?.isPlaying == true || audioSessionLease != nil
-        player?.stop()
-        isPlaying = false
-        if shouldDeactivate {
-            releaseAudioSession()
-        }
-    }
-
-    private func releaseAudioSession() {
-        VoiceAudioSession.deactivate(audioSessionLease)
-        audioSessionLease = nil
-    }
-
 }
 
 private struct MessageAudioMetadata: Sendable {
@@ -3987,7 +4118,8 @@ private struct MessageDocumentAttachmentView: View {
     @Environment(\.mediaOpenIntent) private var openIntent
     @Environment(\.timelinePreviewSearch) private var transcriptSearch
     @Environment(\.locale) private var locale
-    @Environment(\.timelineRowIsVisible) private var isTimelineRowVisible
+    @Environment(\.timelineRowVisibility) private var rowVisibility
+    private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
     let item: MessageMediaAttachment
     var captionText: String? = nil
     let isFromMe: Bool
@@ -4150,13 +4282,19 @@ private struct MessageDocumentAttachmentView: View {
     }
 
     private var fileDetail: String {
-        let type = fileExtension.isEmpty ? MediaAttachmentPolicy.canonicalMediaType(item.mediaType) : fileExtension.uppercased()
-        guard let count = item.localData?.count ?? liftedDetails?.size ?? byteCount else { return type }
-        return "\(type) • \(count.formatted(.byteCount(style: .file).locale(locale)))"
+        let type = fileExtension.isEmpty ? MediaAttachmentPolicy.canonicalMediaType(item.effectiveMediaType) : fileExtension.uppercased()
+        var parts = [type]
+        if let count = item.localData?.count ?? liftedDetails?.size ?? byteCount {
+            parts.append(count.formatted(.byteCount(style: .file).locale(locale)))
+        }
+        if item.isImage && !item.allowsAutomaticImageDecoding {
+            parts.append(L10n.string("Tap to open"))
+        }
+        return parts.joined(separator: " • ")
     }
 
     private var fileExtension: String {
-        MediaAttachmentPolicy.fileExtension(for: item.mediaType, fileName: item.fileName).lowercased()
+        MediaAttachmentPolicy.fileExtension(for: item.effectiveMediaType, fileName: item.fileName).lowercased()
     }
 
     private var fileSymbol: String {
@@ -4166,7 +4304,8 @@ private struct MessageDocumentAttachmentView: View {
         case "xls", "xlsx": "tablecells"
         case "zip": "archivebox"
         case "vcf", "vcard": "person.crop.circle"
-        default: "doc"
+        case "heic", "heif", "avif": "photo"
+        default: item.isImage ? "photo" : "doc"
         }
     }
 
@@ -4245,6 +4384,7 @@ private struct MessageDocumentAttachmentView: View {
 }
 
 enum MessageVideoThumbnailDecoder {
+    private static let loadLimiter = CancellableLoadLimiter(maximumConcurrentLoads: 2)
     static let playedPosterPixelSize = 768
     static let playedPreviewDidChange = Notification.Name("MessageVideoPlayedPreviewDidChange")
 
@@ -4259,7 +4399,7 @@ enum MessageVideoThumbnailDecoder {
         guard needsPoster || needsDuration else { return }
         let poster = needsPoster ? await thumbnail(url: url, maxPixelSize: size, scale: scale) : nil
         let time = needsDuration ? try? await AVURLAsset(url: url).load(.duration) : nil
-        guard !Task.isCancelled, epoch == MessageMediaCache.currentProducerEpoch(),
+        guard !Task.isCancelled, MessageMediaCache.isCurrent(epoch),
               revision == AttachmentPresentationState.shared.revision else { return }
         if let poster { store(poster, for: key, maxPixelSize: size) }
         if let time { store(duration: time.seconds, for: key) }
@@ -4296,30 +4436,30 @@ enum MessageVideoThumbnailDecoder {
     }
 
     static func store(_ image: UIImage, for itemID: String, maxPixelSize: Int) {
-        let pixelCost = max(1, Int(image.size.width * image.scale * image.size.height * image.scale * 4))
         cache.setObject(
             image,
             forKey: cacheKey(for: itemID, maxPixelSize: maxPixelSize),
-            cost: pixelCost
+            cost: DecodedImageCost.decodedBitmapByteCost(for: image)
         )
     }
 
     static func thumbnail(url: URL, maxPixelSize: Int, scale: CGFloat) async -> UIImage? {
+        guard !Task.isCancelled else { return nil }
+        guard let reservation = await loadLimiter.acquire() else { return nil }
+        guard !Task.isCancelled else {
+            await loadLimiter.release(reservation)
+            return nil
+        }
         let asset = AVURLAsset(url: url)
         let boundedSize = max(1, maxPixelSize)
         let imageScale = max(1, scale)
-        return await withCheckedContinuation { continuation in
-            let generator = AVAssetImageGenerator(asset: asset)
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: boundedSize, height: boundedSize)
-            generator.generateCGImageAsynchronously(for: .zero) { image, _, error in
-                guard let image, error == nil else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                continuation.resume(returning: UIImage(cgImage: image, scale: imageScale, orientation: .up))
-            }
-        }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: boundedSize, height: boundedSize)
+        let cgImage = (try? await generator.image(at: .zero))?.image
+        await loadLimiter.release(reservation)
+        guard !Task.isCancelled, let cgImage else { return nil }
+        return UIImage(cgImage: cgImage, scale: imageScale, orientation: .up)
     }
 
     private static func cacheKey(for itemID: String, maxPixelSize: Int) -> NSString {
@@ -4331,9 +4471,9 @@ enum MessageMediaThumbnailDecoder {
     static func clear() { cache.removeAllObjects() }
     private final class CachedThumbnail: NSObject {
         let image: UIImage
-        let sourceData: Data
+        let sourceData: Data?
 
-        init(image: UIImage, sourceData: Data) {
+        init(image: UIImage, sourceData: Data?) {
             self.image = image
             self.sourceData = sourceData
         }
@@ -4346,14 +4486,14 @@ enum MessageMediaThumbnailDecoder {
         return cache
     }()
 
-    static func cachedThumbnail(for itemID: String, maxPixelSize: Int) -> (image: UIImage, sourceData: Data)? {
+    static func cachedThumbnail(for itemID: String, maxPixelSize: Int) -> (image: UIImage, sourceData: Data?)? {
         guard let cached = cache.object(forKey: cacheKey(for: itemID, maxPixelSize: maxPixelSize)) else {
             return nil
         }
         return (cached.image, cached.sourceData)
     }
 
-    static func store(_ image: UIImage, sourceData: Data, for itemID: String, maxPixelSize: Int) {
+    static func store(_ image: UIImage, sourceData: Data?, for itemID: String, maxPixelSize: Int) {
         cache.setObject(
             CachedThumbnail(image: image, sourceData: sourceData),
             forKey: cacheKey(for: itemID, maxPixelSize: maxPixelSize),
@@ -4361,10 +4501,11 @@ enum MessageMediaThumbnailDecoder {
         )
     }
 
-    static func thumbnailCacheCost(for image: UIImage, sourceData: Data) -> Int {
+    static func thumbnailCacheCost(for image: UIImage, sourceData: Data?) -> Int {
         let bitmapCost = DecodedImageCost.decodedBitmapByteCost(for: image)
-        guard Int.max - bitmapCost >= sourceData.count else { return Int.max }
-        return max(1, bitmapCost + sourceData.count)
+        let sourceBytes = sourceData?.count ?? 0
+        guard Int.max - bitmapCost >= sourceBytes else { return Int.max }
+        return max(1, bitmapCost + sourceBytes)
     }
 
     static func image(
@@ -4508,8 +4649,8 @@ struct MessageMediaGallery: Identifiable {
         initialMediaData: Data? = nil,
         messageIdByItemID: [String: String] = [:]
     ) {
-        guard initialItem.isImage || initialItem.isVideo else { return nil }
-        let visualItems = items.filter { $0.isImage || $0.isVideo }
+        guard initialItem.isVisualGalleryMedia else { return nil }
+        let visualItems = items.filter(\.isVisualGalleryMedia)
         if visualItems.contains(where: { $0.id == initialItem.id }) {
             self.items = visualItems
         } else {
@@ -5460,7 +5601,9 @@ private struct MessageMediaFullscreenImagePage: View {
                         activity: isSelected ? .active : .inactive) { playback in
                         ZoomableMediaImage(image: image, isSelected: isSelected,
                             onTap: onToggleChrome, onZoomChanged: onZoomChanged,
-                            gifData: playback?.data, playbackID: playback?.id, onGIFCompletion: playback?.finish)
+                            gifData: playback?.data, playbackID: playback?.id,
+                            gifRemainingFrames: playback.map(\.remainingFrames),
+                            onGIFCompletion: playback?.finish)
                     }
                 } else if isLoading, waitingForTap {
                     Button { loadRequest += 1 } label: { ProgressView().padding(8) }

@@ -11,7 +11,7 @@ nonisolated struct GroupSharedMediaItem: Identifiable, Equatable {
     var senderAccountIdHex: String? = nil
 
     var isVisual: Bool {
-        attachment.isImage || attachment.isVideo
+        attachment.isVisualGalleryMedia
     }
 }
 
@@ -189,7 +189,8 @@ nonisolated enum GroupSharedMediaPresentation {
                             kind: message.kind,
                             content: message.plaintext,
                             timelineAt: message.timelineAt,
-                            isLinkEligible: true
+                            isLinkEligible: true,
+                            markdown: message.contentTokens
                         )
                         return !SharedMediaLibraryPresentation.linkItems(from: [record]).isEmpty
                     case .messageEditedOrReprojected, .messageDeleted:
@@ -421,6 +422,8 @@ nonisolated struct GroupSharedMediaThumbnailLoadGate: Equatable {
 }
 
 struct GroupSharedMediaThumbnail: View {
+    private static let loadLimiter = CancellableLoadLimiter(maximumConcurrentLoads: 4)
+
     let item: MessageMediaAttachment
     var senderAccountIdHex: String? = nil
     let onLoadMedia: ConversationMediaLoader
@@ -434,17 +437,38 @@ struct GroupSharedMediaThumbnail: View {
     @State private var didFail = false
     @State private var awaitingManualDownload = false
 
-    private let pointSize: CGFloat = 120
-
     private var maxThumbnailPixelSize: Int {
-        max(1, Int(ceil(pointSize * displayScale)))
+        MessageMediaThumbnailPresentation.sharedMediaPixelSize(scale: displayScale)
+    }
+
+    private var cachedThumbnailImage: UIImage? {
+        let maxPixelSize = maxThumbnailPixelSize
+        let cacheKey = MessageMediaThumbnailPresentation.cacheKey(for: item)
+        if item.isImage {
+            return MessageMediaThumbnailDecoder.cachedThumbnail(
+                for: cacheKey,
+                maxPixelSize: maxPixelSize
+            )?.image
+        }
+        if item.isVideo {
+            return item.thumbnail ?? MessageVideoThumbnailDecoder.cachedThumbnail(
+                for: MessageVideoThumbnailPresentation.cacheKey(for: item),
+                maxPixelSize: MessageVideoThumbnailDecoder.playedPosterPixelSize
+            )
+        }
+        return nil
+    }
+
+    private var displayedThumbnail: UIImage? {
+        thumbnail ?? cachedThumbnailImage
     }
 
     private var canOpenGallery: Bool {
-        item.isVideo || thumbnail != nil
+        item.isVideo || displayedThumbnail != nil
     }
 
     var body: some View {
+        let visibleThumbnail = displayedThumbnail
         Button {
             Task {
                 if !canOpenGallery {
@@ -460,25 +484,22 @@ struct GroupSharedMediaThumbnail: View {
                 onOpen(initialData)
             }
         } label: {
-            GeometryReader { geometry in
-                ZStack {
-                    Color(.tertiarySystemFill)
-                    if let thumbnail {
-                        Image(uiImage: thumbnail)
+            Color(.tertiarySystemFill)
+                .aspectRatio(1, contentMode: .fit)
+                .overlay {
+                    if let visibleThumbnail {
+                        Image(uiImage: visibleThumbnail)
                             .resizable()
                             .scaledToFill()
-                            .frame(
+                    } else if item.isVideo {
+                        GeometryReader { geometry in
+                            MessageMediaPlaceholderBackground(
+                                thumbhash: item.reference?.thumbhash ?? item.thumbhash,
+                                fallbackSystemName: "play.rectangle",
                                 width: geometry.size.width,
                                 height: geometry.size.height
                             )
-                            .clipped()
-                    } else if item.isVideo {
-                        MessageMediaPlaceholderBackground(
-                            thumbhash: item.reference?.thumbhash ?? item.thumbhash,
-                            fallbackSystemName: "play.rectangle",
-                            width: geometry.size.width,
-                            height: geometry.size.height
-                        )
+                        }
                     } else if loads.isLoading {
                         ProgressView()
                             .controlSize(.small)
@@ -488,7 +509,8 @@ struct GroupSharedMediaThumbnail: View {
                             .font(.title3)
                             .foregroundStyle(.secondary)
                     }
-
+                }
+                .overlay {
                     if item.isVideo {
                         Image(systemName: "play.fill")
                             .font(.headline)
@@ -497,11 +519,8 @@ struct GroupSharedMediaThumbnail: View {
                             .background(Color.black.opacity(0.55), in: Circle())
                     }
                 }
-                .frame(width: geometry.size.width, height: geometry.size.height)
                 .clipped()
-            }
-            .aspectRatio(1, contentMode: .fit)
-            .contentShape(Rectangle())
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.fileName)
@@ -549,36 +568,16 @@ struct GroupSharedMediaThumbnail: View {
 
     @MainActor
     private func restoreCachedThumbnail() -> Bool {
-        let maxPixelSize = maxThumbnailPixelSize
-        let cacheKey = MessageMediaThumbnailPresentation.cacheKey(for: item)
-        if item.isImage,
-           let cached = MessageMediaThumbnailDecoder.cachedThumbnail(
-            for: cacheKey,
-            maxPixelSize: maxPixelSize
-           )
-        {
-            thumbnail = cached.image
-            didFail = false
-            awaitingManualDownload = false
-            return true
-        }
-        if item.isVideo,
-           let cached = item.thumbnail ?? MessageVideoThumbnailDecoder.cachedThumbnail(
-            for: MessageVideoThumbnailPresentation.cacheKey(for: item),
-            maxPixelSize: MessageVideoThumbnailDecoder.playedPosterPixelSize
-           )
-        {
-            thumbnail = cached
-            didFail = false
-            awaitingManualDownload = false
-            return true
-        }
-        return false
+        guard let cachedThumbnailImage else { return false }
+        thumbnail = cachedThumbnailImage
+        didFail = false
+        awaitingManualDownload = false
+        return true
     }
 
     @MainActor
     private func load(demand: AttachmentDemand) async {
-        guard item.isImage else { return }
+        guard item.isImage, item.allowsAutomaticImageDecoding else { return }
         if demand != .retry, restoreCachedThumbnail() { return }
         let maxPixelSize = maxThumbnailPixelSize
         let cacheKey = MessageMediaThumbnailPresentation.cacheKey(for: item)
@@ -589,6 +588,13 @@ struct GroupSharedMediaThumbnail: View {
         didFail = false
         awaitingManualDownload = false
         defer { loads.finish(load) }
+        // A tap must be able to join an automatic transfer immediately.
+        let reservation = demand.isUserInitiated ? nil : await Self.loadLimiter.acquire()
+        guard demand.isUserInitiated || reservation != nil else { return }
+        defer {
+            if let reservation { Task { await Self.loadLimiter.release(reservation) } }
+        }
+        guard !Task.isCancelled, loads.owns(load) else { return }
         do {
             let data = try await onLoadMedia.data(for: item, demand: demand)
             guard !Task.isCancelled, loads.owns(load) else { return }

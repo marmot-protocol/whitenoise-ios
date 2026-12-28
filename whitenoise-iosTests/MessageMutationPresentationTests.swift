@@ -58,88 +58,54 @@ struct MessageMutationPolicyTests {
         #expect(MessageEditingPolicy.normalizedContent(exact + "y") == nil)
     }
 
+    @MainActor
     @Test func forwardingDestinationsIncludeAllExistingChatsExceptCurrentAndPending() {
-        let current = hex("01")
-        let alpha = hex("02")
-        let beta = hex("03")
-        let rows = [
-            chatRow(id: beta, title: "beta"),
-            chatRow(id: current, title: "Current"),
-            chatRow(id: alpha, title: "Alpha"),
-            chatRow(id: alpha, title: "Duplicate"),
-            chatRow(id: hex("04"), title: "Archived", archived: true),
-            chatRow(id: hex("05"), title: "Pending", pending: true),
-            chatRow(id: hex("06"), title: "Left", membership: .left),
-            chatRow(id: hex("07"), title: "Removed", membership: .removed),
-        ]
-
         let destinations = MessageForwardDestinationPresentation.destinations(
-            from: rows,
-            excludingGroupIdHex: current
+            from: [
+                chatListRow(groupIdHex: "beta", title: "beta"),
+                chatListRow(groupIdHex: "current", title: "Current"),
+                chatListRow(groupIdHex: "alpha", title: "Alpha"),
+                chatListRow(groupIdHex: "archived", archived: true, title: "Archived"),
+                chatListRow(groupIdHex: "pending", pendingConfirmation: true, title: "Pending"),
+                // A forward to a chat the user left, or is leaving, fails at send.
+                chatListRow(groupIdHex: "left", title: "Left", selfMembership: .left),
+                chatListRow(groupIdHex: "removed", title: "Removed", selfMembership: .removed),
+                chatListRow(groupIdHex: "leaving", title: "Leaving", leaveRequestPending: true),
+            ].map { presentedRow($0) },
+            excludingGroupIdHex: "current",
+            nickname: { _ in nil }
         )
-        // Archived chats remain valid destinations (still a member); left and
-        // removed chats are excluded — a forward to one fails at send.
-        #expect(destinations.map(\.id) == [alpha, hex("04"), beta])
+
+        #expect(destinations.map(\.id) == ["alpha", "archived", "beta"])
         #expect(destinations.map(\.title) == ["Alpha", "Archived", "beta"])
     }
 
+    /// As in the chat list: MDK's title and picture, with the user's nickname on top.
     @MainActor
-    @Test func forwardingDestinationsExcludeLeftAndRemovedChats() {
-        // Left/removed rows persist in the chat-list model but a forward to
-        // one fails at send; they must never be offered.
-        let items = [
-            chatItem(id: hex("01"), rowTitle: "Member", displayTitle: "Member"),
-            chatItem(id: hex("02"), rowTitle: "Left", displayTitle: "Left", membership: .left),
-            chatItem(id: hex("03"), rowTitle: "Removed", displayTitle: "Removed", membership: .removed),
-        ]
-        let fromItems = MessageForwardDestinationPresentation.destinations(
-            from: items,
-            excludingGroupIdHex: "other"
-        )
-        #expect(fromItems.map(\.id) == [hex("01")])
+    @Test func forwardingDestinationsLookLikeTheirChatListRows() throws {
+        let peer = hex("22")
+        // MDK's plain row has no name for a direct chat, only its id.
+        let direct = PresentedChatRowFfi(
+            row: chatListRow(groupIdHex: "direct", title: "direct", conversationKind: .direct),
+            presentation: ConversationPresentationFfi(
+                title: .literal(text: "Alice"), avatar: .placeholder(stableSeed: peer, source: .peerFallback),
+                titleSource: .peerProfile, avatarSource: .peerFallback, peerId: peer, resolution: .lastKnown),
+            avatarAsset: storedAvatarAsset("alice"))
+        func destination(nickname: String?) throws -> MessageForwardDestination {
+            try #require(MessageForwardDestinationPresentation.destinations(
+                from: [direct], excludingGroupIdHex: "other", nickname: { $0 == peer ? nickname : nil }).first)
+        }
 
-        let rows = [
-            chatRow(id: hex("01"), title: "Member"),
-            chatRow(id: hex("02"), title: "Left", membership: .left),
-            chatRow(id: hex("03"), title: "Removed", membership: .removed),
-        ]
-        let fromRows = MessageForwardDestinationPresentation.destinations(
-            from: rows,
-            excludingGroupIdHex: "other"
-        )
-        #expect(fromRows.map(\.id) == [hex("01")])
-    }
-
-    @MainActor
-    @Test func forwardingDestinationsUseEveryLiveEnrichedChatListItem() {
-        let current = hex("11")
-        let direct = hex("12")
-        let group = hex("13")
-        let items = [
-            chatItem(id: current, rowTitle: "Current", displayTitle: "Current"),
-            chatItem(id: direct, rowTitle: direct, displayTitle: "Alice"),
-            chatItem(
-                id: group,
-                rowTitle: "Raw group",
-                displayTitle: "Weekend plans",
-                archived: true
-            ),
-        ]
-
-        let destinations = MessageForwardDestinationPresentation.destinations(
-            from: items,
-            excludingGroupIdHex: current
-        )
-
-        #expect(destinations.map(\.id) == [direct, group])
-        #expect(destinations.map(\.title) == ["Alice", "Weekend plans"])
+        #expect(try destination(nickname: nil).title == "Alice")
+        #expect(try destination(nickname: "Ali").title == "Ali")
+        #expect(try destination(nickname: nil).avatar.asset == storedAvatarAsset("alice"))
     }
 
     @Test func forwardPickerFiltersTitlesWithoutChangingDestinationOrder() {
         let destinations = [
-            MessageForwardDestination(id: "1", title: "Weekend Plans", avatarURL: nil),
-            MessageForwardDestination(id: "2", title: "Alice", avatarURL: nil),
-            MessageForwardDestination(id: "3", title: "Work Updates", avatarURL: nil),
+            MessageForwardDestination(id: "1", title: "Weekend Plans", avatar: ChatAvatar(groupIdHex: "1", seed: "1")),
+            MessageForwardDestination(id: "2", title: "Alice", avatar: ChatAvatar(groupIdHex: "2", seed: "2")),
+            MessageForwardDestination(id: "3", title: "Work Updates", avatar: ChatAvatar(groupIdHex: "3", seed: "3")),
         ]
 
         #expect(ForwardMessagePresentation.filtered(destinations, query: "").map(\.id) == ["1", "2", "3"])
@@ -168,63 +134,6 @@ struct MessageMutationPolicyTests {
             receivedAt: 1
         )
     }
-
-    private func chatRow(
-        id: String,
-        title: String,
-        archived: Bool = false,
-        pending: Bool = false,
-        membership: SelfMembershipFfi = .member
-    ) -> ChatListRowFfi {
-        ChatListRowFfi(
-            groupIdHex: id,
-            pinned: false,
-            pinnedPosition: nil,
-            archived: archived,
-            pendingConfirmation: pending,
-            title: title,
-            groupName: title,
-            avatarUrl: nil,
-            avatar: nil,
-            lastMessage: nil,
-            unreadCount: 0,
-            hasUnread: false,
-            manuallyMarkedUnread: false,
-            unreadMentionCount: 0,
-            unreadMention: false,
-            firstUnreadMessageIdHex: nil,
-            lastReadMessageIdHex: nil,
-            lastReadTimelineAt: nil,
-            conversationCreatedAt: 1,
-            activitySortAt: 1,
-            updatedAt: 1,
-            selfMembership: membership,
-            conversationKind: .group,
-            muted: false,
-            mutedUntilMs: nil,
-            leaveRequestPending: false,
-            leaveRequestedAtMs: nil
-        )
-    }
-
-    private func chatItem(
-        id: String,
-        rowTitle: String,
-        displayTitle: String,
-        archived: Bool = false,
-        membership: SelfMembershipFfi = .member
-    ) -> ChatsListViewModel.Item {
-        ChatsListViewModel.Item(
-            row: chatRow(
-                id: id,
-                title: rowTitle,
-                archived: archived,
-                membership: membership
-            ),
-            avatarURL: nil,
-            title: displayTitle
-        )
-    }
 }
 
 @MainActor
@@ -245,7 +154,7 @@ struct ConversationEditProjectionTests {
         let rejected = editRecord(
             id: hex("20"), target: target.messageIdHex, sender: target.sender, text: "rejected edit", at: 2
         )
-        _ = cache.setRecord(rejected, invalidated: true, deleted: false)
+        cache.setRecord(rejected, invalidated: true, deleted: false)
 
         #expect(cache.displayRecord(for: target).plaintext == "original")
     }
@@ -258,9 +167,9 @@ struct ConversationEditProjectionTests {
         let wrongAuthor = editRecord(id: hex("30"), target: target.messageIdHex, sender: hex("bb"), text: "wrong", at: 3)
         let invalidated = editRecord(id: hex("40"), target: target.messageIdHex, sender: target.sender, text: "invalid", at: 4)
 
-        _ = cache.setRecord(valid, invalidated: false, deleted: false)
-        _ = cache.setRecord(wrongAuthor, invalidated: false, deleted: false)
-        _ = cache.setRecord(invalidated, invalidated: true, deleted: false)
+        cache.setRecord(valid, invalidated: false, deleted: false)
+        cache.setRecord(wrongAuthor, invalidated: false, deleted: false)
+        cache.setRecord(invalidated, invalidated: true, deleted: false)
         #expect(cache.displayRecord(for: target).plaintext == "valid")
         #expect(cache.isEdited(target))
 
@@ -274,92 +183,37 @@ struct ConversationEditProjectionTests {
         cache.removeOptimistic(targetMessageIdHex: target.messageIdHex)
         #expect(cache.displayRecord(for: target).plaintext == "valid")
 
-        _ = cache.setRecord(valid, invalidated: false, deleted: true)
+        cache.setRecord(valid, invalidated: false, deleted: true)
         #expect(cache.displayRecord(for: target).plaintext == "original")
         #expect(!cache.isEdited(target))
     }
 
-    @Test func timelineRendersOneOriginalRowWithLatestEditBodyAndEditedState() throws {
-        let groupId = hex("cc")
-        let sender = hex("dd")
-        let targetId = hex("10")
-        let store = TimelineStore(appState: nil, groupIdHex: groupId)
-        let target = timelineRecord(
-            id: targetId,
-            groupId: groupId,
-            sender: sender,
-            text: "original",
-            kind: MessageSemantics.kindChat,
-            at: 1
-        )
+    /// MDK puts the edited text into the message's own row. The edit's row shows nothing.
+    @Test func anEditedMessageIsOneRowUntilTheEditIsGone() throws {
+        let store = TimelineStore(appState: nil, groupIdHex: hex("cc"))
+        let original = timelineRecord(
+            id: hex("10"), groupId: hex("cc"), sender: hex("dd"), text: "original",
+            kind: MessageSemantics.kindChat, at: 1)
+        var edited = original
+        edited.plaintext = "replacement"
+        edited.edit = TimelineEditSummaryFfi(editCount: 1, latestEditMessageIdHex: hex("20"), editedAt: 2)
         let edit = timelineRecord(
-            id: hex("20"),
-            groupId: groupId,
-            sender: sender,
-            text: "replacement",
+            id: hex("20"), groupId: hex("cc"), sender: hex("dd"), text: "replacement",
             kind: MessageSemantics.kindEdit,
-            tags: [MessageTagFfi(values: [MessageSemantics.eventRefTag, targetId])],
-            at: 2
-        )
+            tags: [MessageTagFfi(values: [MessageSemantics.eventRefTag, original.messageIdHex])], at: 2)
 
-        store.applyTimelinePage(
-            TimelinePageFfi(messages: [target, edit], hasMoreBefore: false, hasMoreAfter: false),
-            placement: .window
-        )
-
-        #expect(store.timeline.count == 1)
-        let item = try #require(store.timeline.first)
-        guard case .message(let rendered, _) = item.kind else {
-            Issue.record("Expected an edited message row")
-            return
+        for (rows, text, isEdited) in [
+            ([original], "original", false), ([edited, edit], "replacement", true), ([original], "original", false),
+        ] {
+            store.show(rows)
+            #expect(store.timeline.count == 1)
+            guard case .message(let shown, _) = try #require(store.timeline.first).kind else {
+                Issue.record("Expected a message row")
+                return
+            }
+            #expect(shown.messageIdHex == original.messageIdHex && shown.plaintext == text)
+            #expect(store.isEdited(original.messageIdHex) == isEdited)
         }
-        #expect(rendered.messageIdHex == targetId)
-        #expect(rendered.plaintext == "replacement")
-        #expect(store.isEdited(targetId))
-    }
-
-    @Test func liveEditUpsertRefreshesOriginalRowAndRemovalRestoresIt() throws {
-        let groupId = hex("cc")
-        let sender = hex("dd")
-        let targetId = hex("10")
-        let editId = hex("20")
-        let store = TimelineStore(appState: nil, groupIdHex: groupId)
-        let target = timelineRecord(
-            id: targetId,
-            groupId: groupId,
-            sender: sender,
-            text: "original",
-            kind: MessageSemantics.kindChat,
-            at: 1
-        )
-        let edit = timelineRecord(
-            id: editId,
-            groupId: groupId,
-            sender: sender,
-            text: "replacement",
-            kind: MessageSemantics.kindEdit,
-            tags: [MessageTagFfi(values: [MessageSemantics.eventRefTag, targetId])],
-            at: 2
-        )
-
-        _ = store.applyTimelineRecord(target, updateTimeline: true)
-        _ = store.applyTimelineRecord(edit, updateTimeline: true)
-        let editedItem = try #require(store.timeline.first)
-        guard case .message(let editedRecord, _) = editedItem.kind else {
-            Issue.record("Expected an edited message row")
-            return
-        }
-        #expect(store.timeline.count == 1)
-        #expect(editedRecord.plaintext == "replacement")
-
-        _ = store.removeTimelineRecord(messageIdHex: editId, updateTimeline: true)
-        let restoredItem = try #require(store.timeline.first)
-        guard case .message(let restoredRecord, _) = restoredItem.kind else {
-            Issue.record("Expected the original message row")
-            return
-        }
-        #expect(restoredRecord.plaintext == "original")
-        #expect(!store.isEdited(targetId))
     }
 
     private func appRecord(

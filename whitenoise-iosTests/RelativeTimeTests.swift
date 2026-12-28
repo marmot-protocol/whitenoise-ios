@@ -255,12 +255,13 @@ struct RelativeTimeTests {
     }
 
     @Test func messageBubbleTimeLabelUsesCachedFormatter() {
-        let timestamp: UInt64 = 1_700_000_000
-
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let clock = MarkdownTimestampRenderClock(notificationCenter: NotificationCenter())
         let counter = RelativeTimeFormatterBuildCounter()
+        let expected = RelativeTime.shortTime(date, locale: .autoupdatingCurrent)
 
         for _ in 0..<50 {
-            _ = MessageBubble.timeLabel(recordedAt: timestamp, formatters: counter.formatters)
+            #expect(clock.shortTime(date, formatters: counter.formatters) == expected)
         }
 
         #expect(counter.dateFormatterBuilds == 1)

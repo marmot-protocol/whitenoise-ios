@@ -2,9 +2,11 @@ import Foundation
 import MarmotKit
 
 /// Accounts whose native-push preference an account exit turned off and must
-/// turn back on if the exit does not finish. Persisted before the preference
-/// is flipped, so a runtime that suspension already closed, or a process that
-/// dies mid-exit, still leaves the restore for the next live runtime.
+/// turn back on once the profile is signed in again — either after an exit
+/// that did not finish or when a reversibly signed-out profile signs back in.
+/// Persisted before the preference is flipped, so a runtime that suspension
+/// already closed, a process that dies mid-exit, or a relaunch while signed
+/// out still leaves the restore for the next live runtime.
 @MainActor
 final class NativePushRestoreIntents {
     // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
@@ -12,11 +14,11 @@ final class NativePushRestoreIntents {
     nonisolated deinit {}
 
     nonisolated enum Action: Equatable {
-        /// The profile is still signed in here: turn native push back on.
+        /// The profile is signed in here: turn native push back on.
         case restore
-        /// The exit finished after all (removed or signed out): forget it.
+        /// The profile was removed from the device: forget it.
         case discard
-        /// The account list could not be read: try again on a later pass.
+        /// The profile is signed out or the account list could not be read: keep waiting.
         case wait
     }
 
@@ -37,8 +39,8 @@ final class NativePushRestoreIntents {
     nonisolated static func action(for presence: AccountPresence) -> Action {
         switch presence {
         case .signedIn: .restore
-        case .signedOut, .removed: .discard
-        case .unknown: .wait
+        case .signedOut, .unknown: .wait
+        case .removed: .discard
         }
     }
 }

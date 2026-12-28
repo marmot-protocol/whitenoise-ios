@@ -27,7 +27,7 @@ extension MarmotClient {
     }
 
     /// Pages ascending message history backwards off the MainActor and extracts
-    /// HTTP(S) links newest-first. Returns `nil` only when `shouldContinue`
+    /// web links newest-first. Returns `nil` only when `shouldContinue`
     /// signals a superseded caller.
     @concurrent
     func scanSharedMediaLinks(
@@ -36,11 +36,13 @@ extension MarmotClient {
         messageLimit: Int = SharedMediaLibraryPresentation.linkScanMessageLimit,
         pageLimit: UInt32 = SharedMediaLibraryPresentation.linkScanPageLimit,
         stopAfterFirstLink: Bool = false,
+        startingCursor: SharedMediaLibraryPresentation.LinkScanCursor? = nil,
         shouldContinue: @escaping @Sendable () async throws -> Bool = { true }
     ) async throws -> SharedMediaLibraryPresentation.LinkScanResult? {
         try await SharedMediaLibraryPresentation.scanLinks(
             messageLimit: messageLimit,
-            stopAfterFirstLink: stopAfterFirstLink
+            stopAfterFirstLink: stopAfterFirstLink,
+            startingCursor: startingCursor
         ) { [self] before, beforeMessageId in
             let page = try await timelineMessages(
                 accountRef: accountRef,
@@ -69,7 +71,8 @@ extension MarmotClient {
                         isLinkEligible: SharedMediaLibraryPresentation.isLinkEligibleMessage(
                             kind: $0.kind,
                             tags: $0.tags
-                        )
+                        ),
+                        markdown: $0.deleted ? nil : $0.contentTokens
                     )
                 },
                 hasMoreBefore: page.hasMoreBefore
@@ -226,7 +229,8 @@ extension MarmotClient {
         reference: MediaAttachmentReferenceFfi,
         producerGeneration: Int,
         cachesDirectory: URL? = nil,
-        onLocalHit: (@Sendable (UInt64) -> Void)? = nil
+        onLocalHit: (@Sendable (UInt64) -> Void)? = nil,
+        onVerification: (@Sendable (AttachmentVerificationFfi?) -> Void)? = nil
     ) async throws -> URL {
         let localReadStartedAt = ContinuousClock.now
         let (asset, assetRef, wasLocalHit) = try await resolveLocalOrFetchedAsset(
@@ -235,6 +239,7 @@ extension MarmotClient {
             target: target,
             demand: demand
         )
+        onVerification?(asset.verification)
         if let cached = await MessageMediaCache.validCachedFileURL(
             for: reference,
             cachesDirectory: cachesDirectory

@@ -80,7 +80,7 @@ struct RootView: View {
                 .onAppear { visibleRootSheets.insert(.signUp) }
         }
         .task(id: appState.runtimeEventsGeneration) {
-            await appState.observeRuntimeEvents()
+            await appState.runtimeEvents.observe(host: appState)
         }
         .alert(
             "Device Unlinked",

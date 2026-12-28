@@ -9,8 +9,9 @@ nonisolated struct SharedLocation: Equatable, Hashable, Sendable {
     let url: URL
 
     static func parse(_ text: String) -> Self? {
+        guard text.utf8.contains(0x2F) else { return nil } // Both supported URL forms require a slash.
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
+        guard trimmed.prefix(8).lowercased() == "https://",
               trimmed.count <= 2_048,
               let components = URLComponents(string: trimmed),
               components.scheme?.lowercased() == "https",

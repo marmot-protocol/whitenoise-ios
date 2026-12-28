@@ -9,14 +9,15 @@ enum GroupChangeNotice {
         if case .groupEvent(_, _, _, .groupChangeNotDelivered(_, let intentKind, let reason)) = event {
             return refusedIntentToast(intentKind: intentKind, reason: reason)
         }
-        // Retry and rejoin can't clear this; MDK restores the live state at
-        // the next account open, and Quarantined Groups is Developer Tools only.
-        if case .groupEvent(_, _, _, .groupHydrationQuarantined(.rewindRestoreFailed)) = event {
-            return .warning(
-                L10n.string("Restart White Noise"),
-                message: L10n.string("A chat couldn't return to its latest state. Restart the app to restore it."),
-                duration: 8
-            )
+        if case .groupEvent(_, _, _, .groupHydrationQuarantined(let reason)) = event {
+            guard QuarantinedGroupPresentation.reason(reason).allowsRetry else {
+                return .warning(
+                    L10n.string("Restart White Noise"),
+                    message: L10n.string("A chat couldn't return to its latest state. Restart the app to restore it."),
+                    duration: 8
+                )
+            }
+            return repairToast(chatName: nil)
         }
         guard case .groupChangeSuperseded(_, _, _, _, let kind, let outcome, _) = event,
               outcome != "reissued" else { return nil }
@@ -40,16 +41,35 @@ enum GroupChangeNotice {
         return .warning(L10n.string("Review group changes"), message: message, duration: 6)
     }
 
-    /// The quarantine events for `account`'s groups whose rewind restore
-    /// failed, so failures from before the event subscription get the same
+    /// Only a secret answer limits who may receive it.
+    static let newMembersReason = "app_message_new_members"
+
+    static var secretAnswerNotSent: Toast {
+        .error(
+            L10n.string("Secret answer not sent"),
+            message: L10n.string("Someone joined the chat. Answer it at the terminal.")
+        )
+    }
+
+    static func repairToast(chatName: String?) -> Toast {
+        .warning(
+            L10n.string("A chat needs a repair"),
+            message: chatName.map { L10n.formatted("“%@” can’t show new messages. Open the chat and tap Retry.", $0) }
+                ?? L10n.string("One of your chats can’t show new messages. Open the chat and tap Retry."),
+            duration: 8
+        )
+    }
+
+    /// The quarantine events for the chats of `account` that MDK has already
+    /// set aside, so failures from before the event subscription get the same
     /// notice and dedupe as live ones.
-    static func rewindRestoreEvents(
+    static func setAsideEvents(
         account: AccountSummaryFfi,
         quarantined: [AppQuarantinedGroupFfi]
     ) -> [MarmotEventFfi] {
-        quarantined.filter { $0.reason == .rewindRestoreFailed }.map {
+        quarantined.map {
             .groupEvent(accountIdHex: account.accountIdHex, accountLabel: account.label, groupIdHex: $0.groupIdHex,
-                        event: .groupHydrationQuarantined(reason: .rewindRestoreFailed))
+                        event: .groupHydrationQuarantined(reason: $0.reason))
         }
     }
 
@@ -77,6 +97,7 @@ enum GroupChangeNotice {
         reason: String,
         artifact: OversizedArtifactFfi? = nil
     ) -> Toast {
+        if reason == newMembersReason { return secretAnswerNotSent }
         let title: String
         switch intentKind {
         case "invite":
@@ -123,12 +144,14 @@ enum GroupChangeNotice {
 }
 
 /// MDK may deliver the same refusal more than once; announce each dropped
-/// send once, and each account's failed rewind restore of a group once per
-/// session (quarantine is per account's local state, and accounts can share a
+/// send once, and each account's set-aside chat once per session and kind of
+/// advice (quarantine is per account's local state, and accounts can share a
 /// group). Bounded, so a long session cannot grow it without limit.
 struct RefusedIntentAnnouncements {
     private var seen: [String] = []
     private let capacity = 64
+    /// How many refused secret answers were announced, by chat.
+    private(set) var secretAnswers: [String: Int] = [:]
 
     /// Whether `event` is a notice not announced before; records it if so.
     mutating func admit(_ event: MarmotEventFfi) -> Bool {
@@ -138,14 +161,18 @@ struct RefusedIntentAnnouncements {
             key = "intent:" + intentIdHex
         case .groupEvent(_, _, _, .groupChangeNotDelivered(let commitIdHex, _, _)):
             key = "commit:" + commitIdHex
-        case .groupEvent(let accountIdHex, _, let groupIdHex, .groupHydrationQuarantined(.rewindRestoreFailed)):
-            key = "rewind:" + accountIdHex + ":" + groupIdHex
+        case .groupEvent(let accountIdHex, _, let groupIdHex, .groupHydrationQuarantined(let reason)):
+            let advice = QuarantinedGroupPresentation.reason(reason).allowsRetry ? "repair:" : "restart:"
+            key = advice + accountIdHex + ":" + groupIdHex
         default:
             return true
         }
         guard !seen.contains(key) else { return false }
         seen.append(key)
         if seen.count > capacity { seen.removeFirst(seen.count - capacity) }
+        if case .groupEvent(_, _, let groupIdHex, .queuedIntentRefused(_, _, GroupChangeNotice.newMembersReason, _, _)) = event {
+            secretAnswers[groupIdHex, default: 0] += 1
+        }
         return true
     }
 }

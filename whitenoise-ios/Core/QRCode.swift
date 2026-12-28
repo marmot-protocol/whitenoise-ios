@@ -3,10 +3,17 @@ import CoreImage.CIFilterBuiltins
 
 /// Generates QR code images from strings using CoreImage. No camera or
 /// permissions involved — this is the *encode* side.
-enum QRCode {
+nonisolated enum QRCode {
     static let standardQuietZoneModules: CGFloat = 4
 
+    // `CIContext` is immutable and thread-safe per CoreImage documentation.
     private static let context = CIContext()
+
+    @concurrent
+    static func render(from string: String) async -> UIImage? {
+        guard !Task.isCancelled else { return nil }
+        return image(from: string)
+    }
 
     static func image(
         from string: String,

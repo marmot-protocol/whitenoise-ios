@@ -1,3 +1,5 @@
+import Observation
+import Synchronization
 import Testing
 @testable import whitenoise_ios
 @testable import MarmotKit
@@ -48,6 +50,24 @@ struct RecipientSelectionTests {
         #expect(selection.isEmpty)
         #expect(selection.selectedAccountIds.isEmpty)
         #expect(!selection.isSelected(accountIdHex: alice))
+    }
+
+    @Test func removingAnUnselectedRecipientKeepsSelectionObserversQuiet() {
+        let selection = RecipientSelection()
+        selection.add(member(bob))
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = selection.selectedAccountIds
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+
+        selection.remove(accountIdHex: alice)
+        #expect(!changed.withLock { $0 })
+
+        selection.remove(accountIdHex: bob.uppercased())
+        #expect(changed.withLock { $0 })
+        #expect(selection.isEmpty)
     }
 
     @Test func selectedAccountIdsStaySyncedAcrossAddToggleRemoveAndClear() {

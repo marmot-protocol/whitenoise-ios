@@ -185,12 +185,4 @@ struct TimelineDownArrowStopsTests {
         #expect(TimelineDownArrowPolicy.orderKeyRange([42]) == 42...42)
         #expect(TimelineDownArrowPolicy.orderKeyRange([UInt64]()) == nil)
     }
-
-    @Test func visibleIndicesSpanFirstToLastVisibleRow() {
-        let rows = ["a", "b", "c", "d", "e"]
-        #expect(TimelineDownArrowPolicy.visibleIndices(rowKeys: rows, visibleRowKeys: ["d", "b"]) == 1...3)
-        #expect(TimelineDownArrowPolicy.visibleIndices(rowKeys: rows, visibleRowKeys: ["c"]) == 2...2)
-        #expect(TimelineDownArrowPolicy.visibleIndices(rowKeys: rows, visibleRowKeys: []) == nil)
-        #expect(TimelineDownArrowPolicy.visibleIndices(rowKeys: rows, visibleRowKeys: ["unknown"]) == nil)
-    }
 }

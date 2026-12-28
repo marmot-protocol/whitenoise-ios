@@ -351,6 +351,30 @@ struct ConversationDraftStoreTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.file.path))
     }
 
+    /// The file also holds the drafts of profiles that haven't been opened since.
+    @Test func anOldDraftFileThatCannotBeReadIsNotDeleted() async throws {
+        let fixture = makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        try FileManager.default.createDirectory(at: fixture.root, withIntermediateDirectories: true)
+        let entries = ["account", "other"].map {
+            #"{"key":{"accountRef":"\#($0)","groupIdHex":"group"},"text":"old","mentions":[],"updatedAt":1}"#
+        }
+        let legacyDocument = Data(#"{"version":1,"entries":[\#(entries.joined(separator: ","))]}"#.utf8)
+        try legacyDocument.write(to: fixture.file)
+        func setPermissions(_ permissions: Int) throws {
+            try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: fixture.file.path)
+        }
+        let persistence = DraftPersistenceProbe()
+        persistence.beforePersist = { try? setPermissions(0) }
+        let store = ConversationDraftStore(persistence: persistence, legacyFileURL: fixture.file)
+
+        await store.loadIfNeeded(accountRef: "account")
+
+        #expect(persistence.draft(accountRef: "account", groupIdHex: "group")?.content == "old")
+        try setPermissions(0o600)
+        #expect(try Data(contentsOf: fixture.file) == legacyDocument)
+    }
+
     @Test func blankDraftDeletesTheBindingRowWhileReplyOnlyDraftPersists() async {
         let persistence = DraftPersistenceProbe()
         let store = ConversationDraftStore(persistence: persistence)
@@ -694,6 +718,238 @@ struct ConversationDraftStoreBindingTests {
         }
     }
 
+    /// Where `withRepliedChat` has its stores keep replies.
+    private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+
+    @Test func repliesMDKDidNotStoreBecomeTheChatsDraftOnce() async throws {
+        try await withRepliedChat { client, launch, chat in
+            let store = launch()
+            for text in ["first", "second"] {
+                await store.endReply(store.beginReply(text, accountRef: chat.accountRef, groupIdHex: chat.groupIdHex))
+            }
+
+            #expect(await text(in: store, of: chat) == "first\nsecond")
+            let saved = try await client.selectedMessageDraft(accountRef: chat.accountRef, groupIdHex: chat.groupIdHex)
+            #expect(saved.draft?.content == "first\nsecond")
+
+            // Once the user deletes it, it doesn't come back.
+            setDraft("", in: store, of: chat)
+            await store.flush()
+            #expect(await text(in: launch(), of: chat) == nil)
+        }
+    }
+
+    /// The chat can be opened while its reply is still being sent.
+    @Test func aReplyBeingSentIsNotADraftYet() async throws {
+        try await withRepliedChat { _, launch, chat in
+            let store = launch()
+            let reply = store.beginReply("reply", accountRef: chat.accountRef, groupIdHex: chat.groupIdHex)
+            #expect(await text(in: store, of: chat) == nil)
+
+            let generation = store.unsentReplyGeneration
+            await store.endReply(reply)
+            #expect(store.unsentReplyGeneration != generation)
+            #expect(await text(in: store, of: chat) == "reply")
+        }
+    }
+
+    @Test func aReplyMDKDidNotStoreLeavesTheChatsDraftAlone() async throws {
+        try await withRepliedChat { _, launch, chat in
+            let store = launch()
+            setDraft("draft", in: store, of: chat)
+            await store.flush()
+            await store.endReply(store.beginReply("reply", accountRef: chat.accountRef, groupIdHex: chat.groupIdHex))
+
+            #expect(await text(in: launch(), of: chat) == "draft")
+        }
+    }
+
+    /// The user can have deleted the chat's draft a moment ago.
+    @Test func aReplyTakesThePlaceOfADraftBeingDeleted() async throws {
+        try await withRepliedChat { _, launch, chat in
+            let store = launch()
+            setDraft("draft", in: store, of: chat)
+            await store.flush()
+            setDraft("", in: store, of: chat)
+            await store.endReply(store.beginReply("reply", accountRef: chat.accountRef, groupIdHex: chat.groupIdHex))
+
+            #expect(await text(in: store, of: chat) == "reply")
+            #expect(await text(in: launch(), of: chat) == "reply")
+        }
+    }
+
+    /// iOS can end the app between MDK storing a reply and its copy being removed.
+    @Test func aReplyMDKStoredIsNotOfferedAgain() async throws {
+        try await withRepliedChat { client, launch, chat in
+            let reply = launch().beginReply("sent", accountRef: chat.accountRef, groupIdHex: chat.groupIdHex)
+            _ = try await client.sendTextWithClientToken(
+                accountRef: chat.accountRef, groupIdHex: chat.groupIdHex, text: "sent", clientToken: reply.clientToken)
+
+            #expect(await text(in: launch(), of: chat) == nil)
+        }
+    }
+
+    /// As when the drafts are read while the phone is still locked.
+    @Test(arguments: [true, false])
+    func aReplyThatCannotBeReadYetIsReadLater(hidesItsDirectory: Bool) async throws {
+        try await withRepliedChat { _, launch, chat in
+            let store = launch()
+            await store.endReply(store.beginReply("reply", accountRef: chat.accountRef, groupIdHex: chat.groupIdHex))
+            let file = try #require(replyFiles().first)
+            let hidden = hidesItsDirectory ? file.deletingLastPathComponent() : file
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: hidden.path)
+            #expect(await text(in: store, of: chat) == nil)
+
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hidden.path)
+            #expect(await text(in: store, of: chat) == "reply")
+        }
+    }
+
+    /// Its notifications can still be there after a profile was removed.
+    @Test func aReplyForARemovedProfileIsNotKept() async throws {
+        try await withRepliedChat { client, launch, chat in
+            let store = launch()
+            let state = AppState.test(
+                client: client, notifications: .test(notificationRequestScheduler: { _ in }),
+                conversationDraftStore: store)
+            state.setPhase(.ready)
+            state.setAppSceneActive(true)
+            let route = LocalNotificationRoute(
+                accountRef: "removed", groupIdHex: chat.groupIdHex, notificationKey: "removed", messageIdHex: nil)
+
+            await state.performNotificationAction(.reply(route, text: "private"))
+            #expect(replyFiles().isEmpty)
+        }
+    }
+
+    /// It may also never be sent, or be left by a wipe that couldn't remove it.
+    @Test func readingTheProfilesRemovesTheRepliesOfThoseThatAreGone() async throws {
+        try await withRepliedChat { client, launch, chat in
+            let store = launch()
+            for account in ["removed", chat.accountRef] {
+                await store.endReply(store.beginReply("reply", accountRef: account, groupIdHex: chat.groupIdHex))
+            }
+            let state = AppState.test(client: client, conversationDraftStore: store)
+            state.setPhase(.ready)
+            state.setAppSceneActive(true)
+
+            try await state.refreshAccounts(refreshUnreadSummaries: false)
+            #expect(replyFiles().count == 1)
+            #expect(await text(in: launch(), of: chat) == "reply")
+        }
+    }
+
+    @Test func aReplyLongerThanADraftCanBeIsCut() async throws {
+        try await withRepliedChat { _, launch, chat in
+            let store = launch()
+            let typed = String(repeating: "x", count: ContentSanitizer.maxMessageLength * 65)
+            await store.endReply(store.beginReply(typed, accountRef: chat.accountRef, groupIdHex: chat.groupIdHex))
+
+            let kept = try #require(await text(in: store, of: chat))
+            #expect(!kept.isEmpty && kept.count < typed.count)
+        }
+    }
+
+    @Test func aReplyToADeletedChatDoesNotHoldBackTheOthers() async throws {
+        try await withRepliedChat { _, launch, chat in
+            let store = launch()
+            await store.endReply(store.beginReply("gone", accountRef: chat.accountRef, groupIdHex: hex("ee")))
+            await store.endReply(store.beginReply("kept", accountRef: chat.accountRef, groupIdHex: chat.groupIdHex))
+
+            #expect(await text(in: store, of: chat) == "kept")
+        }
+    }
+
+    @Test func aRemovedProfileLeavesNoReplies() async throws {
+        try await withRepliedChat { _, launch, chat in
+            _ = launch().beginReply("private", accountRef: chat.accountRef, groupIdHex: chat.groupIdHex)
+            #expect(await launch().removeDrafts(accountRef: chat.accountRef))
+
+            #expect(await text(in: launch(), of: chat) == nil)
+        }
+    }
+
+    private func replyFiles() -> [URL] {
+        (FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
+            .filter { $0.pathExtension == "json" }
+    }
+
+    private func text(in store: ConversationDraftStore, of chat: ConversationDraftKey) async -> String? {
+        await store.snapshot(accountRef: chat.accountRef, groupIdHex: chat.groupIdHex)?.canonicalText
+    }
+
+    private func setDraft(_ text: String, in store: ConversationDraftStore, of chat: ConversationDraftKey) {
+        store.setDraft(
+            ConversationDraftSnapshot(canonicalText: text, replyToMessageIdHex: nil, mediaAttachments: []),
+            accountRef: chat.accountRef, groupIdHex: chat.groupIdHex)
+    }
+
+    /// A chat in real MDK. Each `launch` is a store as after a new start of the app.
+    private func withRepliedChat(
+        _ body: @MainActor (
+            _ client: MarmotClient, _ launch: @MainActor () -> ConversationDraftStore, _ chat: ConversationDraftKey
+        ) async throws -> Void
+    ) async throws {
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Keeping a reply did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"], bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            let groupIdHex = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label, name: "Replies", memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated().groupIdHex
+            defer { try? FileManager.default.removeItem(at: directory) }
+            var states: [AppState] = []
+            try await body(client, {
+                let store = ConversationDraftStore(legacyFileURL: directory.appendingPathComponent("drafts.json"))
+                let state = AppState.test(client: client, conversationDraftStore: store)
+                state.setPhase(.ready)
+                states.append(state)
+                return store
+            }, ConversationDraftKey(accountRef: account.label, groupIdHex: groupIdHex))
+        }
+    }
+
+    /// An id never names other bytes, so different ones here show whether a
+    /// save sent them again.
+    @Test func typingDoesNotSaveTheAttachmentsAgain() async throws {
+        try await withTestClient { client in
+            let store = ConversationDraftStore(legacyFileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+            let state = AppState.test(client: client, conversationDraftStore: store)
+            state.setPhase(.ready)
+            let watchdog = MarmotFixtureWatchdog.start("Saving a draft did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"], bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            let groupIdHex = try await client.createGroupWithOptionsDetailed(accountRef: account.label, name: "Drafts",
+                memberRefs: [], options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0))
+                .requireCreated().groupIdHex
+            func photo(_ id: String, _ bytes: String) -> MediaDraftAttachment {
+                MediaDraftAttachment(id: id, fileName: "\(id).jpg", mediaType: "image/jpeg", data: Data(bytes.utf8), dim: nil)
+            }
+            /// The caption, then each photo's bytes, as MDK holds them after the save.
+            @MainActor func save(_ caption: String, _ photos: [MediaDraftAttachment]) async throws -> [String] {
+                store.setDraft(
+                    ConversationDraftSnapshot(canonicalText: caption, replyToMessageIdHex: nil, mediaAttachments: photos),
+                    accountRef: account.label, groupIdHex: groupIdHex)
+                await store.flush()
+                let selected = try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex)
+                let saved = try #require(try await client.hydrateSelectedDraft(accountRef: account.label, selected: selected))
+                return [saved.content] + saved.mediaAttachments.map { String(decoding: $0.plaintext, as: UTF8.self) }
+            }
+
+            #expect(try await save("a", [photo("1", "one")]) == ["a", "one"])
+            #expect(try await save("ab", [photo("1", "again")]) == ["ab", "one"])
+            // A new one still arrives, and in its place.
+            #expect(try await save("ab", [photo("2", "two"), photo("1", "again")]) == ["ab", "two", "one"])
+        }
+    }
+
     @Test func restoringDraftAttachmentsPreservesExactStoredIDsAcrossCaseAndFormat() async throws {
         let lowercaseUUID = "550e8400-e29b-41d4-a716-446655440000"
         let nonUUID = "external-attachment-1"
@@ -752,6 +1008,11 @@ struct ConversationDraftStoreBindingTests {
                 }
                 return try await ComposerMarmotCalls.live.sendDraft(appState, accountRef, revision, attachments, token)
             }
+            var statusIsUnreadable = false
+            calls.localSendStatus = { appState, accountRef, groupIdHex, token in
+                if statusIsUnreadable { throw MarmotKitError.Runtime(details: "database is locked") }
+                return try await ComposerMarmotCalls.live.localSendStatus(appState, accountRef, groupIdHex, token)
+            }
             let timelineStore = TimelineStore(appState: state, groupIdHex: groupIdHex)
             let composer = ComposerModel(appState: state, groupIdHex: groupIdHex, timelineStore: timelineStore, marmotCalls: calls)
             composer.canSendMessages = { true }
@@ -770,6 +1031,23 @@ struct ConversationDraftStoreBindingTests {
 
             failDraftSend = false
             #expect(await composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)"))
+            #expect(try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft == nil)
+
+            // The same if MDK couldn't say at first whether it took the send.
+            // Other text: MDK refuses the same message twice in one second.
+            failDraftSend = true
+            statusIsUnreadable = true
+            let unsettledDraft = ConversationDraftSnapshot(canonicalText: "retry this one too", replyToMessageIdHex: nil, mediaAttachments: [])
+            let unsettledRevision = try await store.prepareSend(unsettledDraft, accountRef: account.label, groupIdHex: groupIdHex)
+            let unsettled = try #require(composer.stage(text: "retry this one too"))
+            await composer.submit(unsettled, draftRevision: unsettledRevision) { accepted in
+                await store.finishSend(accountRef: account.label, groupIdHex: groupIdHex, accepted: accepted)
+            }
+            #expect(timelineStore.failedTransientRecord(rowId: "msg:\(unsettled.tempId)") == nil)
+            statusIsUnreadable = false
+            await composer.settleUnknownSends()
+            failDraftSend = false
+            #expect(await composer.retryFailedTransientSend(rowId: "msg:\(unsettled.tempId)"))
             #expect(try await client.selectedMessageDraft(accountRef: account.label, groupIdHex: groupIdHex).draft == nil)
 
             // Newer revision with identical text: after "OK" fails, the user composes and saves
@@ -840,7 +1118,7 @@ struct ConversationDraftStoreBindingTests {
                         try await client.retryGroupConvergence(accountRef: accountRef, groupIdHex: groupIdHex)
                     },
                     sleep: { _ in },
-                    refresh: { _ in }
+                    readRow: ConversationViewModel.DurableRetryOperations.live.readRow
                 ),
                 composerMarmotCalls: calls
             )
@@ -865,7 +1143,7 @@ struct ConversationDraftStoreBindingTests {
             let secondStaged = try #require(viewModel.stagePreparedSend(text: "second", attachments: [], replyTargetMessageIdHex: nil))
             store.beginQueuedSend(accountRef: account.label, groupIdHex: groupIdHex)
             var secondFailed = false
-            let secondTask = viewModel.enqueueStagedSubmission {
+            let secondTask = viewModel.enqueueStagedSubmission(hasAttachments: false) {
                 do {
                     let revision = try await store.prepareSend(secondDraft, accountRef: account.label, groupIdHex: groupIdHex)
                     _ = await viewModel.submitStagedSend(secondStaged, draftRevision: revision) { accepted in
@@ -950,14 +1228,12 @@ struct ConversationDraftStoreBindingTests {
                 return LocalSendAcceptanceFfi(clientToken: token, messageIdHex: hex("aa"))
             }
 
-            var lastError: String?
             let timelineStore = TimelineStore(appState: state, groupIdHex: groupIdHex)
             let composer = ComposerModel(appState: state, groupIdHex: groupIdHex, timelineStore: timelineStore, marmotCalls: calls)
             composer.canSendMessages = { true }
             composer.canSendMediaAttachments = { true }
             composer.isOnline = { true }
             composer.currentGroupEpoch = { 0 }
-            composer.onError = { lastError = $0 }
 
             let album = ConversationDraftSnapshot(canonicalText: "two photos", replyToMessageIdHex: nil, mediaAttachments: [photoA, photoB])
             let revision = try await store.prepareSend(album, accountRef: account.label, groupIdHex: groupIdHex)
@@ -981,9 +1257,8 @@ struct ConversationDraftStoreBindingTests {
 
             // After MediaReferenceStaleEpoch, the next retry must re-upload fresh references instead of reusing stale ones.
             draftSendError = nil
-            lastError = nil
             #expect(await composer.retryFailedTransientSend(rowId: "msg:\(staged.tempId)"))
-            #expect(lastError == nil)
+            #expect(timelineStore.failedTransientRecord(rowId: "msg:\(staged.tempId)") == nil)
             #expect(uploadCalls == 2)
             #expect(draftTokens == [staged.clientToken, staged.clientToken, staged.clientToken])
         }
@@ -1075,6 +1350,38 @@ struct ConversationDraftStoreBindingTests {
             fresh: content("other device edit"),
             intent: .delete(keepsSavedFiles: false)
         ) == .conflict)
+    }
+
+    /// The composer reports that it was cleared a moment after the tap. The
+    /// photo can claim the draft in between.
+    @Test(arguments: [true, false])
+    func aTextSentBesideAPhotoLeavesThePhotosDraftAlone(isTypedBeforeTheClaim: Bool) async throws {
+        try await withOwnChat { client, appState, key in
+            let store = appState.conversationDraftStore
+            let file = MediaDraftAttachment(fileName: "a.jpg", mediaType: "image/jpeg", data: Data("photo".utf8), dim: nil)
+            let photo = ConversationDraftSnapshot(canonicalText: "", replyToMessageIdHex: nil, mediaAttachments: [file])
+            @MainActor func setText(_ text: String) {
+                store.setDraft(
+                    ConversationDraftSnapshot(canonicalText: text, replyToMessageIdHex: nil, mediaAttachments: []),
+                    accountRef: key.accountRef, groupIdHex: key.groupIdHex)
+            }
+            @MainActor func sendText() {
+                setText("Look")
+                #expect(store.isHeldBySend(accountRef: key.accountRef, groupIdHex: key.groupIdHex))
+                store.discardTypedDuringSend(accountRef: key.accountRef, groupIdHex: key.groupIdHex)
+            }
+            store.beginQueuedSend(accountRef: key.accountRef, groupIdHex: key.groupIdHex)
+            if isTypedBeforeTheClaim { sendText() }
+            _ = try await store.prepareSend(photo, accountRef: key.accountRef, groupIdHex: key.groupIdHex)
+            if !isTypedBeforeTheClaim { sendText() }
+            setText("")
+
+            await store.finishSend(accountRef: key.accountRef, groupIdHex: key.groupIdHex, accepted: false)
+            await store.flush()
+            let draft = try await client.selectedMessageDraft(accountRef: key.accountRef, groupIdHex: key.groupIdHex).draft
+            #expect(draft?.content == "")
+            #expect(draft?.mediaAttachments.map(\.id) == [file.id])
+        }
     }
 
     @Test func acceptedSendWithFailedPostSendRefreshClearsStaleRevisionForSequentialSends() async throws {
@@ -1307,76 +1614,5 @@ struct ConversationDraftStoreBindingTests {
 
     private func textSnapshot(_ text: String) -> ConversationDraftSnapshot {
         ConversationDraftSnapshot(canonicalText: text, replyToMessageIdHex: nil, mediaAttachments: [])
-    }
-}
-
-@MainActor
-private final class DraftPersistenceProbe: ConversationDraftPersistence {
-    private var drafts: [ConversationDraftKey: MessageDraftFfi] = [:]
-    private(set) var summaryLoadCount = 0
-    private(set) var persistCount = 0
-    var beforePersist: (() async -> Void)?
-    var loadError: Error?
-    private(set) var deleteCount = 0
-    private var clock: Int64 = 0
-
-    func loadMessageDraftSummaries(accountRef: String) async throws -> [MessageDraftSummaryFfi] {
-        summaryLoadCount += 1
-        return drafts.compactMap { key, draft in
-            guard key.accountRef == accountRef else { return nil }
-            return MessageDraftSummaryFfi(
-                groupIdHex: draft.groupIdHex,
-                content: draft.content,
-                replyToMessageIdHex: draft.replyToMessageIdHex,
-                mediaAttachments: draft.mediaAttachments.map {
-                    MessageDraftAttachmentSummaryFfi(
-                        id: $0.id,
-                        fileName: $0.fileName,
-                        mediaType: $0.mediaType,
-                        plaintextSize: UInt64($0.plaintext.count)
-                    )
-                },
-                createdAtMs: draft.createdAtMs,
-                updatedAtMs: draft.updatedAtMs
-            )
-        }
-    }
-
-    func loadMessageDraft(
-        accountRef: String,
-        groupIdHex: String
-    ) async throws -> MessageDraftFfi? {
-        if let loadError { throw loadError }
-        return draft(accountRef: accountRef, groupIdHex: groupIdHex)
-    }
-
-    func persistMessageDraft(
-        accountRef: String,
-        groupIdHex: String,
-        snapshot: ConversationDraftSnapshot
-    ) async throws -> MessageDraftFfi {
-        persistCount += 1
-        await beforePersist?()
-        clock += 1
-        let key = ConversationDraftKey(accountRef: accountRef, groupIdHex: groupIdHex)
-        let saved = MessageDraftFfi(
-            groupIdHex: groupIdHex,
-            content: snapshot.canonicalText,
-            replyToMessageIdHex: snapshot.replyToMessageIdHex,
-            mediaAttachments: snapshot.mediaAttachments.map(\.messageDraftAttachment),
-            createdAtMs: drafts[key]?.createdAtMs ?? clock,
-            updatedAtMs: clock
-        )
-        drafts[key] = saved
-        return saved
-    }
-
-    func deletePersistedMessageDraft(accountRef: String, groupIdHex: String) async throws {
-        deleteCount += 1
-        drafts[ConversationDraftKey(accountRef: accountRef, groupIdHex: groupIdHex)] = nil
-    }
-
-    func draft(accountRef: String, groupIdHex: String) -> MessageDraftFfi? {
-        drafts[ConversationDraftKey(accountRef: accountRef, groupIdHex: groupIdHex)]
     }
 }

@@ -44,7 +44,7 @@ struct ComposerSendHandOffTests {
         #expect(store.timeline.isEmpty)
     }
 
-    @Test func queuedSendFailureUsesReadableInlineAndToastMessages() async throws {
+    @Test func queuedSendFailureUsesAReadableMessage() async throws {
         let appState = AppState.test()
         appState.activeAccountRef = "account-ref"
         let timelineStore = TimelineStore(appState: appState, groupIdHex: hex("aa"))
@@ -53,15 +53,12 @@ struct ComposerSendHandOffTests {
                                      marmotCalls: marmot.calls)
         composer.canSendMessages = { true }
         marmot.localSendStatus = { _, _, _ in nil }
-        var inlineError: String?
-        composer.onError = { inlineError = $0 }
         marmot.sendText = { _, _, _, token in
             throw MarmotKitError.Runtime(details: "relay disconnected")
         }
 
         await composer.send("hello")
 
-        #expect(inlineError == "Relay disconnected")
         #expect(appState.activeToast?.title == "Send failed")
         #expect(appState.activeToast?.message == "Relay disconnected")
     }
@@ -70,12 +67,12 @@ struct ComposerSendHandOffTests {
         let queue = OutgoingSendQueue()
         let recorder = SendOrderRecorder()
 
-        let first = queue.enqueue {
+        let first = queue.enqueue(hasAttachments: false) {
             recorder.entries.append("first-begin")
             for _ in 0..<8 { await Task.yield() }
             recorder.entries.append("first-end")
         }
-        let second = queue.enqueue {
+        let second = queue.enqueue(hasAttachments: false) {
             recorder.entries.append("second-begin")
             recorder.entries.append("second-end")
         }
@@ -86,15 +83,49 @@ struct ComposerSendHandOffTests {
         #expect(recorder.entries == ["first-begin", "first-end", "second-begin", "second-end"])
     }
 
+    /// One slow upload must not hold up the conversation. A photo still never
+    /// overtakes what was sent before it.
+    @Test func onlyATextOvertakesAttachments() async throws {
+        let queue = OutgoingSendQueue()
+        let (started, finished) = (SendOrderRecorder(), SendOrderRecorder())
+        let firstMayFinish = TestLatch()
+        let photoMayFinish = TestLatch()
+        func send(_ name: String, hasAttachments: Bool, holding latch: TestLatch? = nil) -> Task<Void, Never> {
+            queue.enqueue(hasAttachments: hasAttachments) {
+                started.entries.append(name)
+                await latch?.hold()
+                finished.entries.append(name)
+            }
+        }
+
+        let first = send("first text", hasAttachments: false, holding: firstMayFinish)
+        let photo = send("photo", hasAttachments: true, holding: photoMayFinish)
+        let file = send("file", hasAttachments: true)
+        let second = send("second text", hasAttachments: false)
+        let third = send("third text", hasAttachments: false)
+        // Whatever could overtake the first text has its chance here.
+        for _ in 0..<20 { await Task.yield() }
+        #expect(started.entries == ["first text"])
+
+        firstMayFinish.signal()
+        await third.value
+        #expect(finished.entries == ["first text", "second text", "third text"])
+        #expect(!started.entries.contains("file"))
+
+        photoMayFinish.signal()
+        for task in [first, second, photo, file] { await task.value }
+        #expect(finished.entries == ["first text", "second text", "third text", "photo", "file"])
+    }
+
     @Test func aFailingSendStillReleasesTheSendQueuedBehindIt() async {
         let queue = OutgoingSendQueue()
         let recorder = SendOrderRecorder()
 
-        let first = queue.enqueue {
+        let first = queue.enqueue(hasAttachments: false) {
             await Task.yield()
             recorder.entries.append("failed")
         }
-        let second = queue.enqueue {
+        let second = queue.enqueue(hasAttachments: false) {
             recorder.entries.append("delivered")
         }
 
@@ -231,8 +262,6 @@ struct ComposerSendHandOffTests {
             marmotCalls: marmot.calls
         )
         composer.canSendMessages = { true }
-        var surfacedErrors: [String] = []
-        composer.onError = { surfacedErrors.append($0) }
         marmot.sendText = { _, _, _, token in
             LocalSendAcceptanceFfi(clientToken: token, messageIdHex: "local")
         }
@@ -244,7 +273,6 @@ struct ComposerSendHandOffTests {
             return status
         }
         #expect(statuses == [.sending])
-        #expect(surfacedErrors.isEmpty)
         #expect(appState.activeToast == nil)
     }
 
@@ -260,8 +288,6 @@ struct ComposerSendHandOffTests {
             marmotCalls: marmot.calls
         )
         composer.canSendMessages = { true }
-        var surfacedErrors: [String] = []
-        composer.onError = { surfacedErrors.append($0) }
         marmot.localSendStatus = { _, _, _ in nil }
         marmot.sendText = { _, _, _, _ in
             throw NSError(domain: "ComposerSendTests", code: 1)
@@ -274,7 +300,6 @@ struct ComposerSendHandOffTests {
             return status
         }
         #expect(statuses == [.failed])
-        #expect(surfacedErrors.count == 1)
         #expect(appState.activeToast != nil)
     }
 
@@ -292,8 +317,6 @@ struct ComposerSendHandOffTests {
         )
         composer.canSendMessages = { true }
         composer.canSendMediaAttachments = { true }
-        var surfacedErrors: [String] = []
-        composer.onError = { surfacedErrors.append($0) }
 
         let originalPhoto = MediaDraftAttachment(
             fileName: "photo.jpg",
@@ -353,11 +376,11 @@ struct ComposerSendHandOffTests {
         }
 
         let revision = MessageDraftRevisionFfi(noPointer: .init())
-        await composer.sendMedia([originalPhoto], caption: "", draftRevision: revision)
+        await composer.submit(try #require(composer.stage(text: "", attachments: [originalPhoto])), draftRevision: revision)
         #expect(draftSentRefs.map(\.plaintextSha256) == [draftStrippedSha])
         #expect(await MessageMediaCache.cachedData(for: draftRef) == nil)
 
-        await composer.sendMedia([originalPhoto], caption: "", draftRevision: nil)
+        await composer.submit(try #require(composer.stage(text: "", attachments: [originalPhoto])), draftRevision: nil)
         let directRecord = AppMessageRecordFfi(
             messageIdHex: hex("dd"),
             direction: "sent",
@@ -374,6 +397,6 @@ struct ComposerSendHandOffTests {
             .compactMap(\.reference?.plaintextSha256)
         #expect(directRowRefs == [directStrippedSha])
         #expect(await MessageMediaCache.cachedData(for: directRef) == nil)
-        #expect(surfacedErrors.isEmpty)
+        #expect(appState.activeToast == nil)
     }
 }

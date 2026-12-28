@@ -41,8 +41,9 @@ This repo is a SwiftUI iOS app around the Marmot Rust runtime. Read this before 
     test suite** (except the automated `automation/marmotkit-rc` bump PR, which runs `Full CI`).
   - **Post-merge `develop`/`master` pushes, PRs targeting `master`, `automation/marmotkit-rc`
     bump PRs, daily schedule, and manual dispatch**: single-lane `Full CI` on 1 `xcode-27` runner
-    (serial: static checks → full simulator test suite; `develop` coalesces concurrent pushes so it
-    never takes more than one runner at a time, while `master` runs to completion).
+    (serial: static checks → full simulator test suite). `develop` and `master` each take one
+    runner at a time: a run that has started finishes, and of the pushes that arrive meanwhile only
+    the newest gets the next run.
 - **Verification workflow (mandatory for agents and developers):**
   1. **While iterating — targeted + dependent tests:** Run `just checks` and use
      `just test-only <Suite...>` to run the test suites for the files you changed *plus* the
@@ -70,13 +71,21 @@ This repo is a SwiftUI iOS app around the Marmot Rust runtime. Read this before 
 
 ## UI and UX
 
-- Read [docs/ios-design.md](docs/ios-design.md) before UI or UX work.
+- For UI, UX, interaction, copy or component work, read
+  [.agents/skills/wn-ios-design/SKILL.md](.agents/skills/wn-ios-design/SKILL.md)
+  and the parts of [docs/ios-design.md](docs/ios-design.md) it points to. The
+  guide holds the rules and the designer's decisions.
+- For a requested design review, also read
+  [.agents/skills/wn-ios-design-review/SKILL.md](.agents/skills/wn-ios-design-review/SKILL.md).
+- These skills do not authorize builds, running the app, commits, pushes, or
+  posting to GitHub.
 - Prefer native SwiftUI/UIKit patterns and reuse the existing `WN` components.
 - Work on one selected screen or bounded flow at a time. Preserve production
   behavior; flag any required backend, persistence, or lifecycle change separately.
-- Filled buttons are `WNButton`, never a raw `.borderedProminent` or
-  `.glassProminent`: the accent is white in dark mode, so the system's white
-  label vanishes (lint enforces this). Labels on an accent or `Color.primary`
+- Filled buttons are `WNButton`, or use `wnPrimaryButtonStyle()` for a label of
+  their own, never a raw `.borderedProminent` or `.glassProminent`: the accent
+  is white in dark mode, so the system's white label vanishes (lint enforces
+  this). Labels on an accent or `Color.primary`
   fill use `WNNeutralAccent.foreground`. Check every new control in light and
   dark mode.
 - Verify visual changes in the current build. The user is the final visual and
@@ -177,9 +186,8 @@ A refresh started before a new Sign In must not discard or overwrite its new set
 model when the older read completes. Bind staged reads to their original attempt
 revision, including a failed completion that restores the same model.
 Remove stale setup models when their checkpoints vanish.
-UniFFI 0.29's onboarding `next()` cannot be cancelled. Until the bindings expose
-a close/cancellation API, observe onboarding with cancellable 250 ms polling of
-finite off-main snapshot reads; never drain an indefinite Rust subscription wait.
+Observe onboarding with `OnboardingSubscription.nextCancellable()`. The generated
+`next()` can't be cancelled, so never wait on it.
 Unreadable or exhausted checkpoints stay excluded from normal activation.
 Offer explicit `recoverOnboarding` only after `onboardingRecoveryRequired`; explain
 sign-out, latest-only evidence, and unchanged relay publications. Recovery never
@@ -299,19 +307,20 @@ opened it). Cancel a copy only through its `MediaFileTransferControlFfi`, never 
 cancelling the awaiting task.
 Only bytes MDK has no slot for (an outgoing draft) use the host export.
 Outgoing attachments may reach MDK's 512 MiB blob limit. Read picked files through
-`PickedMediaFile` (an unlinked, mapped clone), never into resident memory. MDK copies
-an inline draft attachment's bytes on each save, so one over `maxDraftAttachmentBytes`
-goes into the draft as a file: `ConversationDraftStore.stageLargeAttachments` has
-MDK copy it in (`stageMessageDraftAttachmentFile`, one write at a time per draft),
-and saves keep it by id (`saveMessageDraftInputsIfRevision`, `.retained`), never
-inline. Since MarmotKit 0.19.0 a save keeps every attachment it doesn't name, so
+`PickedMediaFile` (an unlinked, mapped clone), never into resident memory. A draft save
+sends only new attachments inline and keeps those the draft holds by id
+(`saveMessageDraftInputsIfRevision`, `.retained`). MDK still reads the inline ones on
+each save, so one over `maxDraftAttachmentBytes` goes into the draft as a file:
+`ConversationDraftStore.stageLargeAttachments` has MDK copy it in
+(`stageMessageDraftAttachmentFile`, one write at a time per draft). Since MarmotKit 0.19.0 a save keeps every attachment it doesn't name, so
 one the user removed from the composer is sent as `.removed`
 (`MessageDraftAttachmentInputs.inputs(removingUnnamed:)`); never list kept ids. A reopened draft reads it back in chunks into a mapped private copy. Until
 the copy lands, or if it fails, the attachment is left out of saves and its message
 sends without a draft revision, as before: no recovery copy, and a failed send stays
 in its bubble. From a draft send's tap until it claims its revision, composer edits are only
 recorded (a save would move the revision it claims), and a claimed revision that doesn't hold exactly
-its attachments fails the send. A composer that hasn't received its
+its attachments fails the send. Texts may overtake attachments (`OutgoingSendQueue`): one tapped while
+another send holds the draft goes out without a revision and leaves that draft as it is. A composer that hasn't received its
 saved draft writes with `keepsSavedFiles`, so its saves remove nothing and MDK keeps every attachment the draft holds; its
 read holds the draft's write slot and returns an earlier edit with the saved
 attachments, and once a read fails its writes stop keeping them. Until it has the draft, the
@@ -362,8 +371,8 @@ devices, sign-ins and compromise warning, re-reading on MDK's
 `CompromiseWarningChanged`/`KeyPackageRefreshOverdueChanged` events, and routes
 user choices back; MDK owns every decision. Each action captures its account and
 runtime once and runs every MDK call (and any sheet it opens) against them, never
-the profile active by the time a later step runs. Word `device group refused: <reason>`
-refusals through `DeviceGroupRefusal`. Only the new device can start a link, and
+the profile active by the time a later step runs. Word `MarmotKitError.Refused`
+codes through `DeviceGroupRefusal`. Only the new device can start a link, and
 either device may look new to the other, so the Devices screen offers both sides:
 Add a New Device (steps for the new device, waiting for its request) and Link to
 Another Device; sign-in rows open Add a New Device. "Signed in on another
@@ -508,7 +517,7 @@ Rules for notification work:
 - Native push relay hints from configuration must be validated with the shared `RelayURL` normalizer; malformed hints should behave like an omitted hint.
 - Production and staging use different native-push server pubkeys (`WHITENOISE_PUSH_SERVER_PUBKEY_HEX`). The relay hint (`WHITENOISE_PUSH_RELAY_HINT`) is currently shared because both flavors use the same relays. See `Config/AGENTS.md`.
 - Sign-out must cancel and await any in-flight native-push registration sync before clearing the removed account's push registration.
-- Disabling native push must flip the local preference off before clearing the server registration, and roll the preference back on if registration cleanup fails.
+- Disabling native push must flip the local preference off before clearing the server registration; if registration cleanup fails, roll the preference back on and, when that succeeds, restore push registration through the tracked foreground registration task so sign-out and suspension can still drain it.
 - Foreground resume must schedule native-push registration independently from relay catch-up success; catch-up failures are best-effort and must not skip push reconciliation.
 - Main-app and NSE local notification presentation must fail open if a settings read throws; only an explicit disabled setting should suppress.
 - The main-app notification subscription must resolve `localNotificationsEnabled` off the MainActor before running foreground suppression.
@@ -544,14 +553,17 @@ clients get the image, and a built-in shortcode always sends the built-in image.
 Sonar sticker packs are public events, and the installed list (kind 10031) is
 published on install and uninstall. MDK validates every sticker image but keeps
 no copy; `fetchStickerAsset` downloads from a URL the pack's author chose, which
-discloses the device's IP address. Keep `StickerLoadPolicy` as the one gate: a
-received sticker loads by itself only from an installed pack while Photos
-auto-download allows it, otherwise on tap. Discovery lists stay text-only until
-a pack is opened. Keep the egress disclosure on the picker and pack screens.
+discloses the device's IP address. `AppState.stickerAssets` therefore keeps the
+active account's downloads in memory for all its chats, until the account
+changes. Keep `StickerLoadPolicy` as the one gate: a received sticker loads by
+itself only from an installed pack while Photos auto-download allows it,
+otherwise on tap. One that is already in memory needs no tap, because showing it
+contacts nobody. Discovery lists stay text-only until a pack is opened. Keep the
+egress disclosure on the picker and pack screens.
 Each account starts with White Noise's own packs (`StickerDefaultPacks`):
 opening the picker installs any it hasn't had on this device, after the first
 sync. `StickerDefaultPackLedger` records each one, so a removed default pack
-is never reinstalled.
+is never reinstalled while the profile stays on the device.
 
 ## Emoji Sets
 
@@ -568,10 +580,15 @@ user list is read-only: suggest its sets, never publish it.
 - `UserDefaults` stores app preferences such as active account, developer mode, and recent reactions.
 - The shared App Group container stores the Marmot root used by both app and extension. The MDK cutover root is `White Noise/Marmot`; do not migrate the legacy top-level `Marmot` root or old secure-storage entries into it. Users must re-import their nsec after this cutover.
 - Marmot stores account secrets in the Keychain.
-- Decrypted media cache files under `Caches/EncryptedMedia` must set complete file protection on both the directory and cached plaintext files. Large video playback streams original-slot reads directly into a `.complete`-protected staging file there and publishes it after SHA-256 verification. Large `Data` reads of retained attachments stream into an immediately-unlinked file under `tmp/WhiteNoisePickedMedia` (unlinked before plaintext flows) mapped read-only with `completeUntilFirstUserAuthentication` so device lock cannot fault an unreadable `.complete` mapping.
+- What the app stores per profile outside Marmot is cleared in `AppState.clearLocalData(ofRemovedProfile:accountIdHex:)`, which every way of removing a profile calls. Add each new per-profile store there and to `RemovedProfileDataTests`.
+- Decrypted media cache files under `Caches/EncryptedMedia` must set complete file protection on both the directory and cached plaintext files. Large video playback streams original-slot reads directly into a `.complete`-protected staging file there and publishes it after SHA-256 verification. Large `Data` reads of retained attachments stream into an immediately-unlinked file under `tmp/WhiteNoisePickedMedia` (unlinked before plaintext flows) mapped read-only with `completeUntilFirstUserAuthentication` so device lock cannot fault an unreadable `.complete` mapping. The cached files are copies of what MDK retains: each `MessageRetentionSweeper` pass follows MDK's attachment-removal journal (`followMediaRemovals`) and clears them once MDK has let go of an attachment, which also covers deletions that arrived without the app. The journal cursor lies beside the files.
 - Temporary transcript export JSON files contain raw conversation event history; write them with complete file protection and remove them after the share sheet completes or dismisses.
 
 Do not add a second storage path for data Marmot already owns.
+A reply typed on a notification is the one exception, because MDK's store can be
+closed then: `ConversationDraftStore` keeps it in a file of its own until MDK has
+stored the send (`sendTextWithClientToken`). What MDK never stored becomes the
+chat's draft when the account's drafts load next, unless the chat has one.
 
 ## Code Style
 
@@ -619,6 +636,7 @@ Do not add a second storage path for data Marmot already owns.
 - Media attachment display IDs must include the owning message or timeline-row identity; do not key SwiftUI media views solely by the encrypted media reference.
 - Timeline row geometry preferences must be keyed by `TimelineItem.rowFrameKey`/row identity, not `messageIdHex`, because pending, failed, and live stream rows can have empty message IDs.
 - Malformed or unsupported media `imeta` fields must not hide kind-9 messages; degrade to chat text unless a valid encrypted-media reference is available, and keep optional fields such as `thumbhash` bounded and validated.
+- Voice messages and voice drafts play only through `ConversationVoicePlaybackCoordinator`, so starting one stops the other. A screen that shows message bubbles puts its own in the environment; without it, Play does nothing.
 - Fullscreen media galleries include image and video visual attachments. Reject non-visual initial items before presentation and surface undecodable image bytes as an explicit failure state rather than an idle spinner.
 - Media downloads should pass through the conversation view model's in-flight store so duplicate thumbnail/gallery requests share one decrypt/download task.
 - Conversation media record refreshes must keep the message-id map and normalized attachment lookup index in sync; download paths should not scan every media record to recover `sourceEpoch`.
@@ -636,10 +654,9 @@ Do not add a second storage path for data Marmot already owns.
 - Profile edits must normalize and length-bound outgoing kind:0 metadata before publishing: display names and about text go through `ContentSanitizer`, picture drafts must validate as public HTTPS image URLs (blank clears the field), and NIP-05 drafts must validate as address-shaped values before async publish starts. Neither banner nor lud16 is editable in the profile form; both are carried forward verbatim from the existing metadata on republish (so a kind:0 replacement never blanks them) and neither is validated, because the form offers no way to fix a value the sanitizer would reject. The avatar is changed only through the sign-up-style Add/Change Photo menu, which uploads and normalizes the resulting URL. (`ContentSanitizer.imageURL` still gates picture URLs everywhere an image is *displayed* — that is a separate, display-side rule that stays.)
 - Pasted, scanned, and deep-linked profile references must reject overlong bech32 inputs before lowercasing, URL parsing, checksum verification, or TLV conversion.
 - Profile references from QR scans, deep links, and pasted input must be validated before routing or staging: `npub` and `nprofile` need valid bech32 checksums, and hex public keys should be normalized to lowercase.
-- Conversation reply-order normalization runs during timeline rebuilds and single-row inserts; keep it linear over the timeline and avoid fixpoint loops that rebuild message indexes per pass.
+- A conversation shows MDK's window in the window's order: don't sort its rows or merge pages in the app. Rows MDK doesn't have yet, such as a send still being staged, follow it.
 - Profile refresh queue drains must leave queued IDs intact when `canRefreshProfiles` is false, then re-arm when foreground/runtime state allows refresh again.
 - When synthesizing timeline rows from protocol records, carry the source record timestamp when one is available. If a group-state snapshot has no source timestamp, refresh/read Marmot's durable kind-1210 timeline rows instead of stamping a local row with the client wall clock; wall clock is only for genuinely local UI/debug rows.
-- Session-only system timeline rows should stay bounded, deduplicate consecutive identical event kinds, clear when conversation state resets, and only be appended with an explicit source timestamp; durable protocol rows come from Marmot records.
 - Conversation timeline sync Marmot reads, including pagination, media listing, read-state initialization, and read marking, should go through `MarmotClient` async wrappers so generated synchronous FFI does not block the MainActor. Coalesce row-appearance read marks before flushing them to Marmot.
 - For SwiftUI scroll timing, prefer cancellable main-actor tasks and layout-driven callbacks over `DispatchQueue.main` hop chains.
 - Conversation bottom-follow requests, including the scroll-to-bottom button, should route through the timeline scroll coordinator instead of calling `scrollToBottom` directly from SwiftUI event handlers.
@@ -678,7 +695,11 @@ Do not add a second storage path for data Marmot already owns.
   would count time queued behind the gate.
 - The gate allows `max(1, cores/4)` runtimes. CI pins
   `TEST_RUNNER_WN_TEST_GATE_CORES=3` in `ios-ci.yml`, so it runs 1 permit on
-  any runner; the same setting reproduces CI's single permit locally. It
+  any runner. Locally, `scripts/test.sh` injects a simulator-only `mlock`/`munlock`
+  interposer (`WN_TEST_FAST_SYSCALLS=1`) and runs 8 permits (`TEST_RUNNER_WN_TEST_GATE_CORES=32`),
+  or 2 permits (`8`) with `WN_TEST_FAST_SYSCALLS=0`. To reproduce CI's exact
+  single-permit, non-interposed behavior locally, set both
+  `WN_TEST_FAST_SYSCALLS=0` and `TEST_RUNNER_WN_TEST_GATE_CORES=3`. It
   changes only the permit count, not the CPUs the simulator gets.
 - On CI, `scripts/test.sh` boots the simulator after the build instead of
   alongside it; the comment there says why, and the measurements are in #1378.
@@ -691,6 +712,11 @@ Do not add a second storage path for data Marmot already owns.
   `no_test_sleep` rule enforces this; a deliberate sleep that is not a wait
   needs `// swiftlint:disable:next no_test_sleep` with the reason above it.
   Host views through `withHostedWindow`.
+- Use `.timeLimit` only to end a hang, and give it five minutes. In a complete
+  run it also counts the time a test waits for a free thread or the main
+  actor, which on CI can be more than two minutes, and a default wait of 120
+  seconds should still be able to fail first. When one limit is exceeded,
+  Xcode ends the test process with all tests still in it.
 - Don't add test-only hooks to app code: no `…ForTesting` members, and no
   `#if DEBUG` blocks that exist only so tests can pause, replace or inspect
   something. Take the dependency as an init parameter with the production

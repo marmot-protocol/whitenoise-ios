@@ -113,7 +113,8 @@ struct MessageClusterProjectionTests {
         let first = item(id: "11", sender: "alice", timestamp: 100)
         let otherSender = item(id: "12", sender: "bob", timestamp: 101)
         let beforeSystem = item(id: "13", sender: "alice", timestamp: 102)
-        let system = TimelineItem.systemEvent(id: "break", event: .rosterChanged, timestamp: 103)
+        let system = TimelineItem.message(message(
+            id: hex("18"), kind: MessageSemantics.kindGroupSystem, sender: "alice", recordedAt: 103))
         let afterSystem = item(id: "14", sender: "alice", timestamp: 104)
         let outgoing = item(id: "15", sender: "me", timestamp: 105, direction: "sent")
         let secondOutgoing = item(id: "17", sender: "me", timestamp: 105, direction: "sent")
