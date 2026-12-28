@@ -241,7 +241,8 @@ nonisolated enum NotificationServiceProjection {
         mentionsBreakThroughMute: Bool = false,
         nickname: (String, String) -> String? = { _, _ in nil },
         knownName: (String) -> String? = { _ in nil },
-        previewMode: NotificationPreviewMode = .senderAndMessage
+        previewMode: NotificationPreviewMode = .senderAndMessage,
+        quickReactionEmoji: String? = nil
     ) -> NotificationServiceRenderDecision {
         NotificationPresentationPolicy.serviceDecision(
             for: collection,
@@ -251,7 +252,8 @@ nonisolated enum NotificationServiceProjection {
             mentionsBreakThroughMute: mentionsBreakThroughMute,
             nickname: nickname,
             knownName: knownName,
-            previewMode: previewMode
+            previewMode: previewMode,
+            quickReactionEmoji: quickReactionEmoji
         )
     }
 

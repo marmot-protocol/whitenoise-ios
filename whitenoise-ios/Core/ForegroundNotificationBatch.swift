@@ -51,13 +51,19 @@ nonisolated struct ForegroundNotificationBatch {
         info.merge(LocalNotificationProjection.userInfo(for: route), uniquingKeysWith: { _, new in new })
         info[LocalNotificationProjection.isMentionKey] = window.containsMention ? "1" : "0"
         let summary = window.count > 1
+        if summary {
+            info.removeValue(forKey: LocalNotificationProjection.quickReactionEmojiKey)
+        }
+        let categoryIdentifier = summary && NotificationActionCategory.isMessageCategory(base.categoryIdentifier)
+            ? NotificationActionCategory.message
+            : base.categoryIdentifier
         var presentation = LocalNotificationPresentation(
             identifier: identifier, threadIdentifier: base.threadIdentifier,
             title: base.title,
             body: summary && previewMode != .generic
                 ? L10n.plural("%lld new messages", Int64(window.count)) : base.body,
             route: route, timestamp: base.timestamp, userInfo: info,
-            categoryIdentifier: base.categoryIdentifier)
+            categoryIdentifier: categoryIdentifier)
         if !summary {
             presentation.senderName = base.senderName
             presentation.senderAccountIdHex = base.senderAccountIdHex
