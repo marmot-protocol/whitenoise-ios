@@ -401,7 +401,8 @@ struct DeviceLinkStoreTests {
             )
 
             // 4. Even if MDK reports no_link_in_progress (timed out while reading the emoji),
-            //    reporting mismatch still records the refusal, and erasure clears it.
+            //    reporting mismatch still records the refusal, retrying the same mismatch tap
+            //    reuses the same refusal ID instead of double-counting, and erasure clears it.
             store.resetForErasure()
             f.appState.activeAccountRef = f.primary.label
             f.snapshots[f.primary.label] = deviceLinkSnapshot(newDevice: .comparing(code: linkCode()))
@@ -410,6 +411,20 @@ struct DeviceLinkStoreTests {
             await #expect(throws: MarmotKitError.self) {
                 try await store.reportNewDeviceEmojiMismatch(using: f.appState)
             }
+            // Retrying the same stuck "They Don't Match" tap must not count as two independent refusals.
+            await #expect(throws: MarmotKitError.self) {
+                try await store.reportNewDeviceEmojiMismatch(using: f.appState)
+            }
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("only-linking", .linking)]
+            )
+            await store.refresh(using: f.appState)
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: false)
+                    == .linkRequest(promptID: "only-linking")
+            )
+
+            // A distinct waiting request still escalates because the single refusal was recorded.
             f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("after-expired-mismatch", .preparing)])
             await store.refresh(using: f.appState)
             #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)

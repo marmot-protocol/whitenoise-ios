@@ -392,7 +392,7 @@ appear before enabling. At least one explicitly refused link request (Not Now,
 emoji mismatch, or rejected sign-in) within a 1-hour window plus another
 distinct refused or currently waiting request escalates a waiting Chats banner
 to the repeated-request warning; timed-out, cancelled, and answered-elsewhere
-retries keep the normal link-request banner (`DeviceLinkRepeatedRequestTracker`
+outcomes do not count as refusals (`DeviceLinkRepeatedRequestTracker`
 is an in-memory UI heuristic cleared on relaunch, not durable MDK security
 state). Link to Another Device stays offered on a device that already has a
 device list; linking it there moves it. Devices → Moving This Device shows each of MDK's

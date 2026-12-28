@@ -105,6 +105,10 @@ final class DeviceLinkStore {
     /// Per-account rolling repeated-request trackers keyed by `accountIdHex`
     /// so switching profiles neither leaks nor wipes another account's window.
     private var repeatedRequestsByAccount: [String: DeviceLinkRepeatedRequestTracker] = [:]
+    /// Reused synthetic refusal ID for the active new-device linking attempt so
+    /// retrying "They Don’t Match" after `no_link_in_progress` cannot count the
+    /// same attempt twice.
+    @ObservationIgnored private var newDeviceMismatchRefusalID: String?
     @ObservationIgnored private var erasureGeneration: UInt64 = 0
     private var scope: Scope?
     @ObservationIgnored private var tickets: [Part: UUID] = [:]
@@ -545,6 +549,12 @@ final class DeviceLinkStore {
         if snapshot != next {
             snapshot = next
         }
+        switch NewDeviceLinkStep(next.newDevice) {
+        case .waitingForAnswer, .linked:
+            newDeviceMismatchRefusalID = nil
+        case .intro, .comparing, .waitingForOtherDevice, .joining, .ended:
+            break
+        }
         if !stoppedPromptIDs.isEmpty {
             let pendingIDs = Set(DeviceLinkPromptPolicy.pending(next.prompts).map(\.promptId))
             stoppedPromptIDs.formIntersection(pendingIDs)
@@ -570,6 +580,7 @@ final class DeviceLinkStore {
             stoppedPromptIDs.removeAll()
             startsLinkOnPresent = false
             pendingOwnLabel = nil
+            newDeviceMismatchRefusalID = nil
             // A new runtime for the same account keeps the roster until it's
             // read again, so an open device doesn't look removed.
             if !devices.isEmpty { devices = [] }
@@ -669,6 +680,7 @@ final class DeviceLinkStore {
     /// names this device's published KeyPackage; if there is none it publishes
     /// one first, since the user asked to link.
     func startLink(using appState: AppState) async throws {
+        newDeviceMismatchRefusalID = nil
         // One lease and one account for the whole retry, so the KeyPackage is
         // never published for a profile the user switched to meanwhile.
         try await mutateSnapshot(using: appState) { marmot, account in
@@ -701,10 +713,12 @@ final class DeviceLinkStore {
     func reportNewDeviceEmojiMismatch(using appState: AppState) async throws {
         let scope = try actionScope(using: appState)
         let erasureGeneration = self.erasureGeneration
+        let refusalID = newDeviceMismatchRefusalID ?? "new-device-mismatch:\(UUID().uuidString)"
+        newDeviceMismatchRefusalID = refusalID
         func recordMismatchRefusal() {
             guard self.erasureGeneration == erasureGeneration, !appState.blocksAccountWork else { return }
             updateRepeatedRequestTracker(for: scope.accountIdHex) { tracker in
-                tracker.recordRefused(promptID: "new-device-mismatch:\(UUID().uuidString)")
+                tracker.recordRefused(promptID: refusalID)
             }
         }
         let next: DeviceLinkSnapshotFfi

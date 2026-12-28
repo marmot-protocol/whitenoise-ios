@@ -182,6 +182,23 @@ struct DeviceLinkPresentationTests {
         tracker.recordRefused(promptIDs: ["req-1", "req-2"], at: afterWindow)
         #expect(!tracker.hasRepeatedRequests(waitingPromptIDs: ["req-3"], at: afterWindow))
 
+        // Single-ID refusal B after refusal A expires must not erase A's original
+        // timestamp, so a subsequent stale snapshot replaying A cannot resurrect it.
+        var resurrectionCheck = DeviceLinkRepeatedRequestTracker()
+        resurrectionCheck.recordRefused(promptIDs: ["expired-a"], at: base)
+        resurrectionCheck.recordRefused(promptID: "later-b", at: base.addingTimeInterval(3_601))
+        resurrectionCheck.recordRefused(promptIDs: ["expired-a"], at: base.addingTimeInterval(3_661))
+        // At t = 7202, both expired-a (t=0) and later-b (t=3601) are older than 1 hour.
+        #expect(!resurrectionCheck.hasRepeatedRequests(
+            waitingPromptIDs: ["waiting-c"],
+            at: base.addingTimeInterval(7_202)
+        ))
+        // Even while later-b is still within 1 hour (t=3700), replaying expired-a must not count as a second refusal.
+        #expect(!resurrectionCheck.hasRepeatedRequests(
+            waitingPromptIDs: [],
+            at: base.addingTimeInterval(3_700)
+        ))
+
         // Approving a request removes it and ignores stale re-observations of that prompt ID.
         var approved = DeviceLinkRepeatedRequestTracker()
         approved.recordRefused(promptID: "req-a", at: base)

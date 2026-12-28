@@ -252,8 +252,6 @@ nonisolated struct DeviceLinkRepeatedRequestTracker: Equatable, Sendable {
     }
 
     mutating func recordRefused(promptIDs: [String], at now: Date = .now) {
-        let incoming = Set(promptIDs)
-        prune(before: now.addingTimeInterval(-Self.windowSeconds), keeping: incoming)
         for promptID in promptIDs
         where !promptID.isEmpty && refusedRequests[promptID] == nil && !approvedRequests.contains(promptID) {
             refusedRequests[promptID] = now
@@ -281,10 +279,6 @@ nonisolated struct DeviceLinkRepeatedRequestTracker: Equatable, Sendable {
         guard !recentRefused.isEmpty else { return false }
         let activeWaiting = Set(waitingPromptIDs.filter { !$0.isEmpty && !approvedRequests.contains($0) })
         return recentRefused.union(activeWaiting).count >= Self.warningThreshold
-    }
-
-    private mutating func prune(before cutoff: Date, keeping activeIDs: Set<String>) {
-        refusedRequests = refusedRequests.filter { $0.value >= cutoff || activeIDs.contains($0.key) }
     }
 }
 
