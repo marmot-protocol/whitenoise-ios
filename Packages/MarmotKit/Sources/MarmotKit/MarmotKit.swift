@@ -5790,6 +5790,18 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      */
     func replyToMessageWithClientToken(accountRef: String, groupIdHex: String, targetMessageId: String, text: String, clientToken: String) async throws  -> LocalSendAcceptanceFfi
 
+    /**
+     * On the new device: the user says the emoji differ, which can mean that
+     * someone is interfering. Both devices then show `CodesDiffer`.
+     */
+    func reportDeviceLinkMismatch(accountRef: String) async throws  -> DeviceLinkSnapshotFfi
+
+    /**
+     * On a device already signed in: the user says the emoji differ. The
+     * prompt stays and shows `CodesDiffer`, like the new device.
+     */
+    func reportDeviceLinkPromptMismatch(accountRef: String, promptId: String) async throws  -> DeviceLinkSnapshotFfi
+
     func reportDismissals(accountRef: String, groupIdHex: String, reportId: String, after: String?, limit: UInt32) throws  -> ReportDismissalPageFfi
 
     func reportMessage(accountRef: String, groupIdHex: String, messageId: String, reason: ReportReasonFfi, explanation: String) async throws  -> SendSummaryFfi
@@ -13378,6 +13390,50 @@ open func replyToMessageWithClientToken(accountRef: String, groupIdHex: String, 
             freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
             cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
             liftFunc: FfiConverterTypeLocalSendAcceptanceFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * On the new device: the user says the emoji differ, which can mean that
+     * someone is interfering. Both devices then show `CodesDiffer`.
+     */
+open func reportDeviceLinkMismatch(accountRef: String)async throws  -> DeviceLinkSnapshotFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_report_device_link_mismatch(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeDeviceLinkSnapshotFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * On a device already signed in: the user says the emoji differ. The
+     * prompt stays and shows `CodesDiffer`, like the new device.
+     */
+open func reportDeviceLinkPromptMismatch(accountRef: String, promptId: String)async throws  -> DeviceLinkSnapshotFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_report_device_link_prompt_mismatch(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(promptId)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeDeviceLinkSnapshotFfi_lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
 }
@@ -31721,7 +31777,8 @@ public func FfiConverterTypeDeviceLinkEmojiFfi_lower(_ value: DeviceLinkEmojiFfi
  */
 public struct DeviceLinkPromptFfi {
     /**
-     * Opaque local id that `link_device` and `decline_device_link` take.
+     * Opaque local id that `link_device`, `report_device_link_prompt_mismatch`
+     * and `decline_device_link` take.
      */
     public var promptId: String
     /**
@@ -31739,7 +31796,8 @@ public struct DeviceLinkPromptFfi {
     // declare one manually.
     public init(
         /**
-         * Opaque local id that `link_device` and `decline_device_link` take.
+         * Opaque local id that `link_device`, `report_device_link_prompt_mismatch`
+         * and `decline_device_link` take.
          */promptId: String,
         /**
          * The sign-in's KeyPackage slot, 64 lowercase hex characters, once its
@@ -59420,7 +59478,8 @@ public enum DeviceLinkPromptStateFfi {
      */
     case preparing
     /**
-     * Both screens show `code`. Offer Link device and Not now.
+     * Both screens show `code`. Offer Link device, "They don't match" and Not
+     * now.
      */
     case comparing(code: [DeviceLinkEmojiFfi]
     )
@@ -67610,7 +67669,8 @@ public enum NewDeviceLinkStateFfi {
      */
     case waitingForAnswer
     /**
-     * Both screens show `code`. Offer "They match" and cancel.
+     * Both screens show `code`. Offer "They match", "They don't match" and
+     * cancel.
      */
     case comparing(code: [DeviceLinkEmojiFfi]
     )
@@ -82097,6 +82157,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_reply_to_message_with_client_token() != 50684) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_report_device_link_mismatch() != 13333) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_report_device_link_prompt_mismatch() != 967) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_report_dismissals() != 59407) {
