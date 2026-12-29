@@ -1118,6 +1118,10 @@ final class AppState {
         if let removedAccountIdHex {
             toastState.discardQueued(forAccount: removedAccountIdHex)
             deviceLinks.clearAccountAlertState(accountIdHex: removedAccountIdHex, notifications: notifications)
+            if let route = navigation.pendingDevicesRoute,
+               route.accountIdHex.caseInsensitiveCompare(removedAccountIdHex) == .orderedSame {
+                clearPendingDevicesRoute()
+            }
         }
         pendingInviteAvatarReveals.clear(account: removedRef)
         avatarManualReveals.clear(account: removedRef)
@@ -1172,6 +1176,20 @@ final class AppState {
                     kind: .decryptedMedia
                 ))
             }
+        }
+
+        if !destructive,
+           let index = accountStore.accounts.firstIndex(where: { $0.label == removedRef }) {
+            let existing = accountStore.accounts[index]
+            accountStore.accounts[index] = AccountSummaryFfi(
+                label: existing.label,
+                accountIdHex: existing.accountIdHex,
+                localSigning: existing.localSigning,
+                externalSigning: existing.externalSigning,
+                signedOut: true,
+                running: false,
+                unlinked: existing.unlinked
+            )
         }
 
         do {
@@ -2585,7 +2603,7 @@ final class AppState {
 
     /// True when the targeted profile is currently signed in, not unlinked,
     /// and not exiting (sign-out, wipe, removal, or app-data erasure).
-    func allowsForegroundDeviceSecurityNotification(
+    func isAccountEligibleForDeviceSecurity(
         accountIdHex: String,
         accountRef: String
     ) -> Bool {

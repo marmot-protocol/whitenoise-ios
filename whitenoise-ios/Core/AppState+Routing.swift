@@ -57,10 +57,12 @@ extension AppState {
 
     @MainActor
     func presentDevices(route: LocalDevicesNotificationRoute) {
-        guard !blocksAccountWork else { return }
         guard let account = accounts.first(where: {
-            $0.accountIdHex == route.accountIdHex && !$0.signedOut && !$0.unlinked
-        }), !isAccountUnlinked(accountIdHex: account.accountIdHex, accountRef: account.label) else {
+            $0.accountIdHex.caseInsensitiveCompare(route.accountIdHex) == .orderedSame
+        }), isAccountEligibleForDeviceSecurity(
+            accountIdHex: account.accountIdHex,
+            accountRef: account.label
+        ) else {
             return
         }
         clearPendingChat()
@@ -73,12 +75,26 @@ extension AppState {
 
     @MainActor
     func presentDevicesForActiveAccount() {
-        guard !blocksAccountWork,
-              let account = activeAccount,
-              !account.signedOut,
-              !account.unlinked else { return }
+        guard let account = activeAccount,
+              isAccountEligibleForDeviceSecurity(
+                  accountIdHex: account.accountIdHex,
+                  accountRef: account.label
+              ) else { return }
         clearPendingChat()
         navigation.presentDevices(accountIdHex: account.accountIdHex, accountRef: account.label)
+    }
+
+    @MainActor
+    func canConsumePendingDevicesRoute(_ route: PendingDevicesRoute) -> Bool {
+        guard let activeAccount,
+              activeAccount.accountIdHex.caseInsensitiveCompare(route.accountIdHex) == .orderedSame
+        else {
+            return false
+        }
+        return isAccountEligibleForDeviceSecurity(
+            accountIdHex: route.accountIdHex,
+            accountRef: route.accountRef
+        )
     }
 
     @MainActor

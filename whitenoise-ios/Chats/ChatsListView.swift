@@ -1915,8 +1915,7 @@ struct ChatsListView: View {
 
     private func consumePendingDevicesRoute() {
         guard let route = appState.navigation.pendingDevicesRoute else { return }
-        guard appState.activeAccount?.accountIdHex == route.accountIdHex,
-              !appState.isAccountUnlinked(accountIdHex: route.accountIdHex, accountRef: route.accountRef) else {
+        guard appState.canConsumePendingDevicesRoute(route) else {
             appState.clearPendingDevicesRoute()
             return
         }

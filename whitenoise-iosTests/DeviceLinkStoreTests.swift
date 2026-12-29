@@ -1667,7 +1667,7 @@ extension DeviceLinkStoreTests {
             // while activeAccount is still primary.
             exitState.afterAccountExitClientCapturedForTesting = {
                 exitStarted.signal()
-                try? await exitRelease.wait()
+                await exitRelease.hold()
             }
             let signOutTask = Task { @MainActor in
                 await exitState.signOut()
@@ -1702,7 +1702,7 @@ extension DeviceLinkStoreTests {
             let notifications = AppNotifications(
                 authorizationStatusProvider: {
                     authEntered.signal()
-                    try? await authRelease.wait()
+                    await authRelease.hold()
                     return .authorized
                 },
                 localNotificationsEnabledProvider: { _ in true },
@@ -1749,7 +1749,7 @@ extension DeviceLinkStoreTests {
             let globalNotifications = AppNotifications(
                 authorizationStatusProvider: {
                     globalEntered.signal()
-                    try? await globalRelease.wait()
+                    await globalRelease.hold()
                     return .authorized
                 },
                 localNotificationsEnabledProvider: { _ in true },
@@ -1802,7 +1802,7 @@ extension DeviceLinkStoreTests {
             let notifications = AppNotifications(
                 authorizationStatusProvider: {
                     authEntered.signal()
-                    try? await authRelease.wait()
+                    await authRelease.hold()
                     return .authorized
                 },
                 pendingNotificationDescriptorsProvider: {
@@ -1813,7 +1813,7 @@ extension DeviceLinkStoreTests {
                     }
                     if shouldPause {
                         exitEntered.signal()
-                        try? await exitRelease.wait()
+                        await exitRelease.hold()
                     }
                     return []
                 },
@@ -2160,11 +2160,18 @@ extension DeviceLinkStoreTests {
                     return true
                 }
             )
+            struct RefreshFailure: Error {}
+            let shouldFailRefresh = Mutex(false)
             let appState = AppState.test(
                 client: client,
                 notifications: notifications,
                 accountRefreshReads: AccountRefreshReads(
-                    listAccounts: { try await $0.listAccounts() },
+                    listAccounts: { client in
+                        if shouldFailRefresh.withLock({ $0 }) {
+                            throw RefreshFailure()
+                        }
+                        return try await client.listAccounts()
+                    },
                     onboardingSnapshot: { _, _ in nil }
                 )
             )
@@ -2230,14 +2237,126 @@ extension DeviceLinkStoreTests {
             #expect(await secondaryOptionsTask.value == [.banner, .list, .sound])
             #expect(await notifications.presentationOptions(for: secondaryQuiet.userInfo) == [.list])
 
-            // 4. Finish sign-out: primary stays suppressed after exit completes (no longer signed in),
-            //    while secondary continues presenting normally.
+            // 4. Finish sign-out with `refreshAccounts()` failing: committed sign-out is
+            //    still reflected locally so primary stays suppressed after exit teardown ends,
+            //    while unaffected secondary continues presenting normally.
+            shouldFailRefresh.withLock { $0 = true }
             await signOutCheckpoint.release()
             let signedOut = await signOutTask.value
             appState.afterAccountExitClientCapturedForTesting = nil
             #expect(signedOut)
+            #expect(!appState.isAccountExiting(accountIdHex: primary.accountIdHex, accountRef: primary.label))
+            #expect(appState.pendingWipeReport != nil)
+            #expect(appState.accounts.first(where: { $0.accountIdHex == primary.accountIdHex })?.signedOut == true)
             #expect(await notifications.presentationOptions(for: primaryActive.userInfo) == [])
+            #expect(await notifications.presentationOptions(for: primaryQuiet.userInfo) == [])
             #expect(await notifications.presentationOptions(for: secondaryActive.userInfo) == [.banner, .list, .sound])
+            #expect(await notifications.presentationOptions(for: secondaryQuiet.userInfo) == [.list])
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func deviceSecurityNotificationRoutingRejectsDepartingProfileForPendingAndNewRoutesWhileKeepingOtherProfile() async throws {
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Sign-out devices route test hung", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let relays = ["wss://relay.invalid.test"]
+            let primary = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: relays,
+                bootstrapRelays: relays
+            ).account
+            let secondarySnapshot = try await client.marmot.beginOnboarding(
+                nsec: TestKeys.randomNsec(),
+                options: AccountSetupOptions.importOptions(runtimeRelays: relays)
+            )
+            let secondary = try #require(
+                try await client.listAccounts().first { $0.accountIdHex == secondarySnapshot.accountIdHex }
+            )
+            #expect(primary.accountIdHex != secondary.accountIdHex)
+
+            struct RefreshFailure: Error {}
+            let shouldFailRefresh = Mutex(false)
+            let notifications = AppNotifications.test()
+            let appState = AppState.test(
+                client: client,
+                notifications: notifications,
+                accountRefreshReads: AccountRefreshReads(
+                    listAccounts: { client in
+                        if shouldFailRefresh.withLock({ $0 }) {
+                            throw RefreshFailure()
+                        }
+                        return try await client.listAccounts()
+                    },
+                    onboardingSnapshot: { _, _ in nil }
+                )
+            )
+            notifications.configure(appState: appState)
+            appState.setAppSceneActive(true)
+            appState.setPhase(.ready)
+            appState.accountStore.accounts = [primary, secondary]
+            appState.activeAccountRef = primary.label
+
+            let primaryRoute = LocalDevicesNotificationRoute(
+                accountIdHex: primary.accountIdHex,
+                accountRef: primary.label,
+                kind: .compromise
+            )
+            let secondaryRoute = LocalDevicesNotificationRoute(
+                accountIdHex: secondary.accountIdHex,
+                accountRef: secondary.label,
+                kind: .signIn
+            )
+
+            // 1. Admit a pending Devices route for primary before sign-out starts.
+            appState.presentDevices(route: primaryRoute)
+            let pendingPrimary = try #require(appState.navigation.pendingDevicesRoute)
+            #expect(pendingPrimary.accountIdHex == primary.accountIdHex)
+            #expect(appState.canConsumePendingDevicesRoute(pendingPrimary))
+
+            // 2. Start ordinary sign-out for primary and pause while primary's row is still signed in.
+            let signOutCheckpoint = AsyncTestCheckpoint()
+            appState.afterAccountExitClientCapturedForTesting = {
+                await signOutCheckpoint.pause()
+            }
+            let signOutTask = Task { @MainActor in
+                await appState.signOut()
+            }
+            await signOutCheckpoint.waitUntilPaused()
+
+            // Deferred consumption must reject the already-pending route for the exiting profile.
+            #expect(!appState.canConsumePendingDevicesRoute(pendingPrimary))
+            appState.clearPendingDevicesRoute()
+            #expect(appState.navigation.pendingDevicesRoute == nil)
+
+            // A new notification tap for the departing profile must not be admitted during exit.
+            appState.presentDevices(route: primaryRoute)
+            #expect(appState.navigation.pendingDevicesRoute == nil)
+
+            // A notification tap for the unaffected profile remains eligible for admission & consumption.
+            appState.presentDevices(route: secondaryRoute)
+            let pendingSecondary = try #require(appState.navigation.pendingDevicesRoute)
+            #expect(pendingSecondary.accountIdHex == secondary.accountIdHex)
+            #expect(appState.activeAccountRef == secondary.label)
+            #expect(appState.canConsumePendingDevicesRoute(pendingSecondary))
+            appState.clearPendingDevicesRoute()
+
+            // 3. Complete sign-out with `refreshAccounts()` failing: primary stays rejected
+            //    after exit finishes, while secondary remains eligible.
+            shouldFailRefresh.withLock { $0 = true }
+            await signOutCheckpoint.release()
+            let signedOut = await signOutTask.value
+            appState.afterAccountExitClientCapturedForTesting = nil
+            #expect(signedOut)
+            #expect(!appState.isAccountExiting(accountIdHex: primary.accountIdHex, accountRef: primary.label))
+
+            appState.presentDevices(route: primaryRoute)
+            #expect(appState.navigation.pendingDevicesRoute == nil)
+
+            appState.presentDevices(route: secondaryRoute)
+            let postSignOutSecondary = try #require(appState.navigation.pendingDevicesRoute)
+            #expect(postSignOutSecondary.accountIdHex == secondary.accountIdHex)
+            #expect(appState.canConsumePendingDevicesRoute(postSignOutSecondary))
         }
     }
 }

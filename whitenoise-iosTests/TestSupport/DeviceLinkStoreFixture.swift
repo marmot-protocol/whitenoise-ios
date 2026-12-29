@@ -56,7 +56,10 @@ final class DeviceLinkStoreFixture {
 
     init(client: MarmotClient, state: AppState? = nil) {
         isolatedSuiteName = "DeviceLinkStoreFixture.\(UUID().uuidString)"
-        isolatedDefaults = UserDefaults(suiteName: isolatedSuiteName) ?? .standard
+        guard let defaults = UserDefaults(suiteName: isolatedSuiteName) else {
+            preconditionFailure("Cannot open test defaults suite \(isolatedSuiteName)")
+        }
+        isolatedDefaults = defaults
         appState = state ?? AppState.test(client: client)
         appState.setPhase(.ready)
         appState.setAppSceneActive(true)

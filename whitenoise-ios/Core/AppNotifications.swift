@@ -724,7 +724,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             return []
         }
         if let devicesRoute = LocalNotificationProjection.devicesRoute(from: userInfo) {
-            if let appState, !appState.allowsForegroundDeviceSecurityNotification(
+            if let appState, !appState.isAccountEligibleForDeviceSecurity(
                 accountIdHex: devicesRoute.accountIdHex,
                 accountRef: devicesRoute.accountRef
             ) {
@@ -734,7 +734,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
                 accountRef: devicesRoute.accountRef
             )
             if !localNotificationsEnabled
-                || !(appState?.allowsForegroundDeviceSecurityNotification(
+                || !(appState?.isAccountEligibleForDeviceSecurity(
                     accountIdHex: devicesRoute.accountIdHex,
                     accountRef: devicesRoute.accountRef
                 ) ?? true) {
