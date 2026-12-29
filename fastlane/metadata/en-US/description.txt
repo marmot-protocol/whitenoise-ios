@@ -15,7 +15,7 @@ Switch between separate profiles for friends and work. Share each with a link or
 
 No central server
 
-Your chats do not depend on one company's servers. Messages travel over Nostr, an open network of independent servers called relays. Relays and media servers store chat messages and uploaded files only in encrypted form. Your profile name, photo, bio, and follow list are public. A chat can use several relays so delivery continues if one goes offline. You can't change chat relays in the app. Pick your profile relays or run your own, and your profile and contacts stay yours when you switch.
+Messages travel over Nostr, an open network of independent servers called relays. Relays and media servers store chat messages and uploaded files only in encrypted form. Your profile name, photo, bio, and follow list are public. A chat can use several relays so delivery continues if one goes offline. You can't change chat relays in the app. Pick your profile relays or run your own, and your profile and contacts stay yours when you switch.
 
 Open source
 
