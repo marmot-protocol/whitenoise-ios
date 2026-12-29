@@ -191,8 +191,20 @@ final class RuntimeLifecycle {
     @ObservationIgnored private let constructionRetryPolicy: RuntimeConstructionRetryPolicy
     @ObservationIgnored private let mutationDrainSleeper: RetrySleeper
     @ObservationIgnored private let hostPerformanceRecorder: HostPerformanceRecorder
+    @ObservationIgnored private let runtimeLaunchGate: RuntimeLaunchGate
+    /// True while launch shows Welcome without a runtime because the root holds
+    /// no data yet (`RuntimeLaunchGate`). Nothing opens a runtime in this state
+    /// until `openRuntimeForWelcomeExit()`: opening one would fix the process's
+    /// network policy before the user could choose it. Observed because
+    /// `phaseOwnsLiveRuntime` folds it in.
+    private(set) var runtimeDeferredUntilWelcomeExit = false
 
-    @ObservationIgnored private var bootstrapTask: Task<Void, Never>?
+    @ObservationIgnored private var bootstrapTask: Task<Void, Never>? {
+        didSet { isBootstrapping = bootstrapTask != nil }
+    }
+    /// A bootstrap is building the runtime. The phase can stay `.failed`
+    /// through a Retry, so the proxy screen checks this before its free calls.
+    private(set) var isBootstrapping = false
     @ObservationIgnored private var bootstrapTaskID = UUID()
     @ObservationIgnored private var foregroundActivationTask: Task<Void, Never>?
     @ObservationIgnored private var foregroundActivationTaskID = UUID()
@@ -293,7 +305,8 @@ final class RuntimeLifecycle {
         retrySleeper: @escaping RetrySleeper = RuntimeLifecycle.defaultRetrySleeper,
         constructionRetryPolicy: RuntimeConstructionRetryPolicy = .foreground,
         mutationDrainSleeper: @escaping RetrySleeper = RuntimeLifecycle.defaultRetrySleeper,
-        hostPerformanceRecorder: @escaping HostPerformanceRecorder = RuntimeLifecycle.recordHostPerformanceOnClient
+        hostPerformanceRecorder: @escaping HostPerformanceRecorder = RuntimeLifecycle.recordHostPerformanceOnClient,
+        runtimeLaunchGate: RuntimeLaunchGate = .production
     ) {
         self.client = client
         let attachmentPolicyBridge = attachmentPolicyBridge ?? client?.attachmentPolicyBridge ?? .shared
@@ -309,6 +322,7 @@ final class RuntimeLifecycle {
         self.constructionRetryPolicy = constructionRetryPolicy
         self.mutationDrainSleeper = mutationDrainSleeper
         self.hostPerformanceRecorder = hostPerformanceRecorder
+        self.runtimeLaunchGate = runtimeLaunchGate
     }
 
     nonisolated static let defaultRetrySleeper: RetrySleeper = { delay in
@@ -423,6 +437,11 @@ final class RuntimeLifecycle {
         return client
     }
 
+    /// The root runtimes open, created and kept out of backups if missing.
+    func marmotRootPath() throws -> String {
+        try runtimeRootPath ?? AppContainerConfig.productionMarmotRoot().path
+    }
+
     /// Build a fresh runtime from the captured on-disk root and relay set. Used
     /// to restore the runtime after a background suspension released it.
     private func makeRuntime(
@@ -430,7 +449,7 @@ final class RuntimeLifecycle {
         retryOnTransientReadiness: Bool,
         stillOwnsWork: () -> Bool
     ) async throws -> MarmotClient {
-        let rootPath = try runtimeRootPath ?? AppContainerConfig.productionMarmotRoot().path
+        let rootPath = try marmotRootPath()
         let relayUrls = runtimeRelayUrls
         let telemetryConfig = TelemetryBuildConfig.current()
         let startedAt = ContinuousClock.now
@@ -552,6 +571,16 @@ final class RuntimeLifecycle {
         guard let appState else { return }
         if runtimeSuspendedForBackground, !appState.isAppSceneActive {
             await shutdownAndReleaseCurrentClient()
+            return
+        }
+        // Decide before any runtime exists: construction fixes the network
+        // policy for this process. Unfinished erasure recovery needs its runtime.
+        if client == nil, !appState.blocksAccountWork, !runtimeLaunchGate.rootHoldsData() {
+            runtimeDeferredUntilWelcomeExit = true
+            appState.activeAccountRef = nil
+            appState.setPhase(.onboarding)
+            Self.coldBootstrapLog.info("local_ready phase=onboarding runtime=deferred")
+            reconcileBackgroundSuspensionAfterBootstrap()
             return
         }
         let bootstrapStartedAt = ContinuousClock.now
@@ -696,8 +725,37 @@ final class RuntimeLifecycle {
                 )
             }
             await releaseRuntimeAfterStartupFailure()
-            appState.setPhase(.failed(UserFacingError.message(for: error)))
+            appState.failStartup(error)
         }
+    }
+
+    /// Opens the runtime when the user leaves Welcome: the end of the launch
+    /// deferral, or a rebuild still owed from an earlier suspension. Joins an
+    /// open already under way. Failure moves the phase to `.failed`; leaving
+    /// the app cuts the open off, and the runtime then opens on return.
+    func openRuntimeForWelcomeExit() async {
+        if runtimeDeferredUntilWelcomeExit {
+            runtimeDeferredUntilWelcomeExit = false
+            // Open as a return from the background does, so the new runtime
+            // bumps `runtimeGeneration` for everything keyed on it.
+            runtimeSuspendedForBackground = true
+        }
+        // The caller awaited the network-policy save first. If the app left
+        // the foreground meanwhile, the next activation opens the runtime.
+        guard client == nil, phaseOwnsLiveRuntime, isAppSceneActive, !backgroundSuspensionRequested else { return }
+        await startForegroundActivation().value
+        if let client {
+            appState?.flushHostWindowInit(to: client)
+        }
+    }
+
+    /// After Erase App Data completes, Welcome holds no runtime again until
+    /// the user leaves it, as on a first launch: starting one on the erased
+    /// root would write it again, and the next launch would open before
+    /// Welcome. This process keeps the network policy it already routes by.
+    func deferRuntimeUntilWelcomeExitAfterErasure() {
+        guard !runtimeLaunchGate.rootHoldsData() else { return }
+        runtimeDeferredUntilWelcomeExit = true
     }
 
     /// Symmetry guard for the bootstrap↔suspension race. `performBootstrap`
@@ -1262,7 +1320,7 @@ final class RuntimeLifecycle {
                     if ownsForegroundActivation(id: activationID) {
                         appState?.stopNotificationSubscription()
                         await appState?.cancelNativePushRegistrationTask()
-                        appState?.setPhase(.failed(UserFacingError.message(for: error)))
+                        appState?.failStartup(error)
                     }
                     return
                 }
@@ -1295,7 +1353,7 @@ final class RuntimeLifecycle {
                     self.attachmentPolicyBridge.detach(client: restored)
                     try? await runtimeCloser(restored)
                     if ownsForegroundActivation(id: activationID), !(error is CancellationError) {
-                        appState?.setPhase(.failed(UserFacingError.message(for: error)))
+                        appState?.failStartup(error)
                     }
                     return
                 }
@@ -1331,7 +1389,7 @@ final class RuntimeLifecycle {
                 if ownsForegroundActivation(id: activationID) {
                     appState?.stopNotificationSubscription()
                     await appState?.cancelNativePushRegistrationTask()
-                    appState?.setPhase(.failed(UserFacingError.message(for: error)))
+                    appState?.failStartup(error)
                 }
                 return
             }
@@ -1450,7 +1508,11 @@ final class RuntimeLifecycle {
     private var canHostEphemeralNotificationActionRuntime: Bool {
         appState?.blocksAccountWork != true
             && ((phaseOwnsLiveRuntime && runtimeSuspendedForBackground)
-                || (appState?.phase == .bootstrapping && client == nil && bootstrapTask == nil))
+                // A cold launch has not run `RuntimeLaunchGate` yet. A root with
+                // no data has no account to act for, and opening it here would
+                // fix the network policy before Welcome.
+                || (appState?.phase == .bootstrapping && client == nil && bootstrapTask == nil
+                    && runtimeLaunchGate.rootHoldsData()))
     }
 
     func startRuntimeForNotificationAction(

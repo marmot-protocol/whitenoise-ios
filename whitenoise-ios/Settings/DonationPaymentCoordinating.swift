@@ -4,6 +4,9 @@ nonisolated enum DonationApplePayAvailability: Equatable {
     case ready
     case setupRequired
     case unavailable
+    /// Stripe's Apple Pay client makes its own connections, which can't be
+    /// held to the proxy White Noise uses.
+    case unavailableWithProxy
     case notConfigured
 }
 

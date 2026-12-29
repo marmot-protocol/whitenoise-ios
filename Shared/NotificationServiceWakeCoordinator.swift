@@ -24,7 +24,15 @@ nonisolated protocol NotificationServiceWakeRuntime: AnyObject, Sendable {
 nonisolated final class LiveNotificationServiceWakeRuntime: NotificationServiceWakeRuntime {
     private let marmot: Marmot
 
-    init() throws {
+    /// A root with no accounts and no saved network choice gets no runtime:
+    /// opening one would install the direct route and contact relays. A push
+    /// can still arrive there after Erase App Data; it keeps its fallback text.
+    enum WakeError: Error {
+        case nothingToCollect
+    }
+
+    init(launchGate: RuntimeLaunchGate = .production) throws {
+        guard launchGate.rootHoldsData() else { throw WakeError.nothingToCollect }
         // An NSE wake is a sub-second drain on cold sockets; it must never
         // persist cursor advancement, or a partial catch-up permanently
         // floors the durable `since` past undelivered events.

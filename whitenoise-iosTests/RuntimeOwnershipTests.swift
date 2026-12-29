@@ -6,6 +6,13 @@ import UserNotifications
 @testable import MarmotKit
 @testable import whitenoise_ios
 
+/// Records the order of calls made from several isolation domains.
+private final class EventLog: Sendable {
+    private let events = Mutex<[String]>([])
+    func append(_ event: String) { events.withLock { $0.append(event) } }
+    var all: [String] { events.withLock { $0 } }
+}
+
 private actor ScriptedRuntimeFactory {
     private var failures: [MarmotKitError]
     private var runtimeBusyFailuresRemaining: Int
@@ -21,6 +28,10 @@ private actor ScriptedRuntimeFactory {
     init(failures: [MarmotKitError]) {
         self.failures = failures
         runtimeBusyFailuresRemaining = 0
+    }
+
+    func failNextConstruction(with error: MarmotKitError) {
+        failures.append(error)
     }
 
     func allowNextConstructionToSucceed() {
@@ -144,6 +155,326 @@ struct RuntimeOwnershipTests {
             try await client.marmot.shutdownAndClose()
             #expect(client.marmot.storageIsClosed())
         }
+    }
+
+    /// A launch whose root holds no data, so the network choice is still open.
+    private func emptyRootLaunch(
+        _ factory: ScriptedRuntimeFactory,
+        networkSettings: NetworkSettingsStore? = nil,
+        events: EventLog? = nil
+    ) -> AppState {
+        AppState.test(
+            client: nil,
+            notifications: runtimeOwnershipDeniedNotifications(),
+            runtimeClientFactory: { rootPath, relayUrls, cursorPersistence, telemetryConfig in
+                events?.append("construct")
+                return try await factory.make(
+                    rootPath: rootPath,
+                    relayUrls: relayUrls,
+                    cursorPersistence: cursorPersistence,
+                    telemetryConfig: telemetryConfig
+                )
+            },
+            runtimeLaunchGate: RuntimeLaunchGate { false },
+            networkSettings: networkSettings
+        )
+    }
+
+    /// Network-policy calls that log each save and answer with `result`.
+    private func loggingPolicyCalls(
+        _ events: EventLog,
+        result: NetworkPolicySaveFfi
+    ) -> NetworkPolicyCalls {
+        var calls = NetworkPolicyCalls.inert
+        calls.saveOnRoot = { policy, _ in
+            events.append(policy.mode == .off ? "save off" : "save proxy")
+            return result
+        }
+        return calls
+    }
+
+    @Test func welcomeExitSavesTheNetworkChoiceBeforeTheFirstRuntimeOpens() async throws {
+        let factory = ScriptedRuntimeFactory(busyFailures: 0)
+        let events = EventLog()
+        let appState = emptyRootLaunch(
+            factory,
+            networkSettings: .test(calls: loggingPolicyCalls(events, result: .installed)),
+            events: events
+        )
+        appState.setAppSceneActive(true)
+        await appState.bootstrap()
+
+        #expect(await appState.openRuntimeForWelcomeExit() == .ready)
+
+        #expect(events.all == ["save off", "construct"])
+        await appState.startRuntimeSuspension().value
+    }
+
+    @Test func aProxyChosenOnWelcomeIsSavedOnceAtTheExitBeforeTheRuntimeOpens() async throws {
+        let factory = ScriptedRuntimeFactory(busyFailures: 0)
+        let events = EventLog()
+        let settings = NetworkSettingsStore.test(calls: loggingPolicyCalls(events, result: .installed))
+        let appState = emptyRootLaunch(factory, networkSettings: settings, events: events)
+        appState.setAppSceneActive(true)
+        await appState.bootstrap()
+
+        // Two Saves on Welcome only change the draft.
+        settings.keepForWelcomeExit(NetworkChoice(kind: .tor, endpoint: "192.168.1.2:9050"))
+        settings.keepForWelcomeExit(NetworkChoice(kind: .tor, endpoint: "192.168.1.20:9050"))
+        #expect(events.all.isEmpty)
+
+        #expect(await appState.openRuntimeForWelcomeExit() == .ready)
+
+        #expect(events.all == ["save proxy", "construct"])
+        await appState.startRuntimeSuspension().value
+    }
+
+    private func launch(failingWith error: MarmotKitError) -> AppState {
+        AppState.test(
+            client: nil,
+            notifications: runtimeOwnershipDeniedNotifications(),
+            runtimeClientFactory: { _, _, _, _ in throw error }
+        )
+    }
+
+    @Test func aStartupStoppedByTheSavedProxyOffersToReplaceIt() async {
+        let appState = launch(failingWith: .NetworkPolicyUnavailable(
+            details: "the network policy key is missing from the keyring; reset this root"
+        ))
+        appState.setAppSceneActive(true)
+
+        await appState.bootstrap()
+
+        guard case .failed(let message) = appState.phase else {
+            Issue.record("expected the startup failure screen, got \(appState.phase)")
+            return
+        }
+        #expect(appState.startupNetworkPolicyFailure == .loginKeyLost)
+        #expect(message == ProxySettingsPresentation.startupMessage(.loginKeyLost))
+        // With the failed runtime released, the free calls can replace the policy.
+        #expect(appState.canEditNetworkPolicy)
+        guard case .root = appState.networkPolicyTarget else {
+            Issue.record("expected the root target")
+            return
+        }
+
+        appState.setPhase(.bootstrapping)
+        #expect(appState.startupNetworkPolicyFailure == nil)
+    }
+
+    @Test func aRebuildStoppedByTheSavedProxyOffersToReplaceIt() async {
+        let factory = ScriptedRuntimeFactory(busyFailures: 0)
+        let appState = AppState.test(
+            client: nil,
+            notifications: runtimeOwnershipDeniedNotifications(),
+            runtimeClientFactory: { rootPath, relayUrls, cursorPersistence, telemetryConfig in
+                try await factory.make(
+                    rootPath: rootPath,
+                    relayUrls: relayUrls,
+                    cursorPersistence: cursorPersistence,
+                    telemetryConfig: telemetryConfig
+                )
+            }
+        )
+        appState.setAppSceneActive(true)
+        await appState.bootstrap()
+        await appState.startRuntimeSuspension().value
+
+        await factory.failNextConstruction(with: .InvalidNetworkPolicy(details: "stored endpoint"))
+        await appState.startForegroundActivation().value
+
+        guard case .failed = appState.phase else {
+            Issue.record("expected the startup failure screen, got \(appState.phase)")
+            return
+        }
+        #expect(appState.startupNetworkPolicyFailure == .invalid)
+        #expect(appState.canEditNetworkPolicy)
+    }
+
+    @Test func aProcessRoutingByAnotherPolicyAsksForAReopen() async {
+        let appState = launch(failingWith: .NetworkPolicyUnavailable(
+            details: "this process routes by a different network policy; restart to open this root"
+        ))
+        appState.setAppSceneActive(true)
+
+        await appState.bootstrap()
+
+        #expect(appState.startupNeedsRestart)
+        #expect(appState.startupNetworkPolicyFailure == nil)
+        appState.setPhase(.bootstrapping)
+        #expect(!appState.startupNeedsRestart)
+    }
+
+    @Test func otherStartupFailuresDontOfferTheProxyScreen() async {
+        let appState = launch(failingWith: .NetworkPolicyUnavailable(details: "a client is open on this root"))
+        appState.setAppSceneActive(true)
+
+        await appState.bootstrap()
+
+        guard case .failed = appState.phase else {
+            Issue.record("expected the startup failure screen, got \(appState.phase)")
+            return
+        }
+        #expect(appState.startupNetworkPolicyFailure == nil)
+    }
+
+    @Test func pendingRestartKeepsTheWelcomeExitFromOpeningARuntime() async throws {
+        let factory = ScriptedRuntimeFactory(busyFailures: 0)
+        let events = EventLog()
+        let appState = emptyRootLaunch(
+            factory,
+            networkSettings: .test(calls: loggingPolicyCalls(events, result: .savedForRestart)),
+            events: events
+        )
+        appState.setAppSceneActive(true)
+        await appState.bootstrap()
+
+        #expect(await appState.openRuntimeForWelcomeExit() == .restartNeeded)
+        // A second tap is refused before anything is saved or opened.
+        #expect(await appState.openRuntimeForWelcomeExit() == .restartNeeded)
+
+        #expect(events.all == ["save off"])
+        #expect(appState.client == nil)
+        #expect(!appState.phaseOwnsLiveRuntime)
+    }
+
+    @Test func emptyRootLaunchShowsWelcomeWithoutOpeningRuntime() async throws {
+        let factory = ScriptedRuntimeFactory(busyFailures: 0)
+        let appState = emptyRootLaunch(factory)
+        appState.setAppSceneActive(true)
+
+        await appState.bootstrap()
+        // Looking up the proxy address in another app must not open one either.
+        await appState.startRuntimeSuspension().value
+        await appState.startForegroundActivation().value
+
+        #expect(appState.phase == .onboarding)
+        #expect(appState.client == nil)
+        #expect(!appState.phaseOwnsLiveRuntime)
+        let snapshot = await factory.snapshot()
+        #expect(snapshot.attempts == 0)
+    }
+
+    @Test func leavingWelcomeOpensTheDeferredRuntimeOnce() async throws {
+        let factory = ScriptedRuntimeFactory(busyFailures: 0)
+        let appState = emptyRootLaunch(factory)
+        appState.setAppSceneActive(true)
+        await appState.bootstrap()
+        let deferred = await factory.snapshot()
+        #expect(deferred.attempts == 0)
+        #expect(!appState.phaseOwnsLiveRuntime)
+        let generationOnWelcome = appState.runtimeGeneration
+
+        // A second tap joins the open already under way.
+        async let first = appState.openRuntimeForWelcomeExit()
+        async let second = appState.openRuntimeForWelcomeExit()
+        let (firstOutcome, secondOutcome) = await (first, second)
+
+        #expect(firstOutcome == .ready)
+        #expect(secondOutcome == .ready)
+        #expect(appState.phase == .onboarding)
+        #expect(appState.phaseOwnsLiveRuntime)
+        #expect(appState.isCurrentClientStarted)
+        // RootView keys MDK's event subscription on the generation.
+        #expect(appState.runtimeGeneration > generationOnWelcome)
+        #expect(appState.runtimeEventsGeneration != nil)
+        let snapshot = await factory.snapshot()
+        #expect(snapshot.attempts == 1)
+        #expect(snapshot.maximumInFlight == 1)
+
+        await appState.startRuntimeSuspension().value
+    }
+
+    @Test func welcomeExitCutOffByLeavingTheAppOpensOnReturn() async throws {
+        let factory = ScriptedRuntimeFactory(busyFailures: 0)
+        let appState = emptyRootLaunch(factory)
+        appState.setAppSceneActive(true)
+        await appState.bootstrap()
+        appState.runtimeLifecycle.afterForegroundRuntimeCreatedForTesting = { @MainActor in
+            appState.runtimeLifecycle.afterForegroundRuntimeCreatedForTesting = nil
+            _ = appState.startRuntimeSuspension()
+        }
+
+        #expect(await appState.openRuntimeForWelcomeExit() == .interrupted)
+        await appState.startRuntimeSuspension().value
+        #expect(appState.phase == .onboarding)
+        #expect(appState.client == nil)
+
+        await appState.startForegroundActivation().value
+        #expect(appState.isCurrentClientStarted)
+        #expect(await appState.openRuntimeForWelcomeExit() == .ready)
+        let snapshot = await factory.snapshot()
+        #expect(snapshot.attempts == 2)
+        #expect(snapshot.maximumInFlight == 1)
+
+        await appState.startRuntimeSuspension().value
+    }
+
+    @Test func failedWelcomeExitRetriesBackToDeferredWelcome() async throws {
+        let factory = ScriptedRuntimeFactory(failures: [.NetworkPolicyUnavailable(details: "unreadable")])
+        let appState = emptyRootLaunch(factory)
+        appState.setAppSceneActive(true)
+        await appState.bootstrap()
+
+        #expect(await appState.openRuntimeForWelcomeExit() == .failed)
+        guard case .failed = appState.phase else {
+            Issue.record("Expected the startup failure screen, got \(appState.phase)")
+            return
+        }
+        #expect(appState.client == nil)
+
+        // Retry on the failure screen: the root still holds no data.
+        await appState.bootstrap()
+        #expect(appState.phase == .onboarding)
+        #expect(!appState.phaseOwnsLiveRuntime)
+        let snapshot = await factory.snapshot()
+        #expect(snapshot.attempts == 1)
+    }
+
+    @Test func pendingErasureRecoveryOpensItsRuntimeAtLaunch() async throws {
+        let erasureSuite = "RuntimeOwnershipErasure.\(UUID().uuidString)"
+        let erasureDefaults = try #require(UserDefaults(suiteName: erasureSuite))
+        defer { erasureDefaults.removePersistentDomain(forName: erasureSuite) }
+        AppDataErasureState(defaults: erasureDefaults).begin()
+        let factory = ScriptedRuntimeFactory(busyFailures: 0)
+        let appState = AppState.test(
+            client: nil,
+            notifications: runtimeOwnershipDeniedNotifications(),
+            erasureDefaults: erasureDefaults,
+            runtimeClientFactory: { rootPath, relayUrls, cursorPersistence, telemetryConfig in
+                try await factory.make(
+                    rootPath: rootPath,
+                    relayUrls: relayUrls,
+                    cursorPersistence: cursorPersistence,
+                    telemetryConfig: telemetryConfig
+                )
+            },
+            runtimeLaunchGate: RuntimeLaunchGate { false }
+        )
+        appState.setAppSceneActive(true)
+
+        await appState.bootstrap()
+
+        // Recovery removes the remaining profiles through MDK.
+        #expect(appState.phaseOwnsLiveRuntime)
+        #expect(appState.client != nil)
+        let snapshot = await factory.snapshot()
+        #expect(snapshot.attempts == 1)
+
+        await appState.startRuntimeSuspension().value
+    }
+
+    @Test func coldLaunchNotificationActionOpensNoRuntimeOnEmptyRoot() async throws {
+        let factory = ScriptedRuntimeFactory(busyFailures: 0)
+        let appState = emptyRootLaunch(factory)
+
+        await #expect(throws: NotificationActionError.runtimeUnavailable) {
+            _ = try await appState.runtimeLifecycle.startRuntimeForNotificationAction()
+        }
+
+        #expect(appState.phase == .bootstrapping)
+        let snapshot = await factory.snapshot()
+        #expect(snapshot.attempts == 0)
     }
 
     @Test func inactiveLaunchBootstrapsWithoutTreatingInactiveAsCancellation() async throws {

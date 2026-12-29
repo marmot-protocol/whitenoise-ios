@@ -103,6 +103,18 @@ from bootstrap must clear foreground/suspension gates and increment runtime
 generation just like foreground resume.
 If bootstrap fails after creating or starting a runtime, release that partial
 runtime before showing the failure screen so Retry rebuilds a fresh runtime.
+A launch whose Marmot root holds no data (`RuntimeLaunchGate`), and a
+completed Erase App Data, show Welcome without a runtime: opening one fixes
+MDK's network policy for the whole process. Until `openRuntimeForWelcomeExit()`
+has saved the proxy choice, nothing may construct a runtime or call an MDK
+function that installs a network policy or makes requests under it;
+`checkNetworkPolicy`, `loadNetworkPolicy`, `networkStatus` and the
+deployment constants are the exceptions. The proxy screen on that Welcome
+keeps its choice in memory (`NetworkSettingsStore.keepForWelcomeExit`) and
+the exit makes the one save, so on a fresh launch changing it there needs no
+restart. After Erase App Data the process still routes by its earlier policy,
+so a different choice there needs a restart, as anywhere else. Account
+setup never starts while `networkSettings.restartPending` is set.
 
 Background task identifiers used during runtime suspension must be owned and
 ended on the MainActor; UIKit expiration and completion paths should share an

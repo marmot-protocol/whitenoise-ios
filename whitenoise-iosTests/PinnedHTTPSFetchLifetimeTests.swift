@@ -87,7 +87,8 @@ struct PinnedHTTPSFetchLifetimeTests {
                 resolver: fixture.resolve,
                 clock: clock,
                 slots: slots,
-                attempt: { _, _, _, _, _ in
+                route: { .direct },
+                attempt: { _, _, _, _, _, _ in
                     connections.withLock { $0 += 1 }
                     throw URLError(.cannotConnectToHost)
                 }
@@ -175,7 +176,8 @@ struct PinnedHTTPSFetchLifetimeTests {
             resolver: { _ in ["8.8.8.8", "1.1.1.1"] },
             clock: clock,
             slots: PinnedDNSResolutionSlots(limit: 6),
-            attempt: { _, url, endpoint, _, budget in
+            route: { .direct },
+            attempt: { _, url, endpoint, _, budget, _ in
                 budgets.withLock { $0.append(budget) }
                 if endpoint.address == "8.8.8.8" {
                     clock.advance(by: .seconds(12))
@@ -200,7 +202,8 @@ struct PinnedHTTPSFetchLifetimeTests {
             maximumResponseBytes: 1024,
             resolver: { _ in ["8.8.8.8"] },
             clock: VirtualFetchClock(), slots: slots,
-            attempt: { _, url, _, _, _ in
+            route: { .direct },
+            attempt: { _, url, _, _, _, _ in
                 #expect(slots.inFlight == 0)
                 let count = calls.withLock { count in count += 1; return count }
                 return PinnedHTTPSFetcher.PinnedResponse(
@@ -231,7 +234,8 @@ struct PinnedHTTPSFetchLifetimeTests {
                 },
                 clock: clock,
                 slots: PinnedDNSResolutionSlots(limit: 6),
-                attempt: { _, url, endpoint, _, budget in
+                route: { .direct },
+                attempt: { _, url, endpoint, _, budget, _ in
                     budgets.withLock { $0.append(budget) }
                     clock.advance(by: .seconds(11))
                     if endpoint.address == "8.8.8.8" { throw URLError(.timedOut) }

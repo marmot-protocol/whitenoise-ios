@@ -175,15 +175,39 @@ final class AppState {
     /// a live runtime exactly like `.ready` does — the suspend/resume machinery
     /// must treat them the same. Maintenance that needs an active account
     /// (notification subscription, push registration) stays gated on `.ready`.
+    /// The exception is a launch with an empty root: its Welcome owns no runtime
+    /// until the user leaves it (`RuntimeLifecycle.runtimeDeferredUntilWelcomeExit`).
     /// Read by `RuntimeLifecycle` through its back-reference.
     var phaseOwnsLiveRuntime: Bool {
-        phase == .ready || phase == .onboarding
+        (phase == .ready || phase == .onboarding) && !runtimeLifecycle.runtimeDeferredUntilWelcomeExit
     }
+
+    /// The device-wide proxy setting (`AppState+NetworkPolicy.swift`).
+    let networkSettings: NetworkSettingsStore
 
     /// Mutator used by `RuntimeLifecycle` (which owns bootstrap/resume) to drive
     /// the router; `phase` stays `private(set)` so feature code can't write it.
     func setPhase(_ newPhase: Phase) {
         phase = newPhase
+        if case .failed = newPhase {} else {
+            startupNetworkPolicyFailure = nil
+            startupNeedsRestart = false
+        }
+    }
+
+    /// Why startup failed, when the saved proxy setting was the cause; the
+    /// failure screen then offers to replace it.
+    private(set) var startupNetworkPolicyFailure: NetworkPolicyFailure?
+
+    /// The runtime couldn't open because this process routes by another
+    /// proxy setting; the failure screen asks for a reopen instead of Retry.
+    private(set) var startupNeedsRestart = false
+
+    /// Shows the startup failure screen for `error`.
+    func failStartup(_ error: Error) {
+        startupNetworkPolicyFailure = NetworkPolicyFailure(startupError: error)
+        startupNeedsRestart = NetworkPolicyFailure.startupNeedsRestart(error)
+        phase = .failed(UserFacingError.message(for: error))
     }
 
     /// Account list + active selection. Owned by `AccountStore`; these forwarders
@@ -658,8 +682,11 @@ final class AppState {
         moderationReportingAvailability: @escaping @MainActor (MarmotClient?) -> Bool = AppState.moderationReportingAvailable(on:),
         retentionSweeper: MessageRetentionSweeper? = nil,
         accountRefreshReads: AccountRefreshReads = .live,
-        nativePushRestoreOperations: NativePushRestoreOperations = .live
+        nativePushRestoreOperations: NativePushRestoreOperations = .live,
+        runtimeLaunchGate: RuntimeLaunchGate = .production,
+        networkSettings: NetworkSettingsStore? = nil
     ) {
+        self.networkSettings = networkSettings ?? NetworkSettingsStore()
         self.moderationReportingAvailability = moderationReportingAvailability
         self.accountRefreshReads = accountRefreshReads
         self.nativePushRestoreOperations = nativePushRestoreOperations
@@ -678,7 +705,8 @@ final class AppState {
             retrySleeper: runtimeRetrySleeper,
             constructionRetryPolicy: runtimeConstructionRetryPolicy,
             mutationDrainSleeper: mutationDrainSleeper,
-            hostPerformanceRecorder: hostPerformanceRecorder
+            hostPerformanceRecorder: hostPerformanceRecorder,
+            runtimeLaunchGate: runtimeLaunchGate
         )
         self.accountStore = AccountStore(defaults: accountDefaults)
         self.notifications = notifications
@@ -1525,6 +1553,10 @@ final class AppState {
             erasureState.complete()
             appDataErasureGeneration += 1
             phase = .onboarding
+            // The erase removed the saved policy with the root; the Welcome
+            // exit saves the route this process uses again.
+            networkSettings.forgetSavesAfterErasure()
+            runtimeLifecycle.deferRuntimeUntilWelcomeExitAfterErasure()
             await finishErasureRuntimeTransition()
         } catch {
             await finishErasureRuntimeTransition()

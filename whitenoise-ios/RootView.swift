@@ -64,6 +64,8 @@ struct RootView: View {
                 appState.restoreSignUpPresentation
                     && appState.phaseOwnsLiveRuntime
                     && !appState.blocksAccountWork
+                    // Setup waits until the route in use is the saved one.
+                    && !appState.networkSettings.restartPending
             },
             set: { presented in
                 appState.restoreSignUpPresentation = presented
@@ -269,20 +271,78 @@ private struct BootstrapSplash: View {
 private struct BootstrapFailureView: View {
     let message: String
     @Environment(AppState.self) private var appState
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var showsProxySettings = false
+    /// This presentation of the proxy screen saved a policy the process can use.
+    @State private var savedUsableReplacement = false
 
     var body: some View {
         ContentUnavailableView {
             Label("Startup failed", systemImage: "exclamationmark.triangle.fill")
         } description: {
-            Text(message)
+            Text(needsRestart ? L10n.string("Close and reopen White Noise to use the saved setting.") : message)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         } actions: {
-            WNButton(title: "Retry", size: .compact) {
-                Task { await appState.bootstrap() }
+            // After a save that needs a restart, or when this process routes by
+            // another policy, only reopening White Noise helps.
+            if !needsRestart {
+                if appState.startupNetworkPolicyFailure != nil {
+                    WNButton(title: "Change Proxy Setting", size: .compact) {
+                        savedUsableReplacement = false
+                        showsProxySettings = true
+                    }
+                    .disabled(!appState.canEditNetworkPolicy)
+                    .accessibilityIdentifier("startup.proxy")
+                    Button {
+                        retry()
+                    } label: {
+                        Text("Retry")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.borderless)
+                        .disabled(appState.runtimeLifecycle.isBootstrapping)
+                } else {
+                    WNButton(title: "Retry", size: .compact) { retry() }
+                }
             }
         }
         .padding()
+        .sheet(isPresented: $showsProxySettings, onDismiss: proxySettingsClosed) {
+            NavigationStack {
+                ProxySettingsView(
+                    model: ProxySettingsModel(
+                        store: appState.networkSettings,
+                        keepsDraftUntilWelcomeExit: false,
+                        target: { appState.networkPolicyTarget }
+                    ),
+                    onSaved: { savedUsableReplacement = $0 == .installed }
+                )
+            }
+            .tint(colorScheme == .dark ? .white : .black)
+            .appAppearance()
+        }
+    }
+
+    private var needsRestart: Bool {
+        appState.startupNeedsRestart || appState.networkSettings.restartPending
+    }
+
+    private func retry() {
+        Task { await appState.bootstrap() }
+    }
+
+    /// A replacement this process can use starts White Noise at once.
+    private func proxySettingsClosed() {
+        if appState.networkSettings.restartPending {
+            AccessibilityNotification.Announcement(
+                L10n.string("Close and reopen White Noise to use the new proxy setting.")
+            ).post()
+        } else if savedUsableReplacement, case .failed = appState.phase {
+            retry()
+        }
+        savedUsableReplacement = false
     }
 }

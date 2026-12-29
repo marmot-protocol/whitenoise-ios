@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import MarmotKit
 import Testing
 @testable import whitenoise_ios
@@ -78,6 +79,30 @@ struct HostResolutionGuardTests {
         #expect(throws: HostResolutionGuard.GuardError.resolutionFailed) {
             try HostResolutionGuard.resolvedPublicAddresses("nxdomain.example", resolver: resolver)
         }
+    }
+
+    @Test func throughTorMediaHostsAreNotLookedUpLocally() {
+        let locators = [
+            MediaLocatorFfi(kind: EncryptedMediaLocatorValidation.blossomKind, value: "https://media.example/blob"),
+        ]
+        let unsafe = [
+            MediaLocatorFfi(kind: EncryptedMediaLocatorValidation.blossomKind, value: "http://media.example/blob"),
+        ]
+        let lookups = Mutex(0)
+
+        #expect(EncryptedMediaLocatorValidation.isSafeToDownload(locators, namesResolveThroughTor: true) { _ in
+            lookups.withLock { $0 += 1 }
+            return []
+        })
+        // The static checks still apply.
+        #expect(!EncryptedMediaLocatorValidation.isSafeToDownload(unsafe, namesResolveThroughTor: true) { _ in [] })
+        #expect(lookups.withLock { $0 } == 0)
+
+        #expect(!EncryptedMediaLocatorValidation.isSafeToDownload(locators, namesResolveThroughTor: false) { _ in
+            lookups.withLock { $0 += 1 }
+            return ["10.0.0.5"]
+        })
+        #expect(lookups.withLock { $0 } == 1)
     }
 
     @Test func mediaLocatorResolutionFailsClosedOnPrivateOrMissingDns() {

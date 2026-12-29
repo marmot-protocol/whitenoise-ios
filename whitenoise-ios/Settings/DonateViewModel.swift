@@ -3,6 +3,9 @@ import Observation
 
 nonisolated enum DonationSupportLoadState: Equatable, Sendable {
     case none, loading, loaded, failed, accessExpired
+    /// The proxy in use keeps the app's own requests from going out; retrying
+    /// can't help.
+    case refused(HostNetworkRoute.RouteError)
 }
 
 @MainActor
@@ -354,6 +357,9 @@ final class DonateViewModel {
             try? accessStore.markLostAccess()
             support = DonationSupportSummary()
             supportState = .accessExpired
+        } catch let refusal as HostNetworkRoute.RouteError {
+            guard supportLoadID == loadID else { return }
+            supportState = .refused(refusal)
         } catch {
             guard supportLoadID == loadID else { return }
             supportState = .failed

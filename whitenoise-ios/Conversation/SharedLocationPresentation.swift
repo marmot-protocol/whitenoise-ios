@@ -98,6 +98,9 @@ struct SharedLocationMapPreview: View {
     static let height: CGFloat = 140
 
     let location: SharedLocation
+    /// Map tiles come from Apple over the device's own network; under a proxy
+    /// a received location shows its pin without contacting Apple.
+    var loadsMapTiles = HostNetworkRoute.current() == .direct
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
@@ -124,7 +127,7 @@ struct SharedLocationMapPreview: View {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
-                } else if didFail {
+                } else if didFail || !loadsMapTiles {
                     Image(systemName: "map")
                         .font(.title)
                         .foregroundStyle(.secondary)
@@ -143,6 +146,7 @@ struct SharedLocationMapPreview: View {
             .task(id: request) {
                 image = nil
                 didFail = false
+                guard loadsMapTiles else { return }
                 do {
                     image = try await SharedLocationSnapshotStore.image(for: request)
                 } catch is CancellationError {

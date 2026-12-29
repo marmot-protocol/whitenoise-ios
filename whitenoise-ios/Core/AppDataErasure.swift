@@ -15,7 +15,7 @@ enum AvatarCacheErasure {
 }
 
 nonisolated enum AppDataErasure {
-    static let runtimeLockName = ".marmot-runtime.lock"
+    static let runtimeLockName = RuntimeLaunchGate.runtimeLockName
 
     /// MDK's root lease must retain its inode while the app and NSE can open it.
     static func eraseClosedRuntime(at root: URL) throws {
@@ -60,8 +60,6 @@ nonisolated enum AppDataErasure {
     }
 
     static func isNotFoundError(_ error: NSError) -> Bool {
-        (error.domain == NSCocoaErrorDomain
-            && (error.code == NSFileNoSuchFileError || error.code == NSFileReadNoSuchFileError))
-            || (error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT))
+        RuntimeLaunchGate.isNotFoundError(error)
     }
 }
