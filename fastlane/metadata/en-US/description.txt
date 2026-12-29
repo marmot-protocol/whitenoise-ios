@@ -1,0 +1,42 @@
+White Noise is a messenger for one-to-one and group chats on iPhone and iPad. Invite someone, and chat once they accept. It also runs on Mac, Windows, and Linux.
+
+Features and encryption
+
+• Share text, photos, videos, voice messages, files, GIFs, stickers, polls, and location.
+• Reply, react, mention people, edit messages, and delete for everyone.
+• Set disappearing message timers and app lock. A setting hides content in the app switcher and during screen recording or sharing, though screenshots are still possible.
+• Search, pin, mute, or archive chats, and use side-by-side view on iPad.
+
+Messages, photos, videos, voice messages, and files are end-to-end encrypted before leaving your device, so only people in the chat can read them. The encryption follows MLS, an open internet standard for group messaging. Keys change as a chat goes on, helping protect earlier messages if a current key is stolen and later ones once keys update. New chats use quantum-safe encryption when every device supports it. Older chats can upgrade once everyone has updated.
+
+Profiles
+
+Keep one profile for friends and another for work, and switch between them. Share each with a link or QR code. Sign in on a second device and compare emoji on both screens to link them.
+
+No central server
+
+Your chats do not depend on one company's servers. Messages travel over Nostr, an open network of independent servers called relays. Relays and media servers store chat messages and attachments only in encrypted form. Your profile name, photo, bio, and follow list are public. A chat can use several relays so delivery continues if one goes offline. Pick your relays or run your own, and your profile and contacts stay yours when you switch.
+
+Open source
+
+Your profile is not tied to this app. White Noise is open source (AGPL-3.0) and built on Marmot, an open protocol any developer can use to build an app that chats with White Noise. Anyone can inspect the public code, fix problems, or build on it. Help without coding too: test new releases, translate, give feedback, or contribute design.
+
+Starting a chat and limits
+
+Your name, photo, and bio are public, so a nickname works well. The other person needs White Noise or another Marmot app. Back up your private key to sign in on a new iPhone or iPad. Nobody else can recover it. It restores your profile, not your chats: message history stays on the old device, and group members must invite you again.
+
+Skipping a phone number does not make you anonymous. Relay operators see your IP address, and people in a chat can still copy or share what they receive.
+
+AI agents
+
+Optionally connect an AI agent on an Apple silicon Mac or Linux computer. It keeps working with its usual tools and accounts while the computer is on, and appears in your chat list like any other contact. Free open source connectors work with Hermes, OpenClaw, Codex, Claude Code, OpenCode, Pi, Goose, Cursor, and Antigravity.
+
+Paste the app's setup prompt into your agent, approve the install, then add the agent's public key in New Message. Give the agent its next task in that chat, then check its progress while you are away from your desk. Answer questions, approve or deny actions when it asks, and stop it in chat. Some agents act without asking.
+
+In a group, others see its answers and you mention the agent to talk to it. By default, only you, its owner, can give it work. Your chat is end-to-end encrypted, though the model provider sees what you send and the agent may pass messages to connected tools.
+
+Who supports White Noise
+
+White Noise is supported by the Internet Privacy Foundation, a nonprofit, together with OpenSats, And Other Stuff, and the Human Rights Foundation. The app is free and shows no ads. The Internet Privacy Foundation does not sell personal information, and usage and telemetry sharing stays off unless you turn it on.
+
+Privacy policy: https://www.whitenoise.chat/privacy
