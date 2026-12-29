@@ -1025,10 +1025,22 @@ nonisolated final class MarmotClient: Sendable {
         try await marmot.cancelLeave(accountRef: accountRef, groupIdHex: groupIdHex)
     }
 
-    func deleteGroupLocal(accountRef: String, groupIdHex: String) async throws -> Bool {
+    func deleteGroupLocal(
+        accountRef: String,
+        groupIdHex: String,
+        onDeleted: (@MainActor () -> Void)? = nil,
+        purgeDecryptedMedia: @Sendable () async -> Void = {
+            _ = await MessageMediaCache.purgeAllDecryptedMedia()
+        }
+    ) async throws -> Bool {
         let deleted = try await marmot.deleteGroupLocal(accountRef: accountRef, groupIdHex: groupIdHex)
-        // If this fails, the next pass over MDK's removals tries again.
-        if deleted { await MessageMediaCache.purgeAllDecryptedMedia() }
+        if deleted {
+            if let onDeleted {
+                await onDeleted()
+            }
+            // If this fails, the next pass over MDK's removals tries again.
+            await purgeDecryptedMedia()
+        }
         return deleted
     }
 

@@ -43,6 +43,7 @@ extension AppState {
         mutationDrainSleeper: @escaping RuntimeLifecycle.RetrySleeper = { delay in try await Task.sleep(for: delay) },
         notificationCatchUpCalls: NotificationCatchUpCalls = .live,
         notificationMentionNameRead: NotificationMentionNameRead = .live,
+        notificationConversationExistenceRead: NotificationConversationExistenceRead = .live,
         hostPerformanceRecorder: @escaping RuntimeLifecycle.HostPerformanceRecorder =
             RuntimeLifecycle.recordHostPerformanceOnClient,
         moderationReportingAvailability: @escaping @MainActor (MarmotClient?) -> Bool = AppState.moderationReportingAvailable(on:),
@@ -50,7 +51,14 @@ extension AppState {
         mediaCachesDirectory: URL? = nil,
         readMediaRemovals: @escaping MessageRetentionSweeper.ReadMediaRemovals = MessageRetentionSweeper.liveMediaRemovals,
         accountRefreshReads: AccountRefreshReads = .live,
-        nativePushRestoreOperations: NativePushRestoreOperations = .live
+        nativePushRestoreOperations: NativePushRestoreOperations = .live,
+        groupLocalDeleter: @escaping AppState.GroupLocalDeleter = { client, accountRef, groupIdHex, onDeleted in
+            try await client.deleteGroupLocal(
+                accountRef: accountRef,
+                groupIdHex: groupIdHex,
+                onDeleted: onDeleted
+            )
+        }
     ) -> AppState {
         let resources = AppStateTestResources()
         let isolatedDefaults = accountDefaults ?? resources.makeDefaults("AppStateTest")
@@ -77,12 +85,14 @@ extension AppState {
             mutationDrainSleeper: mutationDrainSleeper,
             notificationCatchUpCalls: notificationCatchUpCalls,
             notificationMentionNameRead: notificationMentionNameRead,
+            notificationConversationExistenceRead: notificationConversationExistenceRead,
             hostPerformanceRecorder: hostPerformanceRecorder,
             moderationReportingAvailability: moderationReportingAvailability,
             retentionSweeper: MessageRetentionSweeper(
                 sleep: retentionSweepSleep, cachesDirectory: mediaCachesDirectory, readMediaRemovals: readMediaRemovals),
             accountRefreshReads: accountRefreshReads,
-            nativePushRestoreOperations: nativePushRestoreOperations
+            nativePushRestoreOperations: nativePushRestoreOperations,
+            groupLocalDeleter: groupLocalDeleter
         )
         objc_setAssociatedObject(state, &AppStateTestResources.key, resources, .OBJC_ASSOCIATION_RETAIN)
         return state
@@ -105,7 +115,10 @@ extension AppNotifications {
         deliveredNotificationIdentifiersRemover: (@Sendable ([String]) -> Void)? = nil,
         notificationRequestScheduler: ((UNNotificationRequest) async throws -> Void)? = nil,
         notificationClock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-        actionClock: @escaping @MainActor () -> ContinuousClock.Instant = { .now }
+        actionClock: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
+        notificationPreviewModeProvider: @escaping @MainActor () -> NotificationPreviewMode = {
+            NotificationPreviewStore.mode()
+        }
     ) -> AppNotifications {
         AppNotifications(
             requestAuthorizationHandler: requestAuthorizationHandler,
@@ -118,7 +131,8 @@ extension AppNotifications {
             deliveredNotificationIdentifiersRemover: deliveredNotificationIdentifiersRemover,
             notificationRequestScheduler: notificationRequestScheduler,
             notificationClock: notificationClock,
-            actionClock: actionClock
+            actionClock: actionClock,
+            notificationPreviewModeProvider: notificationPreviewModeProvider
         )
     }
 }

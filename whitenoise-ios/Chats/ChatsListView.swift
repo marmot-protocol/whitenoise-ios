@@ -2329,12 +2329,10 @@ struct ChatsListView: View {
         deletingChatIds.insert(groupIdHex)
         defer { deletingChatIds.remove(groupIdHex) }
         do {
-            let client = try appState.currentMarmotClient()
-            _ = try await client.deleteGroupLocal(
+            _ = try await appState.deleteGroupLocal(
                 accountRef: context.accountRef,
                 groupIdHex: groupIdHex
             )
-            appState.attachmentPolicyBridge.refreshContactsIfChanged()
             guard showsList(of: context) else { return true }
             viewModel?.removeChatListRow(groupIdHex: groupIdHex)
             path = ChatSplitSelection.pathRemoving(path, groupIdHex: groupIdHex, groupId: \.groupIdHex)
