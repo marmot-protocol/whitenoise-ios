@@ -4077,6 +4077,18 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func catchUpAccountsWithId() async throws  -> UInt64
 
     /**
+     * Run a bounded, targeted history catch-up for a single group's routes
+     * (mdk#2283), bypassing per-route/relay recovery backoff and cooldowns for
+     * that group alone. Call after a group change fails with `GroupCatchingUp`
+     * (or proactively before a group change): if this returns `CaughtUp` or
+     * `NotBehind`, re-invoke the normal group-change command once; otherwise
+     * wait or ask the user before calling `acknowledge_group_catching_up`.
+     * `max_wait_ms` defaults to 5000 ms when `None` and is clamped to at most
+     * 30000 ms.
+     */
+    func catchUpGroup(accountRef: String, groupIdHex: String, maxWaitMs: UInt32?) async throws  -> GroupCatchUpOutcomeFfi
+
+    /**
      * The held chats whose history from another of this account's devices
      * is arriving or has arrived: `Receiving` while a delivery waits to be
      * imported, with `retrying` once an attempt to get its bundle failed,
@@ -4579,13 +4591,15 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      *
      * Failures are typed by class: `MediaAttachmentRejected` when the supplied
      * reference is structurally invalid, `MediaUnfetchable` when it is valid
-     * but no locator may be fetched under the group's current policy or this
-     * client's host-safety rules (nothing was dialed), and
+     * but refused (nothing was dialed): the chat is a pending invitation, no
+     * stored message carries it, or no locator may be fetched under the
+     * group's current policy or this client's host-safety rules, and
      * `MediaDownloadFailed` for transport, timeout, integrity, and decryption
      * failures after a locator was selected.
      *
-     * `message_id_hex` is the message that carries `reference`. While this
-     * account blocks its sender MDK fetches nothing and fails with
+     * `message_id_hex` is the message that carries `reference`. The pending
+     * invitation is checked first, then the message's sender: while this
+     * account blocks it MDK fetches nothing and fails with
      * `HeldForBlockedAccount`, checking the block list right before the fetch
      * starts (mdk#4230); a message no hop of the chat stores is
      * `MediaUnfetchable`.
@@ -6674,6 +6688,13 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func telemetryInstallId() throws  -> String
 
     /**
+     * Check whether the local timeline can place a new thread reply. This
+     * reads local storage only: it does not upload or publish. Returns `None`
+     * for a missing or deleted parent, or if root evidence is missing.
+     */
+    func threadReplyContext(accountRef: String, groupIdHex: String, parentMessageId: String) throws  -> ThreadReplyContextFfi?
+
+    /**
      * Materialized conversation timeline for a group or account-wide tail.
      *
      * This is the app-facing aggregated view: kind-9 chat/reply/media rows,
@@ -8559,6 +8580,34 @@ open func catchUpAccountsWithId()async throws  -> UInt64  {
 }
 
     /**
+     * Run a bounded, targeted history catch-up for a single group's routes
+     * (mdk#2283), bypassing per-route/relay recovery backoff and cooldowns for
+     * that group alone. Call after a group change fails with `GroupCatchingUp`
+     * (or proactively before a group change): if this returns `CaughtUp` or
+     * `NotBehind`, re-invoke the normal group-change command once; otherwise
+     * wait or ask the user before calling `acknowledge_group_catching_up`.
+     * `max_wait_ms` defaults to 5000 ms when `None` and is clamped to at most
+     * 30000 ms.
+     */
+open func catchUpGroup(accountRef: String, groupIdHex: String, maxWaitMs: UInt32?)async throws  -> GroupCatchUpOutcomeFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_catch_up_group(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(groupIdHex),FfiConverterOptionUInt32.lower(maxWaitMs)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeGroupCatchUpOutcomeFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
      * The held chats whose history from another of this account's devices
      * is arriving or has arrived: `Receiving` while a delivery waits to be
      * imported, with `retrying` once an attempt to get its bundle failed,
@@ -10029,13 +10078,15 @@ open func downloadGroupBlossomImage(accountRef: String, groupIdHex: String)async
      *
      * Failures are typed by class: `MediaAttachmentRejected` when the supplied
      * reference is structurally invalid, `MediaUnfetchable` when it is valid
-     * but no locator may be fetched under the group's current policy or this
-     * client's host-safety rules (nothing was dialed), and
+     * but refused (nothing was dialed): the chat is a pending invitation, no
+     * stored message carries it, or no locator may be fetched under the
+     * group's current policy or this client's host-safety rules, and
      * `MediaDownloadFailed` for transport, timeout, integrity, and decryption
      * failures after a locator was selected.
      *
-     * `message_id_hex` is the message that carries `reference`. While this
-     * account blocks its sender MDK fetches nothing and fails with
+     * `message_id_hex` is the message that carries `reference`. The pending
+     * invitation is checked first, then the message's sender: while this
+     * account blocks it MDK fetches nothing and fails with
      * `HeldForBlockedAccount`, checking the block list right before the fetch
      * starts (mdk#4230); a message no hop of the chat stores is
      * `MediaUnfetchable`.
@@ -15975,6 +16026,21 @@ open func syncStickerPacks(accountRef: String)async throws  -> StickerSyncResult
 open func telemetryInstallId()throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
     uniffi_marmot_uniffi_fn_method_marmot_telemetry_install_id(self.uniffiClonePointer(),$0
+    )
+})
+}
+
+    /**
+     * Check whether the local timeline can place a new thread reply. This
+     * reads local storage only: it does not upload or publish. Returns `None`
+     * for a missing or deleted parent, or if root evidence is missing.
+     */
+open func threadReplyContext(accountRef: String, groupIdHex: String, parentMessageId: String)throws  -> ThreadReplyContextFfi?  {
+    return try  FfiConverterOptionTypeThreadReplyContextFfi.lift(try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
+    uniffi_marmot_uniffi_fn_method_marmot_thread_reply_context(self.uniffiClonePointer(),
+        FfiConverterString.lower(accountRef),
+        FfiConverterString.lower(groupIdHex),
+        FfiConverterString.lower(parentMessageId),$0
     )
 })
 }
@@ -50385,6 +50451,103 @@ public func FfiConverterTypeStickerSyncResultFfi_lower(_ value: StickerSyncResul
 }
 
 
+/**
+ * Local root and direct-parent evidence for the thread placement tags.
+ */
+public struct ThreadReplyContextFfi {
+    public var rootMessageIdHex: String
+    public var rootAuthor: String
+    public var parentAuthor: String
+    public var rootKind: UInt64
+    public var parentKind: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(rootMessageIdHex: String, rootAuthor: String, parentAuthor: String, rootKind: UInt64, parentKind: UInt64) {
+        self.rootMessageIdHex = rootMessageIdHex
+        self.rootAuthor = rootAuthor
+        self.parentAuthor = parentAuthor
+        self.rootKind = rootKind
+        self.parentKind = parentKind
+    }
+}
+
+#if compiler(>=6)
+extension ThreadReplyContextFfi: Sendable {}
+#endif
+
+
+extension ThreadReplyContextFfi: Equatable, Hashable {
+    public static func ==(lhs: ThreadReplyContextFfi, rhs: ThreadReplyContextFfi) -> Bool {
+        if lhs.rootMessageIdHex != rhs.rootMessageIdHex {
+            return false
+        }
+        if lhs.rootAuthor != rhs.rootAuthor {
+            return false
+        }
+        if lhs.parentAuthor != rhs.parentAuthor {
+            return false
+        }
+        if lhs.rootKind != rhs.rootKind {
+            return false
+        }
+        if lhs.parentKind != rhs.parentKind {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(rootMessageIdHex)
+        hasher.combine(rootAuthor)
+        hasher.combine(parentAuthor)
+        hasher.combine(rootKind)
+        hasher.combine(parentKind)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeThreadReplyContextFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ThreadReplyContextFfi {
+        return
+            try ThreadReplyContextFfi(
+                rootMessageIdHex: FfiConverterString.read(from: &buf),
+                rootAuthor: FfiConverterString.read(from: &buf),
+                parentAuthor: FfiConverterString.read(from: &buf),
+                rootKind: FfiConverterUInt64.read(from: &buf),
+                parentKind: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ThreadReplyContextFfi, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.rootMessageIdHex, into: &buf)
+        FfiConverterString.write(value.rootAuthor, into: &buf)
+        FfiConverterString.write(value.parentAuthor, into: &buf)
+        FfiConverterUInt64.write(value.rootKind, into: &buf)
+        FfiConverterUInt64.write(value.parentKind, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeThreadReplyContextFfi_lift(_ buf: RustBuffer) throws -> ThreadReplyContextFfi {
+    return try FfiConverterTypeThreadReplyContextFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeThreadReplyContextFfi_lower(_ value: ThreadReplyContextFfi) -> RustBuffer {
+    return FfiConverterTypeThreadReplyContextFfi.lower(value)
+}
+
+
 public struct TimelineEditHistoryPageFfi {
     public var versions: [TimelineEditVersionFfi]
     public var hasMoreBefore: Bool
@@ -60670,6 +60833,115 @@ extension FollowAvailabilityStateFfi: Equatable, Hashable {}
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * Outcome of a bounded single-group catch-up (`Marmot::catch_up_group`, mdk#2283).
+ */
+
+public enum GroupCatchUpOutcomeFfi {
+
+    /**
+     * The group was not held by an unresolved epoch gap when catch-up started.
+     */
+    case notBehind
+    /**
+     * The group's local epoch advanced or its epoch-gap hold cleared within the budget.
+     */
+    case caughtUp
+    /**
+     * Targeted catch-up ran out of actionable progress without clearing the hold.
+     */
+    case stillBehind
+    /**
+     * The wait budget expired before the group caught up.
+     */
+    case timedOut
+    /**
+     * The wait was cancelled or the runtime began shutting down.
+     */
+    case cancelled
+}
+
+
+#if compiler(>=6)
+extension GroupCatchUpOutcomeFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGroupCatchUpOutcomeFfi: FfiConverterRustBuffer {
+    typealias SwiftType = GroupCatchUpOutcomeFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GroupCatchUpOutcomeFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .notBehind
+
+        case 2: return .caughtUp
+
+        case 3: return .stillBehind
+
+        case 4: return .timedOut
+
+        case 5: return .cancelled
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: GroupCatchUpOutcomeFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .notBehind:
+            writeInt(&buf, Int32(1))
+
+
+        case .caughtUp:
+            writeInt(&buf, Int32(2))
+
+
+        case .stillBehind:
+            writeInt(&buf, Int32(3))
+
+
+        case .timedOut:
+            writeInt(&buf, Int32(4))
+
+
+        case .cancelled:
+            writeInt(&buf, Int32(5))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGroupCatchUpOutcomeFfi_lift(_ buf: RustBuffer) throws -> GroupCatchUpOutcomeFfi {
+    return try FfiConverterTypeGroupCatchUpOutcomeFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGroupCatchUpOutcomeFfi_lower(_ value: GroupCatchUpOutcomeFfi) -> RustBuffer {
+    return FfiConverterTypeGroupCatchUpOutcomeFfi.lower(value)
+}
+
+
+extension GroupCatchUpOutcomeFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * Why a group relay refused a change for good.
  */
 
@@ -64831,10 +65103,13 @@ public enum MarmotKitError: Swift.Error {
     case MediaAttachmentRejected(kind: MediaAttachmentRejectionKindFfi, details: String
     )
     /**
-     * The reference is valid but has no locator this client may fetch under
-     * the group's current `allowed_locator_kinds` or its own host-safety
-     * policy; nothing was dialed. Not retryable until the policy, the client,
-     * or the sender's locators change. Distinct from
+     * The reference is valid but MDK refuses to fetch it; nothing was dialed.
+     * While the chat is a pending invitation `download_media` refuses every
+     * reference, and accepting the invitation makes a retry appropriate (group
+     * images and the download queue are separate). Otherwise no stored
+     * message carries the reference, or it has no locator this client may
+     * fetch under the group's current `allowed_locator_kinds` or its own
+     * host-safety policy, and a retry fails until that changes. Distinct from
      * [`MarmotKitError::MediaAttachmentRejected`] (the reference is fine) and
      * [`MarmotKitError::MediaDownloadFailed`] (a fetch was attempted).
      */
@@ -76462,6 +76737,30 @@ fileprivate struct FfiConverterOptionTypeStickerRefFfi: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeThreadReplyContextFfi: FfiConverterRustBuffer {
+    typealias SwiftType = ThreadReplyContextFfi?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeThreadReplyContextFfi.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeThreadReplyContextFfi.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeTimelineEditSummaryFfi: FfiConverterRustBuffer {
     typealias SwiftType = TimelineEditSummaryFfi?
 
@@ -81487,6 +81786,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_catch_up_accounts_with_id() != 10403) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_catch_up_group() != 834) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_marmot_uniffi_checksum_method_marmot_chat_history_imports() != 48101) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -81688,7 +81990,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_download_group_blossom_image() != 5312) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_download_media() != 47194) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_download_media() != 13594) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_download_profile_image() != 9954) {
@@ -82532,6 +82834,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_telemetry_install_id() != 24501) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_thread_reply_context() != 65160) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_timeline_messages() != 50662) {
