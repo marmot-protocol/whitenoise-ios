@@ -1212,7 +1212,8 @@ struct ConversationView: View {
             }
             .onChange(of: speechScope.route) {
                 longMessageTarget = nil
-                speech.reset()
+                // Read Aloud outlives route churn such as runtime generation bumps on foreground resume.
+                speech.resetConversationScopedState()
                 configureVoicePlayback()
             }
             .onChange(of: currentVoicePlaybackScope, initial: true) { _, _ in
@@ -3118,7 +3119,7 @@ struct ConversationView: View {
             replyPreview: viewModel.replyPreview(for: record),
             mediaItems: mediaItems,
             voiceTranscript: voiceTranscriptDisplay(for: record, in: viewModel),
-            readingSpeech: speech.readingID == record.messageIdHex ? speech : nil,
+            readingSpeech: (speech.readingID == record.messageIdHex && (speech.readingGroupID == nil || speech.readingGroupID == chat.groupIdHex)) ? speech : nil,
             customEmoji: customEmoji,
             markdownBlocks: viewModel.markdownDisplayBlocks(for: item),
             markdownContainsTimestamps: viewModel.timelineStore.markdownProjections.containsTimestamps(for: item),
@@ -4340,7 +4341,6 @@ struct ConversationView: View {
             failedSendTarget = FailedSendTarget(rowId: rowId)
             return
         }
-        if let readingID = speech.readingID, readingID != record.messageIdHex { speech.stopReading() }
         if composer.isInputFocused {
             composer.focusSuspendedForActions = true
             dismissKeyboard()
@@ -4650,7 +4650,10 @@ struct ConversationView: View {
                 transcriptVisible: verified ? transcript?.visible : nil,
                 supportsTranscription: supportsTranscription)
         }
-        if speech.readingID == id { return [.stop] + voiceActions }
+        if speech.readingID == id && (speech.readingGroupID == nil || speech.readingGroupID == chat.groupIdHex) {
+            let transportActions: [MessageSpeechAction] = speech.readingState == .paused ? [.resume, .stop] : [.pause, .stop]
+            return transportActions + voiceActions
+        }
         func standaloneEmoji() -> Bool {
             guard media.isEmpty, model.replyPreview(for: record) == nil else { return false }
             return SingleCustomEmojiMessagePresentation.shortcode(in: record.plaintext, resolvable: model.customEmoji(for: row).shortcodes) != nil
@@ -4711,9 +4714,12 @@ struct ConversationView: View {
         dismissActions(resumingComposerFocus: true)
         switch action {
         case .read:
-            speech.read(markdown: model.copyBody(of: current), id: id, sourceText: current.plaintext) {
+            speech.read(markdown: model.copyBody(of: current), id: id, groupID: chat.groupIdHex,
+                        accountRef: appState.activeAccountRef, sourceText: current.plaintext) {
                 appState.present(.warning(L10n.string("This message has no text to read aloud.")))
             }
+        case .pause: _ = speech.pauseReading()
+        case .resume: _ = speech.resumeReading()
         case .stop: speech.stopReading()
         case .show, .hide: speech.setTranscriptVisible(action == .show, id: id)
         case .copy:
@@ -4745,9 +4751,13 @@ struct ConversationView: View {
     }
 
     private func pruneSpeech(in model: ConversationViewModel) {
-        speech.prune(currentText: { id in
-            guard let row = speechRow(id, in: model), case .message(let record, _) = row.kind else { return nil }
-            return record.plaintext
+        speech.prune(groupID: chat.groupIdHex, currentText: { id in
+            if model.isDeleted(id) { return .removed }
+            // Not loaded is not removed: the window can page away from a source that is still in the chat.
+            guard let index = model.timelineStore.timelineIndex(forMessageIdHex: id),
+                  model.timeline.indices.contains(index) else { return .notLoaded }
+            guard case .message(let record, _) = model.timeline[index].kind else { return .removed }
+            return .text(record.plaintext)
         }, audioMatches: { id, recording in
             recording.matches(recordingAttachment(id: id, in: model))
         })

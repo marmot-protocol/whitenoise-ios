@@ -101,9 +101,9 @@ struct ConversationSpeechNavigationTests {
         let speech = ConversationSpeech()
         let text = "Meet at the old address"
         speech.read(markdown: text, id: "message", sourceText: text) { Issue.record("The message contained text") }
-        speech.prune(currentText: { _ in text }, audioMatches: { _, _ in false })
+        speech.prune(currentText: { _ in .text(text) }, audioMatches: { _, _ in false })
         #expect(speech.readingID == "message")
-        speech.prune(currentText: { _ in "Meet at the new address" }, audioMatches: { _, _ in false })
+        speech.prune(currentText: { _ in .text("Meet at the new address") }, audioMatches: { _, _ in false })
         #expect(speech.readingID == nil)
     }
 

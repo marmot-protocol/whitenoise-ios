@@ -195,7 +195,11 @@ struct VoicePlaybackAutoplayTarget {
 final class ConversationVoicePlaybackCoordinator {
     // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
     // https://github.com/swiftlang/swift/issues/88036
-    nonisolated deinit {}
+    nonisolated deinit {
+        if let readAloudObserver {
+            NotificationCenter.default.removeObserver(readAloudObserver)
+        }
+    }
 
     static let playbackSpeeds: [Float] = [1, 1.5, 2]
 
@@ -221,6 +225,7 @@ final class ConversationVoicePlaybackCoordinator {
     @ObservationIgnored private let preparePlayer: (Data) async throws -> any VoiceNoteAudioPlaying
     @ObservationIgnored private let acquireSession: () throws -> VoiceAudioSession.Lease?
     @ObservationIgnored private let releaseSession: (VoiceAudioSession.Lease?) -> Void
+    @ObservationIgnored private nonisolated(unsafe) var readAloudObserver: NSObjectProtocol?
 
     init(
         preparePlayer: @escaping (Data) async throws -> any VoiceNoteAudioPlaying = { data in
@@ -237,6 +242,15 @@ final class ConversationVoicePlaybackCoordinator {
         self.preparePlayer = preparePlayer
         self.acquireSession = acquireSession
         self.releaseSession = releaseSession
+        self.readAloudObserver = NotificationCenter.default.addObserver(
+            forName: .readAloudWillBeginPlayback,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.pause()
+            }
+        }
     }
 
     var currentSpeed: Float {
@@ -459,6 +473,7 @@ final class ConversationVoicePlaybackCoordinator {
             return
         }
         do {
+            NotificationCenter.default.post(name: .voiceAudioWillBeginActiveUse, object: nil)
             releaseActiveAudioSession()
             audioSessionLease = try acquireSession()
         } catch {

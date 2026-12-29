@@ -130,6 +130,17 @@ final class AppLockController {
         return .hidden
     }
 
+    /// Whether an external/lock-screen playback resume should be blocked by App Lock.
+    var requiresUnlockForExternalResume: Bool {
+        if isLocked { return true }
+        return AppLockPolicy.shouldLockOnForeground(
+            enabled: isEnabled,
+            backgroundedAt: backgroundedAt,
+            gracePeriod: gracePeriod,
+            now: now()
+        )
+    }
+
     /// Enabling proves authentication works before the preference sticks, so
     /// the user can't lock themselves out behind a policy that never passes.
     func setEnabled(_ enabled: Bool) async {

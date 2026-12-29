@@ -310,6 +310,7 @@ final class VoiceMessageRecorder: NSObject, ObservableObject {
         }
 
         do {
+            NotificationCenter.default.post(name: .voiceAudioWillBeginActiveUse, object: nil)
             audioSessionLease = try VoiceAudioSession.configureForRecording(audioSession)
         } catch {
             throw Failure.startFailed

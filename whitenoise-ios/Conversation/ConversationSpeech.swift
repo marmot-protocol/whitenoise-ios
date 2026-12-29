@@ -1,16 +1,19 @@
 import AVFoundation
 import Foundation
 import MarmotKit
+import MediaPlayer
 import Observation
 import Speech
 import SwiftUI
 
 nonisolated enum MessageSpeechAction: String, Hashable {
-    case read, stop, transcribe, transcribing, show, hide, copy
+    case read, pause, resume, stop, transcribe, transcribing, show, hide, copy
 
     var title: LocalizedStringKey {
         switch self {
         case .read: "Read Aloud"
+        case .pause: "Pause"
+        case .resume: "Resume"
         case .stop: "Stop Reading"
         case .transcribe: "Transcribe"
         case .transcribing: "Transcribing…"
@@ -23,6 +26,8 @@ nonisolated enum MessageSpeechAction: String, Hashable {
     var symbol: String {
         switch self {
         case .read: "speaker.wave.2"
+        case .pause: "pause.fill"
+        case .resume: "play.fill"
         case .stop: "stop.fill"
         case .transcribe, .show: "text.bubble"
         case .transcribing: "waveform"
@@ -98,8 +103,10 @@ enum VoiceTranscriptionCheck {
     }
 }
 
-/// The navigation stack owns speech so a profile push leaves it running and
-/// popping past a covered conversation still cancels it.
+/// The navigation stack owns speech so a profile push leaves transcription
+/// running and popping past a covered conversation cancels transcription, while
+/// an explicitly started Read Aloud session persists across chat navigation and
+/// background playback until stopped, retired, or the stack is dismantled.
 struct ConversationSpeechSession<Route: Equatable>: ViewModifier {
     let speech: ConversationSpeech
     let route: Route
@@ -110,9 +117,9 @@ struct ConversationSpeechSession<Route: Equatable>: ViewModifier {
             .environment(speech)
             .background { SpeechSessionLifetime(speech: speech).frame(width: 0, height: 0) }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .background { speech.reset() }
+                if phase == .background { speech.resetConversationScopedState() }
             }
-            .onChange(of: route) { speech.reset() }
+            .onChange(of: route) { speech.resetConversationScopedState() }
     }
 }
 
@@ -128,7 +135,7 @@ private struct SpeechSessionLifetime: UIViewRepresentable {
 }
 
 @Observable @MainActor
-final class ConversationSpeech: NSObject, AVSpeechSynthesizerDelegate {
+final class ConversationSpeech: NSObject {
     struct Route: Equatable {
         let groupID: String
         let modelID: ObjectIdentifier?
@@ -185,9 +192,15 @@ final class ConversationSpeech: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 
-    private var reading: (id: String, sourceText: String)?
-    var readingID: String? { reading?.id }
+    private(set) var readingSource: ReadAloudSessionSource?
+    var readingID: String? { readingSource?.messageID }
+    var readingGroupID: String? { readingSource?.groupID }
+    var readingAccountRef: String? { readingSource?.accountRef }
+    private(set) var readingState: ReadAloudPlaybackState = .idle
+    private(set) var readingChunks: [ReadAloudChunk] = []
+    private(set) var currentChunkIndex = 0
     private(set) var readingProgress = 0.0
+    private(set) var readingSessionID: UUID?
     private var recognizingID: String?
     private var verifyingID: String?
     var transcribingID: String? { recognizingID ?? verifyingID }
@@ -203,31 +216,247 @@ final class ConversationSpeech: NSObject, AVSpeechSynthesizerDelegate {
     var checkedVoice: (request: VoiceRequest, result: Result<LocalVoiceAttachment, VoiceTranscriptionIssue>)?
     private var transcribingRecording: Recording?
     @ObservationIgnored private var readingPreparation: Task<Void, Never>?
-    @ObservationIgnored private var activeUtterance: (id: ObjectIdentifier, length: Int)?
-    @ObservationIgnored private var synthesizer: AVSpeechSynthesizer?
+    @ObservationIgnored private var currentChunkToken: UUID?
+    @ObservationIgnored private var totalReadingUTF16Length = 0
+    @ObservationIgnored private var audioSessionLease: VoiceAudioSession.Lease?
+    @ObservationIgnored private let synthesizer: any ReadAloudSpeechSynthesizing
+    @ObservationIgnored private let remoteControls: any ReadAloudRemoteControlling
+    @ObservationIgnored private let acquireAudioSession: @MainActor () throws -> VoiceAudioSession.Lease?
+    @ObservationIgnored private let releaseAudioSession: @MainActor (VoiceAudioSession.Lease?) -> Void
+    @ObservationIgnored private var requiresUnlockForExternalResume: () -> Bool
+    @ObservationIgnored private var notificationObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var transcription: Task<Void, Never>?
     @ObservationIgnored private var requestID: UUID?
 
-    func read(markdown: String, id: String, sourceText: String, onEmpty: @escaping () -> Void) {
+    init(
+        synthesizer: (any ReadAloudSpeechSynthesizing)? = nil,
+        remoteControls: (any ReadAloudRemoteControlling)? = nil,
+        acquireAudioSession: @escaping @MainActor () throws -> VoiceAudioSession.Lease? = {
+            try VoiceAudioSession.configureForPlayback()
+        },
+        releaseAudioSession: @escaping @MainActor (VoiceAudioSession.Lease?) -> Void = { lease in
+            VoiceAudioSession.deactivate(lease)
+        },
+        requiresUnlockForExternalResume: @escaping () -> Bool = { false }
+    ) {
+        self.synthesizer = synthesizer ?? AVReadAloudSpeechSynthesizer()
+        self.remoteControls = remoteControls ?? SystemReadAloudRemoteController()
+        self.acquireAudioSession = acquireAudioSession
+        self.releaseAudioSession = releaseAudioSession
+        self.requiresUnlockForExternalResume = requiresUnlockForExternalResume
+        super.init()
+        bindSynthesizerCallbacks()
+        registerAudioObservers()
+    }
+
+    deinit {
+        for observer in notificationObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    func configureExternalResumePolicy(_ policy: @escaping () -> Bool) {
+        requiresUnlockForExternalResume = policy
+    }
+
+    private func bindSynthesizerCallbacks() {
+        synthesizer.onWillSpeakRange = { [weak self] token, range in
+            self?.handleWillSpeakRange(token: token, range: range)
+        }
+        synthesizer.onDidFinishChunk = { [weak self] token in
+            self?.handleDidFinishChunk(token: token)
+        }
+        synthesizer.onDidCancelChunk = { [weak self] token in
+            self?.handleDidCancelChunk(token: token)
+        }
+    }
+
+    private func registerAudioObservers() {
+        let center = NotificationCenter.default
+        notificationObservers.append(
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] notification in
+                guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+                Task { @MainActor [weak self] in
+                    self?.handleAudioInterruption(type: type)
+                }
+            }
+        )
+        notificationObservers.append(
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] notification in
+                guard let raw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                      let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+                Task { @MainActor [weak self] in
+                    self?.handleAudioRouteChange(reason: reason)
+                }
+            }
+        )
+        notificationObservers.append(
+            center.addObserver(forName: .voiceAudioWillBeginActiveUse, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleVoiceAudioDidStart()
+                }
+            }
+        )
+    }
+
+    func read(markdown: String, id: String, groupID: String? = nil, accountRef: String? = nil,
+              sourceText: String, onEmpty: @escaping () -> Void) {
         stopReading()
-        reading = (id, sourceText)
+        let sessionID = UUID()
+        readingSessionID = sessionID
+        readingSource = ReadAloudSessionSource(messageID: id, groupID: groupID, accountRef: accountRef, sourceText: sourceText)
+        readingState = .preparing
         readingPreparation = Task { [weak self] in
             guard !Task.isCancelled else { return }
             let prepared = await Self.prepareReading(markdown)
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, self.readingSessionID == sessionID else { return }
             readingPreparation = nil
-            guard prepared.length > 0 else {
-                reading = nil
+            let chunks = ReadAloudChunker.chunks(for: prepared.text)
+            guard !chunks.isEmpty else {
+                stopReading()
                 onEmpty()
                 return
             }
-            let speaker = AVSpeechSynthesizer()
-            speaker.usesApplicationAudioSession = false
-            speaker.delegate = self
-            let utterance = AVSpeechUtterance(string: prepared.text)
-            activeUtterance = (ObjectIdentifier(utterance), prepared.length)
-            synthesizer = speaker
-            speaker.speak(utterance)
+            readingChunks = chunks
+            currentChunkIndex = 0
+            totalReadingUTF16Length = chunks.reduce(0) { $0 + $1.utf16Length }
+            beginPlaybackSession(sessionID: sessionID)
+        }
+    }
+
+    private func beginPlaybackSession(sessionID: UUID) {
+        guard readingSessionID == sessionID, readingChunks.indices.contains(currentChunkIndex) else { return }
+        NotificationCenter.default.post(name: .readAloudWillBeginPlayback, object: nil)
+        if audioSessionLease == nil {
+            audioSessionLease = try? acquireAudioSession()
+        }
+        remoteControls.activate(sessionID: sessionID) { [weak self] commandSessionID, command in
+            guard let self else { return .noSuchContent }
+            return self.handleRemoteCommand(command, sessionID: commandSessionID)
+        }
+        readingState = .playing
+        speakCurrentChunk()
+        publishNowPlayingMetadata()
+    }
+
+    private func speakCurrentChunk() {
+        guard readingChunks.indices.contains(currentChunkIndex) else {
+            stopReading()
+            return
+        }
+        let token = UUID()
+        currentChunkToken = token
+        synthesizer.speak(readingChunks[currentChunkIndex].text, token: token)
+    }
+
+    private func publishNowPlayingMetadata() {
+        guard readingState == .playing || readingState == .paused else { return }
+        remoteControls.update(metadata: .generic(isPlaying: readingState == .playing))
+    }
+
+    @discardableResult
+    func pauseReading() -> Bool {
+        guard readingState == .playing || readingState == .preparing else { return false }
+        if readingState == .preparing {
+            stopReading()
+            return true
+        }
+        _ = synthesizer.pause()
+        readingState = .paused
+        publishNowPlayingMetadata()
+        return true
+    }
+
+    @discardableResult
+    func resumeReading(isExternal: Bool = false) -> Bool {
+        guard readingState == .paused, readingSessionID != nil,
+              readingChunks.indices.contains(currentChunkIndex) else { return false }
+        if isExternal, requiresUnlockForExternalResume() {
+            return false
+        }
+        NotificationCenter.default.post(name: .readAloudWillBeginPlayback, object: nil)
+        if audioSessionLease == nil {
+            audioSessionLease = try? acquireAudioSession()
+        }
+        readingState = .playing
+        if !synthesizer.continueSpeaking() {
+            speakCurrentChunk()
+        }
+        publishNowPlayingMetadata()
+        return true
+    }
+
+    @discardableResult
+    func nextSentence() -> Bool {
+        guard readingSessionID != nil, readingChunks.indices.contains(currentChunkIndex + 1) else { return false }
+        currentChunkToken = nil
+        synthesizer.stop()
+        currentChunkIndex += 1
+        readingProgress = Double(readingChunks[currentChunkIndex].startOffsetUTF16) / Double(max(1, totalReadingUTF16Length))
+        if readingState == .playing {
+            speakCurrentChunk()
+        }
+        publishNowPlayingMetadata()
+        return true
+    }
+
+    @discardableResult
+    func previousSentence() -> Bool {
+        guard readingSessionID != nil, currentChunkIndex > 0 else { return false }
+        currentChunkToken = nil
+        synthesizer.stop()
+        currentChunkIndex -= 1
+        readingProgress = Double(readingChunks[currentChunkIndex].startOffsetUTF16) / Double(max(1, totalReadingUTF16Length))
+        if readingState == .playing {
+            speakCurrentChunk()
+        }
+        publishNowPlayingMetadata()
+        return true
+    }
+
+    func handleRemoteCommand(_ command: ReadAloudRemoteCommand, sessionID: UUID) -> MPRemoteCommandHandlerStatus {
+        guard let activeSessionID = readingSessionID, activeSessionID == sessionID,
+              readingState != .idle else {
+            return .noSuchContent
+        }
+        switch command {
+        case .play:
+            return resumeReading(isExternal: true) ? .success : .commandFailed
+        case .pause:
+            return pauseReading() ? .success : .commandFailed
+        case .togglePlayPause:
+            if readingState == .playing {
+                return pauseReading() ? .success : .commandFailed
+            }
+            return resumeReading(isExternal: true) ? .success : .commandFailed
+        case .stop:
+            stopReading()
+            return .success
+        case .nextSentence:
+            return nextSentence() ? .success : .commandFailed
+        case .previousSentence:
+            return previousSentence() ? .success : .commandFailed
+        }
+    }
+
+    func handleAudioInterruption(type: AVAudioSession.InterruptionType) {
+        guard type == .began else { return }
+        if readingState == .playing || readingState == .preparing {
+            pauseReading()
+        }
+    }
+
+    func handleAudioRouteChange(reason: AVAudioSession.RouteChangeReason) {
+        guard reason == .oldDeviceUnavailable else { return }
+        if readingState == .playing {
+            pauseReading()
+        }
+    }
+
+    private func handleVoiceAudioDidStart() {
+        if readingState == .playing || readingState == .preparing {
+            pauseReading()
         }
     }
 
@@ -242,37 +471,51 @@ final class ConversationSpeech: NSObject, AVSpeechSynthesizerDelegate {
     func stopReading() {
         readingPreparation?.cancel()
         readingPreparation = nil
-        synthesizer?.delegate = nil
-        synthesizer?.stopSpeaking(at: .immediate)
-        synthesizer = nil
-        activeUtterance = nil
-        reading = nil
+        currentChunkToken = nil
+        // Idle stops (for example, starting a new read) must not tear down controls that were never published.
+        if readingState != .idle {
+            remoteControls.deactivate()
+        }
+        readingSessionID = nil
+        synthesizer.stop()
+        releaseAudioSession(audioSessionLease)
+        audioSessionLease = nil
+        readingSource = nil
+        readingChunks = []
+        currentChunkIndex = 0
+        totalReadingUTF16Length = 0
+        readingState = .idle
         readingProgress = 0
     }
 
-    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
-                                        willSpeakRangeOfSpeechString range: NSRange, utterance: AVSpeechUtterance) {
-        let id = ObjectIdentifier(utterance)
-        Task { @MainActor [weak self] in
-            guard let self, let activeUtterance, activeUtterance.id == id, activeUtterance.length > 0 else { return }
-            let progress = Double(min(NSMaxRange(range), activeUtterance.length)) / Double(activeUtterance.length)
-            readingProgress = max(readingProgress, progress)
-        }
+    private func handleWillSpeakRange(token: UUID, range: NSRange) {
+        guard currentChunkToken == token,
+              readingChunks.indices.contains(currentChunkIndex),
+              totalReadingUTF16Length > 0 else { return }
+        let chunk = readingChunks[currentChunkIndex]
+        let spokenInChunk = min(NSMaxRange(range), chunk.utf16Length)
+        let progress = Double(chunk.startOffsetUTF16 + spokenInChunk) / Double(totalReadingUTF16Length)
+        readingProgress = max(readingProgress, progress)
+        publishNowPlayingMetadata()
     }
 
-    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        finishReading(ObjectIdentifier(utterance))
-    }
-
-    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        finishReading(ObjectIdentifier(utterance))
-    }
-
-    nonisolated private func finishReading(_ id: ObjectIdentifier) {
-        Task { @MainActor [weak self] in
-            guard let self, activeUtterance?.id == id else { return }
+    private func handleDidFinishChunk(token: UUID) {
+        guard currentChunkToken == token else { return }
+        currentChunkToken = nil
+        let nextIndex = currentChunkIndex + 1
+        if readingChunks.indices.contains(nextIndex) {
+            currentChunkIndex = nextIndex
+            readingProgress = Double(readingChunks[nextIndex].startOffsetUTF16) / Double(max(1, totalReadingUTF16Length))
+            speakCurrentChunk()
+            publishNowPlayingMetadata()
+        } else {
             stopReading()
         }
+    }
+
+    private func handleDidCancelChunk(token: UUID) {
+        guard currentChunkToken == token else { return }
+        stopReading()
     }
 
     func transcribe(id: String, recording: Recording, scope: Scope, data: @escaping () async throws -> Data,
@@ -344,13 +587,39 @@ final class ConversationSpeech: NSObject, AVSpeechSynthesizerDelegate {
         transcripts[id]?.visible = visible
     }
 
-    func prune(currentText: (String) -> String?, audioMatches: (String, Recording) -> Bool) {
-        if let reading, currentText(reading.id) != reading.sourceText { stopReading() }
+    enum LoadedText: Equatable {
+        case text(String)
+        case removed
+        case notLoaded
+    }
+
+    func prune(groupID: String? = nil, currentText: (String) -> LoadedText, audioMatches: (String, Recording) -> Bool) {
+        if let readingSource,
+           groupID == nil || readingSource.groupID == nil || readingSource.groupID == groupID {
+            switch currentText(readingSource.messageID) {
+            case .removed:
+                stopReading()
+            case .text(let text) where text != readingSource.sourceText:
+                stopReading()
+            case .text, .notLoaded:
+                break
+            }
+        }
         if let transcribingID, let transcribingRecording, !audioMatches(transcribingID, transcribingRecording) { cancelTranscription() }
         let removed = transcripts.compactMap { id, value in audioMatches(id, value.recording) ? nil : id }
         for id in removed {
             transcripts.removeValue(forKey: id)
             if verifyingID == id { verifyingID = nil }
+        }
+    }
+
+    func retireReadingIfAccountChanged(currentAccount: String?) {
+        guard let readingSource, let sourceAccount = readingSource.accountRef else {
+            if currentAccount == nil { stopReading() }
+            return
+        }
+        if currentAccount != sourceAccount {
+            stopReading()
         }
     }
 
@@ -362,12 +631,16 @@ final class ConversationSpeech: NSObject, AVSpeechSynthesizerDelegate {
         transcribingRecording = nil
     }
 
-    func reset() {
-        stopReading()
+    func resetConversationScopedState() {
         cancelTranscription()
         verifyingID = nil
         transcripts.removeAll()
         checkedVoice = nil
+    }
+
+    func reset() {
+        stopReading()
+        resetConversationScopedState()
     }
 }
 
@@ -477,14 +750,38 @@ struct MessageReadingProgress: View {
     let speech: ConversationSpeech
 
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "speaker.wave.2.fill").font(.caption2)
+        HStack(spacing: 8) {
+            Button {
+                if speech.readingState == .paused {
+                    speech.resumeReading()
+                } else {
+                    speech.pauseReading()
+                }
+            } label: {
+                Image(systemName: speech.readingState == .paused ? "play.fill" : "pause.fill")
+                    .font(.caption.weight(.semibold))
+                    .frame(minWidth: 24, minHeight: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(speech.readingState == .paused ? L10n.string("Resume") : L10n.string("Pause"))
+
             ProgressView(value: speech.readingProgress)
                 .progressViewStyle(.linear)
                 .tint(MessageBubblePalette.receivedForeground.opacity(0.75))
+                .accessibilityLabel("Read Aloud")
+                .accessibilityValue(speech.readingProgress.formatted(.percent.precision(.fractionLength(0))))
+
+            Button {
+                speech.stopReading()
+            } label: {
+                Image(systemName: "stop.fill")
+                    .font(.caption.weight(.semibold))
+                    .frame(minWidth: 24, minHeight: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.string("Stop Reading"))
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Read Aloud")
-        .accessibilityValue(speech.readingProgress.formatted(.percent.precision(.fractionLength(0))))
     }
 }

@@ -209,6 +209,47 @@ struct ChatsListView: View {
         liveList.modifier(ConversationSpeechSession(speech: conversationSpeech,
             route: SpeechRoute(chat: activeSpeechChat, settings: showSettings, account: appState.activeAccountRef,
                                generation: appState.runtimeGeneration)))
+            .onAppear {
+                conversationSpeech.configureExternalResumePolicy { [weak appState] in
+                    appState?.appLock.requiresUnlockForExternalResume ?? true
+                }
+            }
+            .onChange(of: appState.activeAccountRef) { _, newAccount in
+                conversationSpeech.retireReadingIfAccountChanged(currentAccount: newAccount)
+            }
+            .onChange(of: appState.blocksAccountWork) { _, blocked in
+                if blocked { conversationSpeech.stopReading() }
+            }
+            .onChange(of: appState.retentionSweepGeneration) { _, _ in
+                Task { await verifyActiveReadingSourceIfNeeded(prunedGroups: appState.retentionSweepPrunedGroupIds) }
+            }
+            .onReceive(appState.attachmentProjectionUpdates) { update in
+                handleSpeechProjectionUpdate(update)
+            }
+    }
+
+    private func handleSpeechProjectionUpdate(_ update: RuntimeProjectionUpdateFfi) {
+        guard update.accountIdHex == conversationSpeech.readingAccountRef,
+              update.update.groupIdHex == conversationSpeech.readingGroupID else { return }
+        Task { await verifyActiveReadingSourceIfNeeded(prunedGroups: [update.update.groupIdHex]) }
+    }
+
+    private func verifyActiveReadingSourceIfNeeded(prunedGroups: Set<String>) async {
+        guard let source = conversationSpeech.readingSource,
+              let groupID = source.groupID,
+              let accountRef = source.accountRef,
+              prunedGroups.contains(groupID),
+              let client = try? appState.currentMarmotClient() else { return }
+        guard let record = try? await client.findTimelineMessage(
+            accountRef: accountRef,
+            groupIdHex: groupID,
+            messageIdHex: source.messageID
+        ), record.plaintext == source.sourceText else {
+            if conversationSpeech.readingSource == source {
+                conversationSpeech.stopReading()
+            }
+            return
+        }
     }
 
     @ViewBuilder private var liveList: some View {
