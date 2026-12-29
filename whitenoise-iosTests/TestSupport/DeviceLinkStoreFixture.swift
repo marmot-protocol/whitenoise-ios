@@ -36,6 +36,7 @@ final class DeviceLinkStoreFixture {
     var rosterRead: (() async throws -> [LinkedDeviceFfi])?
     var signInsRead: (() async throws -> [UnrecognizedSignInFfi])?
     var start: ((Marmot, String) async throws -> DeviceLinkSnapshotFfi)?
+    var cancelLink: ((Marmot, String) async throws -> DeviceLinkSnapshotFfi)?
     var rotate: ((Marmot, String) async throws -> Void)?
     var approval: ((String, String, String, Bool, Bool) async throws -> DeviceLinkSnapshotFfi)?
     var decline: ((String, String) async throws -> DeviceLinkSnapshotFfi)?
@@ -70,6 +71,10 @@ final class DeviceLinkStoreFixture {
         calls.startLink = { marmot, account in
             if let start = self.start { return try await start(marmot, account) }
             preconditionFailure("Unexpected startDeviceLink")
+        }
+        calls.cancelLink = { marmot, account in
+            if let cancelLink = self.cancelLink { return try await cancelLink(marmot, account) }
+            preconditionFailure("Unexpected cancelDeviceLink")
         }
         calls.rotateKeyPackage = { marmot, account in
             guard let rotate = self.rotate else { preconditionFailure("Unexpected rotateKeyPackage") }
