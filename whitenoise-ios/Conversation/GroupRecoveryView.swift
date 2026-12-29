@@ -5,7 +5,6 @@ struct GroupRecoveryView: View {
     @Environment(AppState.self) private var appState
     let model: GroupRecoveryModel
     let groupID: String
-    var memberAccountIds: Set<String> = []
     let onRejoined: () async -> Void
     @State private var selection: RejoinSelection?
 
@@ -17,10 +16,7 @@ struct GroupRecoveryView: View {
     }
 
     var body: some View {
-        let peerAlerts = appState.peerPqKeyAlerts.alerts(
-            forGroupIdHex: groupID,
-            memberAccountIds: memberAccountIds
-        )
+        let peerAlerts = appState.peerPqKeyAlerts.alerts(forGroupIdHex: groupID)
         let showsContent = model.hasContent || !peerAlerts.isEmpty
         VStack(alignment: .leading, spacing: 8) {
             if model.reinitSuccessorNotReceived {
