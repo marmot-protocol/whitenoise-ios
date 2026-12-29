@@ -1448,20 +1448,26 @@ extension DeviceLinkStoreTests {
             //    withdraws the just-scheduled alert and never writes back to the ledger.
             let addCheckpoint = AsyncTestCheckpoint()
             let scheduledCompromiseIDs = Mutex<[String]>([])
-            let removedCompromisePending = Mutex<[[String]]>([])
-            let removedCompromiseDelivered = Mutex<[[String]]>([])
+            let pendingCompromiseStore = Mutex<Set<String>>([])
+            let deliveredCompromiseStore = Mutex<Set<String>>([])
             let exitNotifications = AppNotifications(
                 authorizationStatusProvider: { .authorized },
                 localNotificationsEnabledProvider: { _ in true },
                 pendingNotificationRequestsRemover: { ids in
-                    removedCompromisePending.withLock { $0.append(ids) }
+                    pendingCompromiseStore.withLock { store in
+                        for id in ids { store.remove(id) }
+                    }
                 },
                 deliveredNotificationIdentifiersRemover: { ids in
-                    removedCompromiseDelivered.withLock { $0.append(ids) }
+                    deliveredCompromiseStore.withLock { store in
+                        for id in ids { store.remove(id) }
+                    }
                 },
                 notificationRequestScheduler: { request in
-                    scheduledCompromiseIDs.withLock { $0.append(request.identifier) }
                     await addCheckpoint.pause()
+                    scheduledCompromiseIDs.withLock { $0.append(request.identifier) }
+                    pendingCompromiseStore.withLock { $0.insert(request.identifier) }
+                    deliveredCompromiseStore.withLock { $0.insert(request.identifier) }
                 }
             )
             let exitState = AppState.test(client: client, notifications: exitNotifications)
@@ -1479,20 +1485,29 @@ extension DeviceLinkStoreTests {
             }
             await addCheckpoint.waitUntilPaused()
 
+            // Clear alert state and drain its pre-add withdrawal while addNotificationRequest
+            // is still paused, before the request has entered Notification Center.
             exitStore.clearAccountAlertState(
                 accountIdHex: exitFixture.primary.accountIdHex,
                 notifications: exitNotifications
             )
+            await exitNotifications.drainNotificationCenterMutations()
+            #expect(pendingCompromiseStore.withLock { $0.isEmpty })
+            #expect(deliveredCompromiseStore.withLock { $0.isEmpty })
+
+            // Release the late-completing add: post-add cleanup in AppNotifications must
+            // withdraw the newly accepted request from both pending and delivered stores.
             await addCheckpoint.release()
             await compromiseSync.value
+            await exitNotifications.drainNotificationCenterMutations()
 
             let expectedCompromiseID = LocalNotificationProjection.deviceSecurityNotificationIdentifier(
                 accountIdHex: exitFixture.primary.accountIdHex,
                 kind: .compromise
             )
             #expect(scheduledCompromiseIDs.withLock { $0 } == [expectedCompromiseID])
-            #expect(removedCompromisePending.withLock { $0.flatMap { $0 } }.contains(expectedCompromiseID))
-            #expect(removedCompromiseDelivered.withLock { $0.flatMap { $0 } }.contains(expectedCompromiseID))
+            #expect(pendingCompromiseStore.withLock { $0.isEmpty })
+            #expect(deliveredCompromiseStore.withLock { $0.isEmpty })
             let afterClear = DeviceSecurityAlertLedger.record(
                 for: exitFixture.primary.accountIdHex,
                 defaults: exitFixture.isolatedDefaults
@@ -2045,6 +2060,184 @@ extension DeviceLinkStoreTests {
                     defaults: globalFixture.isolatedDefaults
                 ).announcedSignInSlots.isEmpty
             )
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func globalClearDropsInFlightOtherProfileCompromiseRead() async throws {
+        try await withTestClient { client in
+            let globalScheduled = Mutex<[String]>([])
+            let globalNotifications = AppNotifications(
+                authorizationStatusProvider: { .authorized },
+                localNotificationsEnabledProvider: { _ in true },
+                pendingNotificationRequestsRemover: { _ in },
+                deliveredNotificationIdentifiersRemover: { _ in },
+                notificationRequestScheduler: { request in
+                    globalScheduled.withLock { $0.append(request.identifier) }
+                }
+            )
+            let globalState = AppState.test(client: client, notifications: globalNotifications)
+            globalNotifications.configure(appState: globalState)
+            let globalFixture = DeviceLinkStoreFixture(client: client, state: globalState)
+            let globalStore = globalFixture.makeStore()
+            await globalStore.refresh(using: globalState)
+
+            let compromiseReadEntered = TestLatch()
+            let compromiseReadRelease = TestLatch()
+            defer { compromiseReadRelease.signal() }
+            let secondaryLabel = globalFixture.secondary.label
+            let secondaryWarning = CompromiseWarningItemFfi(
+                reason: .rejectedSignIn,
+                slotIdHex: hex("c9"),
+                keyPackageRefHex: nil,
+                occurredAt: 2_500
+            )
+            globalFixture.signInsReadByAccount = { _ in [] }
+            globalFixture.compromiseReadByAccount = { account in
+                guard account == secondaryLabel else { return [] }
+                compromiseReadEntered.signal()
+                await compromiseReadRelease.hold()
+                return [secondaryWarning]
+            }
+
+            let refreshTask = Task { @MainActor in
+                await globalStore.refresh(using: globalState)
+            }
+            try await compromiseReadEntered.wait()
+            globalStore.clear()
+            compromiseReadRelease.signal()
+            await refreshTask.value
+
+            #expect(globalScheduled.withLock { $0 }.isEmpty)
+            #expect(
+                DeviceSecurityAlertLedger.record(
+                    for: globalFixture.secondary.accountIdHex,
+                    defaults: globalFixture.isolatedDefaults
+                ).announcedWarningKeys.isEmpty
+            )
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func foregroundDeviceSecurityNotificationSuppressesDepartingProfileDuringSignOutWhileKeepingOtherProfile() async throws {
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Sign-out foreground presentation test hung", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let relays = ["wss://relay.invalid.test"]
+            let primary = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: relays,
+                bootstrapRelays: relays
+            ).account
+            let secondarySnapshot = try await client.marmot.beginOnboarding(
+                nsec: TestKeys.randomNsec(),
+                options: AccountSetupOptions.importOptions(runtimeRelays: relays)
+            )
+            let secondary = try #require(
+                try await client.listAccounts().first { $0.accountIdHex == secondarySnapshot.accountIdHex }
+            )
+            #expect(primary.accountIdHex != secondary.accountIdHex)
+            #expect(primary.label != secondary.label)
+
+            let primarySettingsPaused = TestLatch()
+            let releasePrimarySettings = TestLatch()
+            defer { releasePrimarySettings.signal() }
+            let secondarySettingsPaused = TestLatch()
+            let releaseSecondarySettings = TestLatch()
+            defer { releaseSecondarySettings.signal() }
+            let pausePrimary = Mutex(true)
+            let pauseSecondary = Mutex(true)
+
+            let notifications = AppNotifications(
+                localNotificationsEnabledProvider: { accountRef in
+                    if accountRef == primary.label, pausePrimary.withLock({ let p = $0; $0 = false; return p }) {
+                        primarySettingsPaused.signal()
+                        await releasePrimarySettings.hold()
+                    } else if accountRef == secondary.label, pauseSecondary.withLock({ let p = $0; $0 = false; return p }) {
+                        secondarySettingsPaused.signal()
+                        await releaseSecondarySettings.hold()
+                    }
+                    return true
+                }
+            )
+            let appState = AppState.test(
+                client: client,
+                notifications: notifications,
+                accountRefreshReads: AccountRefreshReads(
+                    listAccounts: { try await $0.listAccounts() },
+                    onboardingSnapshot: { _, _ in nil }
+                )
+            )
+            notifications.configure(appState: appState)
+            appState.setAppSceneActive(true)
+            appState.setPhase(.ready)
+            appState.accountStore.accounts = [primary, secondary]
+            appState.activeAccountRef = primary.label
+
+            let primaryActive = LocalNotificationProjection.makeDeviceSecurityPresentation(
+                accountIdHex: primary.accountIdHex,
+                accountRef: primary.label,
+                kind: .compromise,
+                previewMode: .senderAndMessage
+            )
+            let primaryQuiet = LocalNotificationProjection.makeDeviceSecurityPresentation(
+                accountIdHex: primary.accountIdHex,
+                accountRef: primary.label,
+                kind: .signIn,
+                previewMode: .senderAndMessage,
+                quiet: true
+            )
+            let secondaryActive = LocalNotificationProjection.makeDeviceSecurityPresentation(
+                accountIdHex: secondary.accountIdHex,
+                accountRef: secondary.label,
+                kind: .compromise,
+                previewMode: .senderAndMessage
+            )
+            let secondaryQuiet = LocalNotificationProjection.makeDeviceSecurityPresentation(
+                accountIdHex: secondary.accountIdHex,
+                accountRef: secondary.label,
+                kind: .signIn,
+                previewMode: .senderAndMessage,
+                quiet: true
+            )
+
+            // 1. Start foreground presentation lookups for both profiles and pause on settings reads.
+            let primaryOptionsTask = Task { @MainActor in
+                await notifications.presentationOptions(for: primaryActive.userInfo)
+            }
+            let secondaryOptionsTask = Task { @MainActor in
+                await notifications.presentationOptions(for: secondaryActive.userInfo)
+            }
+            try await primarySettingsPaused.wait()
+            try await secondarySettingsPaused.wait()
+
+            // 2. Initiate ordinary sign-out for the primary profile and hold it mid-exit.
+            let signOutCheckpoint = AsyncTestCheckpoint()
+            appState.afterAccountExitClientCapturedForTesting = {
+                await signOutCheckpoint.pause()
+            }
+            let signOutTask = Task { @MainActor in
+                await appState.signOut()
+            }
+            await signOutCheckpoint.waitUntilPaused()
+
+            // 3. Release both settings lookups while primary is signing out:
+            //    departing primary is suppressed; unaffected secondary still presents normally.
+            releasePrimarySettings.signal()
+            releaseSecondarySettings.signal()
+            #expect(await primaryOptionsTask.value == [])
+            #expect(await notifications.presentationOptions(for: primaryQuiet.userInfo) == [])
+            #expect(await secondaryOptionsTask.value == [.banner, .list, .sound])
+            #expect(await notifications.presentationOptions(for: secondaryQuiet.userInfo) == [.list])
+
+            // 4. Finish sign-out: primary stays suppressed after exit completes (no longer signed in),
+            //    while secondary continues presenting normally.
+            await signOutCheckpoint.release()
+            let signedOut = await signOutTask.value
+            appState.afterAccountExitClientCapturedForTesting = nil
+            #expect(signedOut)
+            #expect(await notifications.presentationOptions(for: primaryActive.userInfo) == [])
+            #expect(await notifications.presentationOptions(for: secondaryActive.userInfo) == [.banner, .list, .sound])
         }
     }
 }

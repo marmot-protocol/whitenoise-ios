@@ -1516,6 +1516,115 @@ struct AppStateBootstrapTests {
         }
     }
 
+    @Test func refreshAccountsClearsSecurityAlertLedgerOnlyForUnlinkedAccount() async throws {
+        let activeId = hex("a1")
+        let unlinkedId = hex("b2")
+        let suiteName = "UnlinkedLedgerCleanup.\(UUID().uuidString)"
+        let isolatedDefaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { isolatedDefaults.removePersistentDomain(forName: suiteName) }
+
+        let activeRecord = DeviceSecurityAlertLedger.AccountRecord(
+            announcedSignInSlots: [hex("11")],
+            announcedWarningKeys: ["rejectedSignIn:\(hex("11"))"],
+            presentedWarningKeys: ["rejectedSignIn:\(hex("11"))"],
+            shownReviewCount: 1
+        )
+        let unlinkedRecord = DeviceSecurityAlertLedger.AccountRecord(
+            announcedSignInSlots: [hex("22")],
+            announcedWarningKeys: ["rejectedSignIn:\(hex("22"))"],
+            presentedWarningKeys: ["rejectedSignIn:\(hex("22"))"],
+            shownReviewCount: 2
+        )
+        DeviceSecurityAlertLedger.save(activeRecord, for: activeId, defaults: isolatedDefaults)
+        DeviceSecurityAlertLedger.save(unlinkedRecord, for: unlinkedId, defaults: isolatedDefaults)
+
+        let unlinkedNotifID = LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+            accountIdHex: unlinkedId,
+            kind: .signIn
+        )
+        let activeNotifID = LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+            accountIdHex: activeId,
+            kind: .signIn
+        )
+        let removedDelivered = Mutex<[String]>([])
+        let swept = TestLatch()
+        let notifications = AppNotifications.test(
+            authorizationStatusProvider: { .authorized },
+            pendingNotificationDescriptorsProvider: { [] },
+            deliveredNotificationDescriptorsProvider: {
+                [
+                    DeliveredNotificationDescriptor(
+                        identifier: unlinkedNotifID,
+                        route: nil,
+                        isMessageNotification: false,
+                        isActionFailure: false,
+                        accountIdHex: unlinkedId,
+                        accountRef: "bob"
+                    ),
+                    DeliveredNotificationDescriptor(
+                        identifier: activeNotifID,
+                        route: nil,
+                        isMessageNotification: false,
+                        isActionFailure: false,
+                        accountIdHex: activeId,
+                        accountRef: "alice"
+                    ),
+                ]
+            },
+            pendingNotificationRequestsRemover: { _ in },
+            deliveredNotificationIdentifiersRemover: { ids in
+                removedDelivered.withLock { $0.append(contentsOf: ids) }
+                swept.signal()
+            }
+        )
+
+        let activeSummary = AccountSummaryFfi(
+            label: "alice",
+            accountIdHex: activeId,
+            localSigning: true,
+            externalSigning: false,
+            signedOut: false,
+            running: true,
+            unlinked: false
+        )
+        let unlinkedSummary = AccountSummaryFfi(
+            label: "bob",
+            accountIdHex: unlinkedId,
+            localSigning: true,
+            externalSigning: false,
+            signedOut: true,
+            running: false,
+            unlinked: true
+        )
+        let reads = AccountRefreshReads(
+            listAccounts: { _ in [activeSummary, unlinkedSummary] },
+            onboardingSnapshot: { _, _ in nil }
+        )
+
+        try await withTestClient { client in
+            let appState = AppState.test(
+                client: client,
+                notifications: notifications,
+                preferenceDefaults: isolatedDefaults,
+                accountRefreshReads: reads
+            )
+
+            try await appState.refreshAccounts(refreshUnreadSummaries: false)
+
+            #expect(appState.isAccountUnlinked(accountIdHex: unlinkedId, accountRef: "bob"))
+            #expect(!appState.isAccountUnlinked(accountIdHex: activeId, accountRef: "alice"))
+            try await swept.wait()
+            #expect(removedDelivered.withLock { $0 } == [unlinkedNotifID])
+
+            // Unlinked account's durable security alert ledger is cleared even without
+            // receiving a live DeviceUnlinked event, while the signed-in account stays intact.
+            let clearedUnlinked = DeviceSecurityAlertLedger.record(for: unlinkedId, defaults: isolatedDefaults)
+            #expect(clearedUnlinked == DeviceSecurityAlertLedger.AccountRecord())
+            let preservedActive = DeviceSecurityAlertLedger.record(for: activeId, defaults: isolatedDefaults)
+            #expect(preservedActive == activeRecord)
+        }
+    }
+
     @Test func refreshAccountsSweepsUnlinkedNotificationsDuringPendingErasureRecovery() async throws {
         let unlinkedId = hex("dd")
         let removedDelivered = Mutex<[String]>([])

@@ -3,7 +3,7 @@ import Testing
 import UIKit
 @testable import whitenoise_ios
 
-@Suite("Chat split selection")
+@Suite("Chat split selection", .serialized)
 struct ChatSplitSelectionTests {
     @Test func regularWidthUsesTheSplitLayoutAndCompactUsesTheStack() {
         #expect(ChatSplitSelection.layout(for: .regular) == .split)
@@ -353,20 +353,24 @@ struct ChatSplitSelectionTests {
         let host = UIHostingController(rootView: CompactDevicesRouteHarnessView(model: model))
         host.traitOverrides.horizontalSizeClass = .compact
         try await withHostedWindow(host, frame: CGRect(x: 0, y: 0, width: 390, height: 844)) { window in
-            try await eventually(timeout: .seconds(5)) {
+            try await eventually {
                 window.layoutIfNeeded()
                 return model.navigationController != nil && model.openDevices != nil
             }
             model.openDevices?()
-            try await eventually(timeout: .seconds(5)) {
+            try await eventually {
                 window.layoutIfNeeded()
-                return model.devicesListVisible && model.navigationController?.viewControllers.count == 2
+                return model.devicesListVisible
+                    && model.navigationController?.viewControllers.count == 2
+                    && model.navigationController?.transitionCoordinator == nil
             }
 
             model.openDeviceDetail?()
-            try await eventually(timeout: .seconds(5)) {
+            try await eventually {
                 window.layoutIfNeeded()
-                return model.deviceDetailVisible && model.navigationController?.viewControllers.count == 3
+                return model.deviceDetailVisible
+                    && model.navigationController?.viewControllers.count == 3
+                    && model.navigationController?.transitionCoordinator == nil
             }
 
             model.pendingDevicesRoute = LocalDevicesNotificationRoute(
@@ -376,7 +380,7 @@ struct ChatSplitSelectionTests {
             )
             model.consumePendingDevicesRoute?()
 
-            try await eventually(timeout: .seconds(2)) {
+            try await eventually {
                 window.layoutIfNeeded()
                 return model.pendingDevicesRoute == nil
                     && model.devicesListVisible

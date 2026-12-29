@@ -558,7 +558,7 @@ final class AppState {
     /// Active account relay health projection (warnings, NIP-11, critical Chats banner).
     let relayHealth = RelayHealthStore()
     /// Linked devices and device linking for the active account.
-    let deviceLinks = DeviceLinkStore()
+    let deviceLinks: DeviceLinkStore
     let pendingInviteAvatarReveals = PendingInviteAvatarReveals()
     let avatarManualReveals = AvatarManualRevealStore()
     /// Profiles whose notifications must not appear any more: unlinked by
@@ -703,6 +703,7 @@ final class AppState {
         self.diagnosticsConsent = DeviceDiagnosticsConsent()
         let preferenceDefaults = preferenceDefaults ?? .standard
         self.preferenceDefaults = preferenceDefaults
+        self.deviceLinks = DeviceLinkStore(defaults: preferenceDefaults)
         self.developerMode = preferenceDefaults.bool(forKey: Self.developerModeKey)
         self.streamingDebugMode = preferenceDefaults.bool(forKey: Self.streamingDebugModeKey)
         self.startupDiagnosticsEnabled = StartupDiagnosticsPreference.isEnabled(preferenceDefaults)
@@ -2582,6 +2583,25 @@ final class AppState {
         return false
     }
 
+    /// True when the targeted profile is currently signed in, not unlinked,
+    /// and not exiting (sign-out, wipe, removal, or app-data erasure).
+    func allowsForegroundDeviceSecurityNotification(
+        accountIdHex: String,
+        accountRef: String
+    ) -> Bool {
+        guard !blocksAccountWork,
+              !isAccountUnlinked(accountIdHex: accountIdHex, accountRef: accountRef),
+              !isAccountExiting(accountIdHex: accountIdHex, accountRef: accountRef)
+        else {
+            return false
+        }
+        return accounts.contains { account in
+            account.accountIdHex.caseInsensitiveCompare(accountIdHex) == .orderedSame
+                && !account.signedOut
+                && !account.unlinked
+        }
+    }
+
     @discardableResult
     func markAccountUnlinkedAndSweepNotifications(
         accountIdHex: String,
@@ -2590,6 +2610,7 @@ final class AppState {
         guard !accountIdHex.isEmpty else { return nil }
         let (inserted, refs) = recordUnlinkedNotificationSuppression(accountIdHex: accountIdHex, accountRef: accountRef)
         guard inserted else { return nil }
+        deviceLinks.clearAccountAlertState(accountIdHex: accountIdHex, notifications: nil)
         unlinkedNotificationSweepTasks[accountIdHex]?.cancel()
         let sweepTask = Task { @MainActor [weak self, notifications] in
             await notifications.removeNotifications(

@@ -677,11 +677,11 @@ final class DeviceLinkStore {
         }
     }
 
-    func clearAccountAlertState(accountIdHex: String, notifications: AppNotifications) {
+    func clearAccountAlertState(accountIdHex: String, notifications: AppNotifications?) {
         guard !accountIdHex.isEmpty else { return }
         invalidateSecurityNotifications(for: accountIdHex)
         DeviceSecurityAlertLedger.clear(accountIdHex: accountIdHex, defaults: defaults)
-        notifications.withdrawDeviceSecurityNotifications(accountIdHex: accountIdHex)
+        notifications?.withdrawDeviceSecurityNotifications(accountIdHex: accountIdHex)
         otherProfileSignInTickets.removeValue(forKey: accountIdHex)
         otherProfileCompromiseTickets.removeValue(forKey: accountIdHex)
         if accountIdHex == scope?.accountIdHex {
