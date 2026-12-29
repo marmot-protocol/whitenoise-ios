@@ -1623,6 +1623,309 @@ struct AppNotificationsRefreshTests {
         }
     }
 
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func queuedActionsSuppressBackgroundFailureNotificationsWhenChatIsDeletedWhileWaiting() async throws {
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Queued action cleanup background test did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"],
+                bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            let firstGroup = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label,
+                name: "First Queue Chat",
+                memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated().groupIdHex
+
+            var fakeNow = ContinuousClock.now
+            let scheduled = Mutex<[UNNotificationRequest]>([])
+            let notifications = AppNotifications.test(
+                requestAuthorizationHandler: { false },
+                authorizationStatusProvider: { .authorized },
+                remoteNotificationRegistrar: {},
+                notificationRequestScheduler: { request in
+                    scheduled.withLock { $0.append(request) }
+                },
+                actionClock: { fakeNow },
+                notificationPreviewModeProvider: { .generic }
+            )
+
+            let firstActionEntered = TestLatch()
+            let releaseFirstAction = TestLatch()
+            defer { releaseFirstAction.signal() }
+            let factoryCalls = Mutex(0)
+
+            let appState = AppState.test(
+                client: nil,
+                notifications: notifications,
+                runtimeClientFactory: { _, _, _, _ in
+                    let call = factoryCalls.withLock { count -> Int in
+                        count += 1
+                        return count
+                    }
+                    if call == 1 {
+                        firstActionEntered.signal()
+                        try? await releaseFirstAction.wait()
+                        return client
+                    }
+                    throw NotificationActionError.runtimeUnavailable
+                },
+                runtimeStarter: { _ in },
+                runtimeCloser: { _ in }
+            )
+            notifications.configure(appState: appState)
+            appState.accountStore.accounts = [account]
+            #expect(!appState.hasReportedActiveScene)
+
+            let firstRoute = LocalNotificationRoute(
+                accountRef: account.label,
+                groupIdHex: firstGroup,
+                notificationKey: "first-chat-key",
+                messageIdHex: nil
+            )
+            let deletedRoute = LocalNotificationRoute(
+                accountRef: account.label,
+                groupIdHex: "group-deleted-while-queued",
+                notificationKey: "deleted-chat-key",
+                messageIdHex: "msg-deleted"
+            )
+            let survivingRoute = LocalNotificationRoute(
+                accountRef: account.label,
+                groupIdHex: "group-surviving-while-queued",
+                notificationKey: "surviving-chat-key",
+                messageIdHex: "msg-surviving"
+            )
+
+            // 1. Start and hold the first queued action before runtime lease returns.
+            let firstTask = Task { @MainActor in
+                await notifications.dispatchActionResponse(.reply(firstRoute, text: "first reply"))
+            }
+            try await firstActionEntered.wait()
+
+            // Advance past the shared cold-launch batch cutoff so queued mark-read
+            // actions also exercise the insufficient-budget failure exit.
+            fakeNow = fakeNow.advanced(by: .seconds(35))
+
+            // 2. Enqueue actions for a chat that will be deleted before the first
+            //    action completes, plus matching control actions for an unaffected chat.
+            let queuedOperations: [NotificationActionOperation] = [
+                .rejectedReply(deletedRoute, text: "oversized reply"),
+                .react(deletedRoute, accountIdHex: account.accountIdHex, messageIdHex: "msg-deleted", emoji: "🔥"),
+                .markRead(deletedRoute, messageIdHex: "msg-deleted"),
+                .rejectedReply(survivingRoute, text: "oversized reply"),
+                .react(survivingRoute, accountIdHex: account.accountIdHex, messageIdHex: "msg-surviving", emoji: "🔥"),
+                .markRead(survivingRoute, messageIdHex: "msg-surviving"),
+            ]
+            var queuedTasks: [Task<Void, Never>] = []
+            for operation in queuedOperations {
+                let entered = TestLatch()
+                let task = Task { @MainActor in
+                    entered.signal()
+                    await notifications.dispatchActionResponse(operation)
+                }
+                try await entered.wait()
+                queuedTasks.append(task)
+            }
+
+            // 3. Delete the second chat while its queued actions are still waiting.
+            await notifications.removeNotifications(
+                forGroupIdHex: deletedRoute.groupIdHex,
+                accountRef: deletedRoute.accountRef,
+                accountIdHex: account.accountIdHex
+            )
+
+            // 4. Release the first action and drain the queue.
+            releaseFirstAction.signal()
+            await firstTask.value
+            for task in queuedTasks {
+                await task.value
+            }
+
+            let posted = scheduled.withLock { $0 }
+            let deletedFailureIdentifier = "action-failure:\(deletedRoute.notificationKey)"
+            let survivingFailureIdentifier = "action-failure:\(survivingRoute.notificationKey)"
+            #expect(!posted.contains(where: { $0.identifier == deletedFailureIdentifier }))
+            #expect(appState.toastState.activeToast == nil)
+
+            let survivingTitles = posted
+                .filter { $0.identifier == survivingFailureIdentifier }
+                .map(\.content.title)
+            #expect(survivingTitles == [
+                ConversationSendRecovery.notice(for: .text, restored: true).title,
+                L10n.string("Couldn't react"),
+                L10n.string("Couldn't mark as read"),
+            ])
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func queuedActionsSuppressForegroundToastsWhenChatIsDeletedWhileWaiting() async throws {
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Queued action cleanup foreground test did not complete", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"],
+                bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            let firstGroup = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label,
+                name: "Foreground Queue Chat",
+                memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated().groupIdHex
+
+            let scheduled = Mutex<[UNNotificationRequest]>([])
+            let notifications = AppNotifications.test(
+                requestAuthorizationHandler: { false },
+                authorizationStatusProvider: { .authorized },
+                remoteNotificationRegistrar: {},
+                notificationRequestScheduler: { request in
+                    scheduled.withLock { $0.append(request) }
+                },
+                notificationPreviewModeProvider: { .generic }
+            )
+
+            let firstActionEntered = TestLatch()
+            let releaseFirstAction = TestLatch()
+            defer { releaseFirstAction.signal() }
+            let factoryCalls = Mutex(0)
+
+            let appState = AppState.test(
+                client: nil,
+                notifications: notifications,
+                runtimeClientFactory: { _, _, _, _ in
+                    let call = factoryCalls.withLock { count -> Int in
+                        count += 1
+                        return count
+                    }
+                    if call == 1 {
+                        firstActionEntered.signal()
+                        try? await releaseFirstAction.wait()
+                        return client
+                    }
+                    throw NotificationActionError.runtimeUnavailable
+                },
+                runtimeStarter: { _ in },
+                runtimeCloser: { _ in }
+            )
+            notifications.configure(appState: appState)
+            appState.accountStore.accounts = [account]
+            appState.setAppSceneActive(true)
+            #expect(appState.hasReportedActiveScene)
+
+            let firstRoute = LocalNotificationRoute(
+                accountRef: account.label,
+                groupIdHex: firstGroup,
+                notificationKey: "fg-first-key",
+                messageIdHex: nil
+            )
+            let deletedRoute = LocalNotificationRoute(
+                accountRef: account.label,
+                groupIdHex: "fg-group-deleted",
+                notificationKey: "fg-deleted-key",
+                messageIdHex: "fg-msg-deleted"
+            )
+            let survivingRoute = LocalNotificationRoute(
+                accountRef: account.label,
+                groupIdHex: "fg-group-surviving",
+                notificationKey: "fg-surviving-key",
+                messageIdHex: "fg-msg-surviving"
+            )
+
+            let firstTask = Task { @MainActor in
+                await notifications.dispatchActionResponse(.reply(firstRoute, text: "first reply"))
+            }
+            try await firstActionEntered.wait()
+
+            let queuedForDeleted: [NotificationActionOperation] = [
+                .rejectedReply(deletedRoute, text: "oversized reply"),
+                .react(deletedRoute, accountIdHex: account.accountIdHex, messageIdHex: "fg-msg-deleted", emoji: "🔥"),
+                .markRead(deletedRoute, messageIdHex: "fg-msg-deleted"),
+            ]
+            var queuedTasks: [Task<Void, Never>] = []
+            for operation in queuedForDeleted {
+                let entered = TestLatch()
+                let task = Task { @MainActor in
+                    entered.signal()
+                    await notifications.dispatchActionResponse(operation)
+                }
+                try await entered.wait()
+                queuedTasks.append(task)
+            }
+
+            await notifications.removeNotifications(
+                forGroupIdHex: deletedRoute.groupIdHex,
+                accountRef: deletedRoute.accountRef,
+                accountIdHex: account.accountIdHex
+            )
+
+            releaseFirstAction.signal()
+            await firstTask.value
+            for task in queuedTasks {
+                await task.value
+            }
+
+            #expect(appState.toastState.activeToast == nil)
+            #expect(scheduled.withLock { $0.isEmpty })
+
+            // Control: an unaffected chat still surfaces its foreground failure toast.
+            await notifications.dispatchActionResponse(.rejectedReply(survivingRoute, text: "oversized reply"))
+            #expect(appState.toastState.activeToast?.title == ConversationSendRecovery.notice(for: .text, restored: true).title)
+        }
+    }
+
+    @Test func bufferedPreConfigureActionsSuppressFailureWhenChatIsDeletedBeforeFlush() async {
+        let scheduled = Mutex<[UNNotificationRequest]>([])
+        let notifications = AppNotifications.test(
+            requestAuthorizationHandler: { false },
+            authorizationStatusProvider: { .authorized },
+            remoteNotificationRegistrar: {},
+            notificationRequestScheduler: { request in
+                scheduled.withLock { $0.append(request) }
+            },
+            notificationPreviewModeProvider: { .generic }
+        )
+
+        let deletedRoute = LocalNotificationRoute(
+            accountRef: "account-a",
+            groupIdHex: "group-buffered-deleted",
+            notificationKey: "buffered-deleted-key",
+            messageIdHex: "msg-1"
+        )
+        let survivingRoute = LocalNotificationRoute(
+            accountRef: "account-a",
+            groupIdHex: "group-buffered-surviving",
+            notificationKey: "buffered-surviving-key",
+            messageIdHex: "msg-2"
+        )
+
+        // Buffer actions before `configure(appState:)`.
+        await notifications.dispatchActionResponse(.rejectedReply(deletedRoute, text: "oversized"))
+        await notifications.dispatchActionResponse(
+            .react(deletedRoute, accountIdHex: "owner-a", messageIdHex: "msg-1", emoji: "🔥")
+        )
+
+        // Delete the conversation before `configure(appState:)` flushes them.
+        await notifications.removeNotifications(
+            forGroupIdHex: deletedRoute.groupIdHex,
+            accountRef: deletedRoute.accountRef,
+            accountIdHex: "owner-a"
+        )
+
+        let appState = AppState.test(notifications: notifications)
+        notifications.configure(appState: appState)
+
+        // Enqueue and await one control action to guarantee the flushed queue has drained.
+        await notifications.dispatchActionResponse(.rejectedReply(survivingRoute, text: "oversized"))
+
+        let posted = scheduled.withLock { $0 }
+        #expect(posted.map(\.identifier) == ["action-failure:\(survivingRoute.notificationKey)"])
+    }
+
     private static func messageUpdate(
         _ messageIdHex: String,
         accountRef: String = "account-a",

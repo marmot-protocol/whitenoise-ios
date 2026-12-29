@@ -142,6 +142,7 @@ extension AppState {
     func performNotificationAction(
         _ operation: NotificationActionOperation,
         reply: NotificationReply? = nil,
+        expectedConversationCleanupGeneration: UInt64? = nil,
         backgroundBatchCutoff: ContinuousClock.Instant? = nil,
         now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
         notificationPreviewMode: @escaping @MainActor () -> NotificationPreviewMode = {
@@ -155,6 +156,7 @@ extension AppState {
         await perform(
             operation,
             reply: reply,
+            expectedConversationCleanupGeneration: expectedConversationCleanupGeneration,
             backgroundBatchCutoff: backgroundBatchCutoff,
             now: now,
             notificationPreviewMode: notificationPreviewMode,
@@ -180,12 +182,15 @@ extension AppState {
     private func perform(
         _ operation: NotificationActionOperation,
         reply: NotificationReply?,
+        expectedConversationCleanupGeneration: UInt64?,
         backgroundBatchCutoff: ContinuousClock.Instant?,
         now: @escaping @MainActor () -> ContinuousClock.Instant,
         notificationPreviewMode: @escaping @MainActor () -> NotificationPreviewMode,
         wallClockSeconds: @escaping @MainActor () -> UInt64
     ) async {
         guard !blocksAccountWork else { return }
+        let cleanupGeneration = expectedConversationCleanupGeneration
+            ?? notifications.conversationCleanupGeneration(for: operation)
         switch operation {
         case .openChat(let route):
             presentNotification(route: route)
@@ -194,6 +199,7 @@ extension AppState {
             await runNotificationAction(
                 route: route,
                 failureTitle: L10n.string("Reply not sent"),
+                expectedConversationCleanupGeneration: cleanupGeneration,
                 backgroundBatchCutoff: backgroundBatchCutoff,
                 now: now
             ) { [notifications, conversationDraftStore] client, markSucceeded in
@@ -246,7 +252,8 @@ extension AppState {
             await notifications.presentNotificationActionFailure(
                 title: notice.title,
                 body: notice.message,
-                route: route
+                route: route,
+                expectedConversationCleanupGeneration: cleanupGeneration
             )
         case .react(let route, let expectedAccountIdHex, let messageIdHex, let emoji):
             guard !isAccountUnlinked(
@@ -260,19 +267,17 @@ extension AppState {
                 await notifications.presentNotificationActionFailure(
                     title: L10n.string("Couldn't react"),
                     body: L10n.string("Open the chat to react."),
-                    route: route
+                    route: route,
+                    accountIdHex: expectedAccountIdHex,
+                    expectedConversationCleanupGeneration: cleanupGeneration
                 )
                 return
             }
-            let expectedConversationCleanupGeneration = notifications.conversationCleanupGeneration(
-                accountIdHex: expectedAccountIdHex
-                    ?? accounts.first(where: { $0.label == route.accountRef })?.accountIdHex,
-                accountRef: route.accountRef,
-                groupIdHex: route.groupIdHex
-            )
             await runNotificationAction(
                 route: route,
+                accountIdHex: expectedAccountIdHex,
                 failureTitle: L10n.string("Couldn't react"),
+                expectedConversationCleanupGeneration: cleanupGeneration,
                 backgroundBatchCutoff: backgroundBatchCutoff,
                 now: now
             ) { [notifications] client, markSucceeded in
@@ -358,7 +363,8 @@ extension AppState {
                             title: L10n.string("Couldn't react"),
                             body: L10n.string("Open the chat to react."),
                             route: route,
-                            expectedConversationCleanupGeneration: expectedConversationCleanupGeneration
+                            accountIdHex: expectedAccountIdHex,
+                            expectedConversationCleanupGeneration: cleanupGeneration
                         )
                     }
                     return
@@ -390,6 +396,7 @@ extension AppState {
             await runNotificationAction(
                 route: route,
                 failureTitle: L10n.string("Couldn't mark as read"),
+                expectedConversationCleanupGeneration: cleanupGeneration,
                 backgroundBatchCutoff: backgroundBatchCutoff,
                 now: now
             ) { [notifications] client, markSucceeded in
@@ -470,7 +477,9 @@ extension AppState {
     @MainActor
     func runNotificationAction(
         route: LocalNotificationRoute,
+        accountIdHex: String? = nil,
         failureTitle: String,
+        expectedConversationCleanupGeneration: UInt64? = nil,
         deadline: Duration = .seconds(20),
         backgroundBatchCutoff: ContinuousClock.Instant? = nil,
         now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
@@ -491,11 +500,13 @@ extension AppState {
         guard !blocksAccountWork else { return }
         let actionID = UUID()
         let actionStartedAt = now()
-        let expectedConversationCleanupGeneration = notifications.conversationCleanupGeneration(
-            accountIdHex: accounts.first(where: { $0.label == route.accountRef })?.accountIdHex,
-            accountRef: route.accountRef,
-            groupIdHex: route.groupIdHex
-        )
+        let cleanupGeneration = expectedConversationCleanupGeneration
+            ?? notifications.conversationCleanupGeneration(
+                accountIdHex: accountIdHex
+                    ?? accounts.first(where: { $0.label == route.accountRef })?.accountIdHex,
+                accountRef: route.accountRef,
+                groupIdHex: route.groupIdHex
+            )
         let gate = NotificationActionDeadlineGate()
         let backgroundTask = makeBackgroundTask("Notification action") {
             gate.resolve(.expired)
@@ -540,7 +551,8 @@ extension AppState {
                 title: failureTitle,
                 body: L10n.string("Open the chat to try again."),
                 route: route,
-                expectedConversationCleanupGeneration: expectedConversationCleanupGeneration
+                accountIdHex: accountIdHex,
+                expectedConversationCleanupGeneration: cleanupGeneration
             )
             return
         }
@@ -624,7 +636,8 @@ extension AppState {
                 title: failureTitle,
                 body: L10n.string("Open the chat to try again."),
                 route: route,
-                expectedConversationCleanupGeneration: expectedConversationCleanupGeneration
+                accountIdHex: accountIdHex,
+                expectedConversationCleanupGeneration: cleanupGeneration
             )
         }
     }

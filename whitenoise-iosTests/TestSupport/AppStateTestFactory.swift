@@ -115,7 +115,10 @@ extension AppNotifications {
         deliveredNotificationIdentifiersRemover: (@Sendable ([String]) -> Void)? = nil,
         notificationRequestScheduler: ((UNNotificationRequest) async throws -> Void)? = nil,
         notificationClock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-        actionClock: @escaping @MainActor () -> ContinuousClock.Instant = { .now }
+        actionClock: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
+        notificationPreviewModeProvider: @escaping @MainActor () -> NotificationPreviewMode = {
+            NotificationPreviewStore.mode()
+        }
     ) -> AppNotifications {
         AppNotifications(
             requestAuthorizationHandler: requestAuthorizationHandler,
@@ -128,7 +131,8 @@ extension AppNotifications {
             deliveredNotificationIdentifiersRemover: deliveredNotificationIdentifiersRemover,
             notificationRequestScheduler: notificationRequestScheduler,
             notificationClock: notificationClock,
-            actionClock: actionClock
+            actionClock: actionClock,
+            notificationPreviewModeProvider: notificationPreviewModeProvider
         )
     }
 }

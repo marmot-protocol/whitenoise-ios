@@ -17,6 +17,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     private let notificationRequestScheduler: ((UNNotificationRequest) async throws -> Void)?
     private let notificationClock: () -> TimeInterval
     private let actionClock: @MainActor () -> ContinuousClock.Instant
+    private let notificationPreviewModeProvider: @MainActor () -> NotificationPreviewMode
     private let centerReference: NotificationCenterReference
     private var center: UNUserNotificationCenter { centerReference.value }
     private let requestAuthorizationHandler: (() async throws -> Bool)?
@@ -42,10 +43,15 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         label: "dev.ipf.whitenoise.ios.notification-center",
         qos: .userInitiated
     )
+    private struct QueuedNotificationAction {
+        let operation: NotificationActionOperation
+        let expectedConversationCleanupGeneration: UInt64
+    }
+
     @ObservationIgnored private weak var appState: AppState?
     @ObservationIgnored private var foregroundBatches = ForegroundNotificationBatch()
     @ObservationIgnored private var pendingRoutes: [LocalNotificationRoute] = []
-    @ObservationIgnored private var pendingActionOperations: [NotificationActionOperation] = []
+    @ObservationIgnored private var pendingActionOperations: [QueuedNotificationAction] = []
     @ObservationIgnored private var actionOperationTask: Task<Void, Never>?
     @ObservationIgnored private var queuedActionOperationsCount = 0
     /// Shared absolute fallback cutoff for responses queued together while no
@@ -91,6 +97,9 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         notificationRequestScheduler: ((UNNotificationRequest) async throws -> Void)? = nil,
         notificationClock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         actionClock: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
+        notificationPreviewModeProvider: @escaping @MainActor () -> NotificationPreviewMode = {
+            NotificationPreviewStore.mode()
+        },
         cleanupSessionID: String = UUID().uuidString
     ) {
         self.cleanupSessionID = cleanupSessionID
@@ -98,6 +107,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         self.notificationRequestScheduler = notificationRequestScheduler
         self.notificationClock = notificationClock
         self.actionClock = actionClock
+        self.notificationPreviewModeProvider = notificationPreviewModeProvider
         self.requestAuthorizationHandler = requestAuthorizationHandler
         self.authorizationStatusProvider = authorizationStatusProvider
         self.remoteNotificationRegistrar = remoteNotificationRegistrar
@@ -726,15 +736,19 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func performOrBufferAction(_ operation: NotificationActionOperation) async {
+        let queued = QueuedNotificationAction(
+            operation: operation,
+            expectedConversationCleanupGeneration: conversationCleanupGeneration(for: operation)
+        )
         guard let appState else {
             pendingActionOperations = Self.appendingBounded(
-                operation,
+                queued,
                 to: pendingActionOperations,
                 limit: Self.maxPendingRoutes
             )
             return
         }
-        await enqueueActionOperations([operation], appState: appState).value
+        await enqueueActionOperations([queued], appState: appState).value
     }
 
     private func flushPendingActionOperations() {
@@ -749,7 +763,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     /// responses queued together outside an active foreground scene to one
     /// shared fallback cutoff until the queue drains.
     private func enqueueActionOperations(
-        _ operations: [NotificationActionOperation],
+        _ operations: [QueuedNotificationAction],
         appState: AppState
     ) -> Task<Void, Never> {
         let backgroundBatchCutoff: ContinuousClock.Instant?
@@ -769,16 +783,25 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         }
         queuedActionOperationsCount += operations.count
         let clock = actionClock
+        let previewMode = notificationPreviewModeProvider
         let previousTask = actionOperationTask
-        let accepted = operations.map { ($0, appState.keepReply(of: $0)) }
+        let accepted = operations.map { queued in
+            (
+                queued.operation,
+                appState.keepReply(of: queued.operation),
+                queued.expectedConversationCleanupGeneration
+            )
+        }
         let task = Task { @MainActor [weak self] in
             await previousTask?.value
-            for (operation, reply) in accepted {
+            for (operation, reply, expectedConversationCleanupGeneration) in accepted {
                 await appState.performNotificationAction(
                     operation,
                     reply: reply,
+                    expectedConversationCleanupGeneration: expectedConversationCleanupGeneration,
                     backgroundBatchCutoff: backgroundBatchCutoff,
-                    now: clock
+                    now: clock,
+                    notificationPreviewMode: previewMode
                 )
                 self?.queuedActionOperationsCount -= 1
             }
@@ -798,10 +821,13 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         title: String,
         body: String,
         route: LocalNotificationRoute,
+        accountIdHex: String? = nil,
         expectedConversationCleanupGeneration: UInt64? = nil
     ) async {
-        let resolvedAccountIdHex = appState?.accounts
-            .first(where: { $0.label == route.accountRef })?.accountIdHex
+        let resolvedAccountIdHex = resolvedAccountIdHex(
+            explicit: accountIdHex,
+            accountRef: route.accountRef
+        )
         guard !(appState?.isAccountUnlinked(
             accountIdHex: resolvedAccountIdHex,
             accountRef: route.accountRef
@@ -908,6 +934,36 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         )
         .compactMap { conversationCleanupEpochsByKey[$0] }
         .max() ?? 0
+    }
+
+    func conversationCleanupGeneration(for operation: NotificationActionOperation) -> UInt64 {
+        switch operation {
+        case .openChat(let route),
+             .reply(let route, _),
+             .rejectedReply(let route, _),
+             .markRead(let route, _):
+            return conversationCleanupGeneration(
+                accountIdHex: resolvedAccountIdHex(accountRef: route.accountRef),
+                accountRef: route.accountRef,
+                groupIdHex: route.groupIdHex
+            )
+        case .react(let route, let accountIdHex, _, _):
+            return conversationCleanupGeneration(
+                accountIdHex: resolvedAccountIdHex(explicit: accountIdHex, accountRef: route.accountRef),
+                accountRef: route.accountRef,
+                groupIdHex: route.groupIdHex
+            )
+        }
+    }
+
+    private func resolvedAccountIdHex(
+        explicit: String? = nil,
+        accountRef: String
+    ) -> String? {
+        if let explicit = explicit?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return explicit
+        }
+        return appState?.accounts.first(where: { $0.label == accountRef })?.accountIdHex
     }
 
     @discardableResult
