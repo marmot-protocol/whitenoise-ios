@@ -190,10 +190,12 @@ enum SpeechAnalyzerDictation {
         }
         try Task.checkCancellation()
 
+        let micToken = ReadAloudAudioExclusion.beginMicrophoneUse()
         let lease: VoiceAudioSession.Lease
         do {
             lease = try VoiceAudioSession.configureForRecording()
         } catch {
+            ReadAloudAudioExclusion.endMicrophoneUse(micToken)
             throw DictationFailure.startFailed
         }
         let pipeline = SpeechAnalyzerPipeline(recognizer: recognizer)
@@ -202,6 +204,7 @@ enum SpeechAnalyzerDictation {
         } catch {
             pipeline.cancel()
             VoiceAudioSession.deactivate(lease)
+            ReadAloudAudioExclusion.endMicrophoneUse(micToken)
             DictationDiagnostics.log.error("Dictation failed to start: \(String(describing: error), privacy: .public)")
             throw DictationFailure.startFailed
         }
@@ -211,11 +214,13 @@ enum SpeechAnalyzerDictation {
             finish: {
                 pipeline.stopListening()
                 VoiceAudioSession.deactivate(lease)
+                ReadAloudAudioExclusion.endMicrophoneUse(micToken)
                 return await pipeline.finish()
             },
             cancel: {
                 pipeline.cancel()
                 VoiceAudioSession.deactivate(lease)
+                ReadAloudAudioExclusion.endMicrophoneUse(micToken)
             }
         )
     }

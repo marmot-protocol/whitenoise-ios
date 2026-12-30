@@ -8,6 +8,30 @@ extension Notification.Name {
     static let voiceAudioWillBeginActiveUse = Notification.Name("whitenoise.voiceAudioWillBeginActiveUse")
 }
 
+/// Tracks active microphone ownership (voice recording and dictation) so
+/// Read Aloud pauses on start and cannot start or resume until the mic is free.
+@MainActor
+enum ReadAloudAudioExclusion {
+    private static var activeMicrophoneTokens: Set<UUID> = []
+
+    static var isMicrophoneActive: Bool {
+        !activeMicrophoneTokens.isEmpty
+    }
+
+    @discardableResult
+    static func beginMicrophoneUse(notificationCenter: NotificationCenter = .default) -> UUID {
+        let token = UUID()
+        activeMicrophoneTokens.insert(token)
+        notificationCenter.post(name: .voiceAudioWillBeginActiveUse, object: nil)
+        return token
+    }
+
+    static func endMicrophoneUse(_ token: UUID?) {
+        guard let token else { return }
+        activeMicrophoneTokens.remove(token)
+    }
+}
+
 nonisolated struct ReadAloudChunk: Equatable, Sendable {
     let text: String
     let startOffsetUTF16: Int
@@ -72,7 +96,7 @@ nonisolated enum ReadAloudChunker {
                 if lastGoodEnd > currentStart {
                     let slice = String(text[currentStart..<lastGoodEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
                     if !slice.isEmpty { pieces.append(slice) }
-                    currentStart = range.lowerBound
+                    currentStart = lastGoodEnd
                     lastGoodEnd = range.upperBound
                 }
                 if text[currentStart..<range.upperBound].utf16.count > maxUTF16Length {
@@ -130,6 +154,21 @@ nonisolated struct ReadAloudSessionSource: Equatable, Sendable {
     let groupID: String?
     let accountRef: String?
     let sourceText: String
+    let expiresAt: UInt64?
+
+    init(
+        messageID: String,
+        groupID: String?,
+        accountRef: String?,
+        sourceText: String,
+        expiresAt: UInt64? = nil
+    ) {
+        self.messageID = messageID
+        self.groupID = groupID
+        self.accountRef = accountRef
+        self.sourceText = sourceText
+        self.expiresAt = expiresAt
+    }
 }
 
 nonisolated struct ReadAloudNowPlayingMetadata: Equatable, Sendable {

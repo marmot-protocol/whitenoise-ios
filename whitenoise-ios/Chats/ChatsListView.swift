@@ -229,26 +229,36 @@ struct ChatsListView: View {
     }
 
     private func handleSpeechProjectionUpdate(_ update: RuntimeProjectionUpdateFfi) {
-        guard update.accountIdHex == conversationSpeech.readingAccountRef,
+        guard update.accountLabel == conversationSpeech.readingAccountRef,
               update.update.groupIdHex == conversationSpeech.readingGroupID else { return }
         Task { await verifyActiveReadingSourceIfNeeded(prunedGroups: [update.update.groupIdHex]) }
     }
 
     private func verifyActiveReadingSourceIfNeeded(prunedGroups: Set<String>) async {
         guard let source = conversationSpeech.readingSource,
+              let sessionID = conversationSpeech.readingSessionID,
               let groupID = source.groupID,
               let accountRef = source.accountRef,
               prunedGroups.contains(groupID),
               let client = try? appState.currentMarmotClient() else { return }
-        guard let record = try? await client.findTimelineMessage(
+        guard let status = try? await client.findTimelineMessageStatus(
             accountRef: accountRef,
             groupIdHex: groupID,
             messageIdHex: source.messageID
-        ), record.plaintext == source.sourceText else {
-            if conversationSpeech.readingSource == source {
-                conversationSpeech.stopReading()
-            }
-            return
+        ) else { return }
+        let shouldStop: Bool
+        switch status {
+        case .found(let record):
+            shouldStop = record.plaintext != source.sourceText
+        case .notFound:
+            shouldStop = true
+        case .inconclusive:
+            shouldStop = false
+        }
+        if shouldStop,
+           conversationSpeech.readingSource == source,
+           conversationSpeech.readingSessionID == sessionID {
+            conversationSpeech.stopReading()
         }
     }
 

@@ -3684,6 +3684,7 @@ private final class ObservableVideoPlaybackAudioSession {
     private func sync(to status: AVPlayer.TimeControlStatus) {
         switch VideoPlaybackLeaseAction.resolve(status: status, hasLease: lease != nil) {
         case .acquire:
+            NotificationCenter.default.post(name: .voiceAudioWillBeginActiveUse, object: nil)
             lease = try? VoiceAudioSession.configureForVideoPlayback()
         case .release:
             release()

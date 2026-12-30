@@ -1,4 +1,6 @@
 import AVFoundation
+import Foundation
+import MarmotKit
 import MediaPlayer
 import Testing
 @testable import whitenoise_ios
@@ -91,7 +93,8 @@ struct ReadAloudPlaybackTests {
             remoteControls: remote,
             acquireAudioSession: { nil },
             releaseAudioSession: { _ in releasedLease = true },
-            requiresUnlockForExternalResume: { false }
+            requiresUnlockForExternalResume: { false },
+            notificationCenter: NotificationCenter()
         )
 
         let secretText = "Secret meeting at 9pm. Bring the key."
@@ -125,14 +128,15 @@ struct ReadAloudPlaybackTests {
         #expect(speech.readingState == .playing)
 
         // Finish first chunk -> advances to second chunk
-        let firstToken = synth.spokenChunks[0].token
+        let firstToken = try #require(synth.spokenChunks.first?.token)
         synth.simulateFinish(token: firstToken)
         #expect(synth.spokenChunks.count == 2)
-        #expect(synth.spokenChunks[1].text == "Bring the key.")
+        let secondChunk = try #require(synth.spokenChunks.dropFirst().first)
+        #expect(secondChunk.text == "Bring the key.")
         #expect(speech.readingProgress > 0)
 
         // Finish second chunk -> retires cleanly
-        synth.simulateFinish(token: synth.spokenChunks[1].token)
+        synth.simulateFinish(token: secondChunk.token)
         #expect(speech.readingState == .idle)
         #expect(speech.readingID == nil)
         #expect(remote.deactivateCount == 1)
@@ -147,13 +151,13 @@ struct ReadAloudPlaybackTests {
             remoteControls: remote,
             acquireAudioSession: { nil },
             releaseAudioSession: { _ in },
-            requiresUnlockForExternalResume: { false }
+            requiresUnlockForExternalResume: { false },
+            isMicrophoneActive: { false },
+            notificationCenter: NotificationCenter()
         )
         let text = "Keep reading this."
         speech.read(markdown: text, id: "msg-1", groupID: "chat-1", accountRef: "acct-1", sourceText: text) {}
-        for _ in 0..<50 where speech.readingState != .playing {
-            await Task.yield()
-        }
+        try? await eventually { speech.readingState == .playing }
 
         // Paged out of the loaded window: the source still exists, so keep reading.
         speech.prune(groupID: "chat-1", currentText: { _ in .notLoaded }, audioMatches: { _, _ in true })
@@ -172,13 +176,13 @@ struct ReadAloudPlaybackTests {
             remoteControls: remote,
             acquireAudioSession: { nil },
             releaseAudioSession: { _ in },
-            requiresUnlockForExternalResume: { false }
+            requiresUnlockForExternalResume: { false },
+            isMicrophoneActive: { false },
+            notificationCenter: NotificationCenter()
         )
         let text = "Soon deleted."
         speech.read(markdown: text, id: "msg-1", groupID: "chat-1", accountRef: "acct-1", sourceText: text) {}
-        for _ in 0..<50 where speech.readingState != .playing {
-            await Task.yield()
-        }
+        try? await eventually { speech.readingState == .playing }
 
         speech.prune(groupID: "chat-1", currentText: { _ in .removed }, audioMatches: { _, _ in true })
         #expect(speech.readingState == .idle)
@@ -194,13 +198,13 @@ struct ReadAloudPlaybackTests {
             remoteControls: remote,
             acquireAudioSession: { nil },
             releaseAudioSession: { _ in },
-            requiresUnlockForExternalResume: { locked }
+            requiresUnlockForExternalResume: { locked },
+            isMicrophoneActive: { false },
+            notificationCenter: NotificationCenter()
         )
 
         speech.read(markdown: "First line. Second line.", id: "msg-1", groupID: "chat-1", accountRef: "acct-1", sourceText: "First line. Second line.") {}
-        for _ in 0..<50 where speech.readingState != .playing {
-            await Task.yield()
-        }
+        try await eventually { speech.readingState == .playing }
         let firstSessionID = try #require(speech.readingSessionID)
 
         // Stale session ID is rejected
@@ -234,13 +238,13 @@ struct ReadAloudPlaybackTests {
             remoteControls: remote,
             acquireAudioSession: { nil },
             releaseAudioSession: { _ in },
-            requiresUnlockForExternalResume: { false }
+            requiresUnlockForExternalResume: { false },
+            isMicrophoneActive: { false },
+            notificationCenter: NotificationCenter()
         )
 
         speech.read(markdown: "Hello world.", id: "msg-1", groupID: "chat-1", accountRef: "acct-1", sourceText: "Hello world.") {}
-        for _ in 0..<50 where speech.readingState != .playing {
-            await Task.yield()
-        }
+        try? await eventually { speech.readingState == .playing }
 
         // Audio interruption pauses and does NOT auto-resume on .ended
         speech.handleAudioInterruption(type: .began)
@@ -262,5 +266,211 @@ struct ReadAloudPlaybackTests {
         speech.retireReadingIfAccountChanged(currentAccount: "acct-2")
         #expect(speech.readingState == .idle)
         #expect(speech.readingID == nil)
+    }
+
+    @Test func chunkerPreservesPunctuationWhenSplittingLongSentences() {
+        let sentence = "Alpha, beta, gamma, delta, epsilon, zeta."
+        let chunks = ReadAloudChunker.chunks(for: sentence, maxUTF16Length: 16)
+        #expect(chunks.count > 1)
+        let compact = chunks.map(\.text).joined().filter { !$0.isWhitespace }
+        #expect(compact == sentence.filter { !$0.isWhitespace })
+    }
+
+    @Test func finishCallbackAfterPauseAdvancesPositionWithoutSpeakingUntilResume() async throws {
+        let synth = FakeReadAloudSynthesizer()
+        let remote = FakeReadAloudRemoteControls()
+        let speech = ConversationSpeech(
+            synthesizer: synth,
+            remoteControls: remote,
+            acquireAudioSession: { nil },
+            releaseAudioSession: { _ in },
+            requiresUnlockForExternalResume: { false },
+            isMicrophoneActive: { false },
+            notificationCenter: NotificationCenter()
+        )
+
+        speech.read(markdown: "First sentence. Second sentence.", id: "msg-1", groupID: "chat-1", accountRef: "acct-1",
+                    sourceText: "First sentence. Second sentence.") {}
+        try await eventually { speech.readingState == .playing }
+        let firstToken = try #require(synth.spokenChunks.first?.token)
+
+        #expect(speech.pauseReading())
+        #expect(speech.readingState == .paused)
+
+        // Queued synthesizer finish callback arrives after Pause
+        synth.simulateFinish(token: firstToken)
+        #expect(speech.readingState == .paused)
+        #expect(speech.currentChunkIndex == 1)
+        #expect(synth.spokenChunks.count == 1)
+
+        // Resuming speaks the advanced chunk
+        #expect(speech.resumeReading())
+        #expect(speech.readingState == .playing)
+        #expect(synth.spokenChunks.count == 2)
+        #expect(synth.spokenChunks[1].text == "Second sentence.")
+    }
+
+    @Test func pauseDuringPreparingPreservesSessionForResume() async {
+        let synth = FakeReadAloudSynthesizer()
+        let remote = FakeReadAloudRemoteControls()
+        let speech = ConversationSpeech(
+            synthesizer: synth,
+            remoteControls: remote,
+            acquireAudioSession: { nil },
+            releaseAudioSession: { _ in },
+            requiresUnlockForExternalResume: { false },
+            isMicrophoneActive: { false },
+            notificationCenter: NotificationCenter()
+        )
+
+        speech.read(markdown: "Prepared text.", id: "msg-1", groupID: "chat-1", accountRef: "acct-1", sourceText: "Prepared text.") {}
+        #expect(speech.readingState == .preparing)
+        #expect(speech.pauseReading())
+        #expect(speech.readingState == .paused)
+
+        try? await eventually { !speech.readingChunks.isEmpty }
+        #expect(speech.readingState == .paused)
+        #expect(synth.spokenChunks.isEmpty)
+        #expect(remote.publishedMetadata.last?.isPlaying == false)
+
+        #expect(speech.resumeReading())
+        #expect(speech.readingState == .playing)
+        #expect(synth.spokenChunks.count == 1)
+    }
+
+    @Test func audioSessionAcquisitionFailureRetiresPlayback() async {
+        enum FakeError: Error { case denied }
+        let synth = FakeReadAloudSynthesizer()
+        let remote = FakeReadAloudRemoteControls()
+        var shouldFail = true
+        let speech = ConversationSpeech(
+            synthesizer: synth,
+            remoteControls: remote,
+            acquireAudioSession: {
+                if shouldFail { throw FakeError.denied }
+                return nil
+            },
+            releaseAudioSession: { _ in },
+            requiresUnlockForExternalResume: { false },
+            isMicrophoneActive: { false },
+            notificationCenter: NotificationCenter()
+        )
+
+        speech.read(markdown: "Hello.", id: "msg-1", groupID: "chat-1", accountRef: "acct-1", sourceText: "Hello.") {}
+        try? await eventually { speech.readingState == .idle }
+        #expect(speech.readingState == .idle)
+        #expect(synth.spokenChunks.isEmpty)
+
+        shouldFail = false
+        speech.read(markdown: "Hello.", id: "msg-2", groupID: "chat-1", accountRef: "acct-1", sourceText: "Hello.") {}
+        try? await eventually { speech.readingState == .playing }
+        #expect(speech.readingState == .playing)
+    }
+
+    @Test func microphoneExclusionBlocksStartAndResumeWhileActive() async {
+        let synth = FakeReadAloudSynthesizer()
+        let remote = FakeReadAloudRemoteControls()
+        var micActive = true
+        let center = NotificationCenter()
+        let speech = ConversationSpeech(
+            synthesizer: synth,
+            remoteControls: remote,
+            acquireAudioSession: { nil },
+            releaseAudioSession: { _ in },
+            requiresUnlockForExternalResume: { false },
+            isMicrophoneActive: { micActive },
+            notificationCenter: center
+        )
+
+        // Cannot start while microphone is active
+        speech.read(markdown: "Blocked.", id: "msg-1", groupID: "chat-1", accountRef: "acct-1", sourceText: "Blocked.") {}
+        #expect(speech.readingState == .idle)
+
+        // Start when mic is free, then mic takes over and pauses Read Aloud
+        micActive = false
+        speech.read(markdown: "Allowed.", id: "msg-2", groupID: "chat-1", accountRef: "acct-1", sourceText: "Allowed.") {}
+        for _ in 0..<50 where speech.readingState != .playing {
+            await Task.yield()
+        }
+        #expect(speech.readingState == .playing)
+
+        let token = ReadAloudAudioExclusion.beginMicrophoneUse(notificationCenter: center)
+        micActive = true
+        for _ in 0..<50 where speech.readingState != .paused {
+            await Task.yield()
+        }
+        #expect(speech.readingState == .paused)
+        #expect(!speech.resumeReading())
+        #expect(!speech.resumeReading(isExternal: true))
+
+        ReadAloudAudioExclusion.endMicrophoneUse(token)
+        micActive = false
+        #expect(speech.resumeReading())
+        #expect(speech.readingState == .playing)
+    }
+
+    @Test func voiceAudioHandoffClearsPendingVoiceLoadWhenReadAloudStarts() async {
+        let center = NotificationCenter()
+        let coordinator = ConversationVoicePlaybackCoordinator(
+            preparePlayer: { _ in throw CancellationError() },
+            acquireSession: { nil },
+            releaseSession: { _ in },
+            notificationCenter: center
+        )
+        let key = VoicePlaybackItemKey(messageIdHex: "m1", attachmentID: "a1")
+        let item = MessageMediaAttachment(id: "a1", reference: nil, fileName: "v.m4a", mediaType: "audio/mp4", dim: nil, localData: nil)
+        let loader = ConversationMediaLoader { _ in
+            try await parkUntilCancelled()
+            return Data()
+        }
+        coordinator.togglePlayback(key: key, item: item, loader: loader)
+        #expect(coordinator.isLoading(key))
+
+        center.post(name: .readAloudWillBeginPlayback, object: nil)
+        for _ in 0..<50 where coordinator.isLoading(key) {
+            await Task.yield()
+        }
+        #expect(!coordinator.isLoading(key))
+    }
+
+    @Test func expiredSourceRetiresAtChunkBoundary() async throws {
+        let synth = FakeReadAloudSynthesizer()
+        let remote = FakeReadAloudRemoteControls()
+        var currentTime = Date(timeIntervalSince1970: 1000)
+        let speech = ConversationSpeech(
+            synthesizer: synth,
+            remoteControls: remote,
+            acquireAudioSession: { nil },
+            releaseAudioSession: { _ in },
+            requiresUnlockForExternalResume: { false },
+            isMicrophoneActive: { false },
+            now: { currentTime },
+            notificationCenter: NotificationCenter()
+        )
+
+        speech.read(markdown: "First. Second.", id: "msg-1", groupID: "chat-1", accountRef: "acct-1",
+                    sourceText: "First. Second.", expiresAt: 1010) {}
+        try await eventually { speech.readingState == .playing }
+        let firstToken = try #require(synth.spokenChunks.first?.token)
+        currentTime = Date(timeIntervalSince1970: 1011)
+        synth.simulateFinish(token: firstToken)
+        #expect(speech.readingState == .idle)
+        #expect(speech.readingID == nil)
+    }
+
+    @Test func findTimelineMessageStatusDistinguishesNotFoundFromInconclusive() throws {
+        let emptyLastPage = TimelinePageFfi(messages: [], hasMoreBefore: false, hasMoreAfter: false)
+        let notFound = try MarmotClient.findTimelineMessageStatus(messageIdHex: "missing") { _, _, _ in emptyLastPage }
+        guard case .notFound = notFound else {
+            Issue.record("Expected .notFound")
+            return
+        }
+
+        let fullPage = TimelinePageFfi(messages: [timelineRecord(messageIdHex: "other", timelineAt: 1)], hasMoreBefore: true, hasMoreAfter: false)
+        let inconclusive = try MarmotClient.findTimelineMessageStatus(messageIdHex: "older", maxPages: 1) { _, _, _ in fullPage }
+        guard case .inconclusive = inconclusive else {
+            Issue.record("Expected .inconclusive")
+            return
+        }
     }
 }

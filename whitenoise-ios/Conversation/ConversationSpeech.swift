@@ -216,6 +216,7 @@ final class ConversationSpeech: NSObject {
     var checkedVoice: (request: VoiceRequest, result: Result<LocalVoiceAttachment, VoiceTranscriptionIssue>)?
     private var transcribingRecording: Recording?
     @ObservationIgnored private var readingPreparation: Task<Void, Never>?
+    @ObservationIgnored private var expiryTask: Task<Void, Never>?
     @ObservationIgnored private var currentChunkToken: UUID?
     @ObservationIgnored private var totalReadingUTF16Length = 0
     @ObservationIgnored private var audioSessionLease: VoiceAudioSession.Lease?
@@ -224,6 +225,9 @@ final class ConversationSpeech: NSObject {
     @ObservationIgnored private let acquireAudioSession: @MainActor () throws -> VoiceAudioSession.Lease?
     @ObservationIgnored private let releaseAudioSession: @MainActor (VoiceAudioSession.Lease?) -> Void
     @ObservationIgnored private var requiresUnlockForExternalResume: () -> Bool
+    @ObservationIgnored private let isMicrophoneActive: @MainActor () -> Bool
+    @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let notificationCenter: NotificationCenter
     @ObservationIgnored private var notificationObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var transcription: Task<Void, Never>?
     @ObservationIgnored private var requestID: UUID?
@@ -237,13 +241,19 @@ final class ConversationSpeech: NSObject {
         releaseAudioSession: @escaping @MainActor (VoiceAudioSession.Lease?) -> Void = { lease in
             VoiceAudioSession.deactivate(lease)
         },
-        requiresUnlockForExternalResume: @escaping () -> Bool = { false }
+        requiresUnlockForExternalResume: @escaping () -> Bool = { false },
+        isMicrophoneActive: @escaping @MainActor () -> Bool = { ReadAloudAudioExclusion.isMicrophoneActive },
+        now: @escaping () -> Date = { Date() },
+        notificationCenter: NotificationCenter = .default
     ) {
         self.synthesizer = synthesizer ?? AVReadAloudSpeechSynthesizer()
         self.remoteControls = remoteControls ?? SystemReadAloudRemoteController()
         self.acquireAudioSession = acquireAudioSession
         self.releaseAudioSession = releaseAudioSession
         self.requiresUnlockForExternalResume = requiresUnlockForExternalResume
+        self.isMicrophoneActive = isMicrophoneActive
+        self.now = now
+        self.notificationCenter = notificationCenter
         super.init()
         bindSynthesizerCallbacks()
         registerAudioObservers()
@@ -251,7 +261,7 @@ final class ConversationSpeech: NSObject {
 
     deinit {
         for observer in notificationObservers {
-            NotificationCenter.default.removeObserver(observer)
+            notificationCenter.removeObserver(observer)
         }
     }
 
@@ -272,7 +282,7 @@ final class ConversationSpeech: NSObject {
     }
 
     private func registerAudioObservers() {
-        let center = NotificationCenter.default
+        let center = notificationCenter
         notificationObservers.append(
             center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] notification in
                 guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -300,18 +310,54 @@ final class ConversationSpeech: NSObject {
         )
     }
 
+    private var isSourceExpired: Bool {
+        guard let expiresAt = readingSource?.expiresAt else { return false }
+        return now().timeIntervalSince1970 >= TimeInterval(expiresAt)
+    }
+
+    private func scheduleExpiryRetirement(sessionID: UUID, expiresAt: UInt64?) {
+        expiryTask?.cancel()
+        expiryTask = nil
+        guard let expiresAt else { return }
+        let remaining = TimeInterval(expiresAt) - now().timeIntervalSince1970
+        guard remaining > 0 else {
+            stopReading()
+            return
+        }
+        expiryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(remaining))
+            guard !Task.isCancelled, let self, self.readingSessionID == sessionID else { return }
+            if self.isSourceExpired {
+                self.stopReading()
+            }
+        }
+    }
+
     func read(markdown: String, id: String, groupID: String? = nil, accountRef: String? = nil,
-              sourceText: String, onEmpty: @escaping () -> Void) {
+              sourceText: String, expiresAt: UInt64? = nil, onEmpty: @escaping () -> Void) {
         stopReading()
+        guard !isMicrophoneActive() else { return }
+        if let expiresAt, now().timeIntervalSince1970 >= TimeInterval(expiresAt) { return }
         let sessionID = UUID()
         readingSessionID = sessionID
-        readingSource = ReadAloudSessionSource(messageID: id, groupID: groupID, accountRef: accountRef, sourceText: sourceText)
+        readingSource = ReadAloudSessionSource(
+            messageID: id,
+            groupID: groupID,
+            accountRef: accountRef,
+            sourceText: sourceText,
+            expiresAt: expiresAt
+        )
         readingState = .preparing
+        scheduleExpiryRetirement(sessionID: sessionID, expiresAt: expiresAt)
         readingPreparation = Task { [weak self] in
             guard !Task.isCancelled else { return }
             let prepared = await Self.prepareReading(markdown)
             guard !Task.isCancelled, let self, self.readingSessionID == sessionID else { return }
             readingPreparation = nil
+            guard !self.isSourceExpired else {
+                stopReading()
+                return
+            }
             let chunks = ReadAloudChunker.chunks(for: prepared.text)
             guard !chunks.isEmpty else {
                 stopReading()
@@ -321,15 +367,34 @@ final class ConversationSpeech: NSObject {
             readingChunks = chunks
             currentChunkIndex = 0
             totalReadingUTF16Length = chunks.reduce(0) { $0 + $1.utf16Length }
-            beginPlaybackSession(sessionID: sessionID)
+            if readingState == .paused {
+                remoteControls.activate(sessionID: sessionID) { [weak self] commandSessionID, command in
+                    guard let self else { return .noSuchContent }
+                    return self.handleRemoteCommand(command, sessionID: commandSessionID)
+                }
+                publishNowPlayingMetadata()
+            } else {
+                beginPlaybackSession(sessionID: sessionID)
+            }
         }
     }
 
     private func beginPlaybackSession(sessionID: UUID) {
-        guard readingSessionID == sessionID, readingChunks.indices.contains(currentChunkIndex) else { return }
-        NotificationCenter.default.post(name: .readAloudWillBeginPlayback, object: nil)
+        guard readingSessionID == sessionID,
+              readingChunks.indices.contains(currentChunkIndex),
+              !isMicrophoneActive(),
+              !isSourceExpired else {
+            stopReading()
+            return
+        }
+        notificationCenter.post(name: .readAloudWillBeginPlayback, object: nil)
         if audioSessionLease == nil {
-            audioSessionLease = try? acquireAudioSession()
+            do {
+                audioSessionLease = try acquireAudioSession()
+            } catch {
+                stopReading()
+                return
+            }
         }
         remoteControls.activate(sessionID: sessionID) { [weak self] commandSessionID, command in
             guard let self else { return .noSuchContent }
@@ -341,6 +406,10 @@ final class ConversationSpeech: NSObject {
     }
 
     private func speakCurrentChunk() {
+        guard !isSourceExpired else {
+            stopReading()
+            return
+        }
         guard readingChunks.indices.contains(currentChunkIndex) else {
             stopReading()
             return
@@ -358,11 +427,9 @@ final class ConversationSpeech: NSObject {
     @discardableResult
     func pauseReading() -> Bool {
         guard readingState == .playing || readingState == .preparing else { return false }
-        if readingState == .preparing {
-            stopReading()
-            return true
+        if readingState == .playing {
+            _ = synthesizer.pause()
         }
-        _ = synthesizer.pause()
         readingState = .paused
         publishNowPlayingMetadata()
         return true
@@ -370,17 +437,31 @@ final class ConversationSpeech: NSObject {
 
     @discardableResult
     func resumeReading(isExternal: Bool = false) -> Bool {
-        guard readingState == .paused, readingSessionID != nil,
-              readingChunks.indices.contains(currentChunkIndex) else { return false }
+        guard readingState == .paused, let sessionID = readingSessionID else { return false }
+        guard !isSourceExpired else {
+            stopReading()
+            return false
+        }
+        guard !isMicrophoneActive() else { return false }
         if isExternal, requiresUnlockForExternalResume() {
             return false
         }
-        NotificationCenter.default.post(name: .readAloudWillBeginPlayback, object: nil)
+        if readingChunks.isEmpty {
+            readingState = .preparing
+            return true
+        }
+        guard readingChunks.indices.contains(currentChunkIndex) else { return false }
+        notificationCenter.post(name: .readAloudWillBeginPlayback, object: nil)
         if audioSessionLease == nil {
-            audioSessionLease = try? acquireAudioSession()
+            do {
+                audioSessionLease = try acquireAudioSession()
+            } catch {
+                stopReading()
+                return false
+            }
         }
         readingState = .playing
-        if !synthesizer.continueSpeaking() {
+        if currentChunkToken == nil || !synthesizer.continueSpeaking() {
             speakCurrentChunk()
         }
         publishNowPlayingMetadata()
@@ -471,6 +552,8 @@ final class ConversationSpeech: NSObject {
     func stopReading() {
         readingPreparation?.cancel()
         readingPreparation = nil
+        expiryTask?.cancel()
+        expiryTask = nil
         currentChunkToken = nil
         // Idle stops (for example, starting a new read) must not tear down controls that were never published.
         if readingState != .idle {
@@ -496,17 +579,22 @@ final class ConversationSpeech: NSObject {
         let spokenInChunk = min(NSMaxRange(range), chunk.utf16Length)
         let progress = Double(chunk.startOffsetUTF16 + spokenInChunk) / Double(totalReadingUTF16Length)
         readingProgress = max(readingProgress, progress)
-        publishNowPlayingMetadata()
     }
 
     private func handleDidFinishChunk(token: UUID) {
         guard currentChunkToken == token else { return }
         currentChunkToken = nil
+        guard !isSourceExpired else {
+            stopReading()
+            return
+        }
         let nextIndex = currentChunkIndex + 1
         if readingChunks.indices.contains(nextIndex) {
             currentChunkIndex = nextIndex
             readingProgress = Double(readingChunks[nextIndex].startOffsetUTF16) / Double(max(1, totalReadingUTF16Length))
-            speakCurrentChunk()
+            if readingState == .playing {
+                speakCurrentChunk()
+            }
             publishNowPlayingMetadata()
         } else {
             stopReading()

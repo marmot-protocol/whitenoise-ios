@@ -197,7 +197,7 @@ final class ConversationVoicePlaybackCoordinator {
     // https://github.com/swiftlang/swift/issues/88036
     nonisolated deinit {
         if let readAloudObserver {
-            NotificationCenter.default.removeObserver(readAloudObserver)
+            notificationCenter.removeObserver(readAloudObserver)
         }
     }
 
@@ -226,6 +226,7 @@ final class ConversationVoicePlaybackCoordinator {
     @ObservationIgnored private let acquireSession: () throws -> VoiceAudioSession.Lease?
     @ObservationIgnored private let releaseSession: (VoiceAudioSession.Lease?) -> Void
     @ObservationIgnored private nonisolated(unsafe) var readAloudObserver: NSObjectProtocol?
+    @ObservationIgnored private nonisolated(unsafe) let notificationCenter: NotificationCenter
 
     init(
         preparePlayer: @escaping (Data) async throws -> any VoiceNoteAudioPlaying = { data in
@@ -237,12 +238,14 @@ final class ConversationVoicePlaybackCoordinator {
         },
         releaseSession: @escaping (VoiceAudioSession.Lease?) -> Void = { lease in
             VoiceAudioSession.deactivate(lease)
-        }
+        },
+        notificationCenter: NotificationCenter = .default
     ) {
         self.preparePlayer = preparePlayer
         self.acquireSession = acquireSession
         self.releaseSession = releaseSession
-        self.readAloudObserver = NotificationCenter.default.addObserver(
+        self.notificationCenter = notificationCenter
+        self.readAloudObserver = notificationCenter.addObserver(
             forName: .readAloudWillBeginPlayback,
             object: nil,
             queue: .main
@@ -367,10 +370,16 @@ final class ConversationVoicePlaybackCoordinator {
         guard activeKey != nil else { return }
         // Invalidate any pending completion/autoplay callback from the paused run.
         playbackToken &+= 1
+        loadTask?.cancel()
+        loadTask = nil
+        isLoading = false
         progressTask?.cancel()
         progressTask = nil
         activePlayer?.pause()
         isPlaying = false
+        if activePlayer == nil {
+            activeKey = nil
+        }
         releaseActiveAudioSession()
     }
 

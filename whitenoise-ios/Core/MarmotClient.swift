@@ -577,15 +577,21 @@ nonisolated final class MarmotClient: Sendable {
         return try marmot.getBlockedUsers(accountRef: accountRef)
     }
 
+    nonisolated enum TimelineMessageLookupResult {
+        case found(TimelineMessageRecordFfi)
+        case notFound
+        case inconclusive
+    }
+
     @concurrent
-    func findTimelineMessage(
+    func findTimelineMessageStatus(
         accountRef: String,
         groupIdHex: String,
         messageIdHex: String,
         pageSize: UInt32 = 100,
         maxPages: Int = 5
-    ) async throws -> TimelineMessageRecordFfi? {
-        try Self.findTimelineMessage(
+    ) async throws -> TimelineMessageLookupResult {
+        try Self.findTimelineMessageStatus(
             messageIdHex: messageIdHex,
             pageSize: pageSize,
             maxPages: maxPages
@@ -609,14 +615,51 @@ nonisolated final class MarmotClient: Sendable {
         }
     }
 
+    @concurrent
+    func findTimelineMessage(
+        accountRef: String,
+        groupIdHex: String,
+        messageIdHex: String,
+        pageSize: UInt32 = 100,
+        maxPages: Int = 5
+    ) async throws -> TimelineMessageRecordFfi? {
+        switch try await findTimelineMessageStatus(
+            accountRef: accountRef,
+            groupIdHex: groupIdHex,
+            messageIdHex: messageIdHex,
+            pageSize: pageSize,
+            maxPages: maxPages
+        ) {
+        case .found(let record): return record
+        case .notFound, .inconclusive: return nil
+        }
+    }
+
     nonisolated static func findTimelineMessage(
         messageIdHex: String,
         pageSize: UInt32 = 100,
         maxPages: Int = 5,
         readPage: (_ before: UInt64?, _ beforeMessageId: String?, _ limit: UInt32) throws -> TimelinePageFfi
     ) throws -> TimelineMessageRecordFfi? {
+        switch try findTimelineMessageStatus(
+            messageIdHex: messageIdHex,
+            pageSize: pageSize,
+            maxPages: maxPages,
+            readPage: readPage
+        ) {
+        case .found(let record): return record
+        case .notFound, .inconclusive: return nil
+        }
+    }
+
+    nonisolated static func findTimelineMessageStatus(
+        messageIdHex: String,
+        pageSize: UInt32 = 100,
+        maxPages: Int = 5,
+        readPage: (_ before: UInt64?, _ beforeMessageId: String?, _ limit: UInt32) throws -> TimelinePageFfi
+    ) throws -> TimelineMessageLookupResult {
         let targetId = messageIdHex.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !targetId.isEmpty, pageSize > 0, maxPages > 0 else { return nil }
+        guard !targetId.isEmpty, pageSize > 0, maxPages > 0 else { return .inconclusive }
         var before: UInt64?
         var beforeMessageId: String?
         for _ in 0..<maxPages {
@@ -626,20 +669,20 @@ nonisolated final class MarmotClient: Sendable {
             if let match = page.messages.reversed().first(where: {
                 $0.messageIdHex.caseInsensitiveCompare(targetId) == .orderedSame
             }) {
-                return match
+                return .found(match)
             }
             guard page.hasMoreBefore, let oldest = page.messages.first else {
-                return nil
+                return .notFound
             }
             let nextBefore = oldest.timelineAt
             let nextBeforeMessageId = oldest.messageIdHex
             if before == nextBefore, beforeMessageId == nextBeforeMessageId {
-                return nil
+                return .inconclusive
             }
             before = nextBefore
             beforeMessageId = nextBeforeMessageId
         }
-        return nil
+        return .inconclusive
     }
 
     /// Materializes a live group-state subscription snapshot off the main actor.

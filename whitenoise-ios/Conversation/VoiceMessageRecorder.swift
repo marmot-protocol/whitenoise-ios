@@ -175,6 +175,7 @@ final class VoiceMessageRecorder: NSObject, ObservableObject {
     private var take: VoiceRecordingTake?
     private var recordingURL: URL?
     private var audioSessionLease: VoiceAudioSession.Lease?
+    private var microphoneExclusionToken: UUID?
     private var currentDragTranslation: CGSize = .zero
     private var holdTask: Task<Void, Never>?
     private var onStopped: ((VoiceRecordingResult) -> Void)?
@@ -310,9 +311,11 @@ final class VoiceMessageRecorder: NSObject, ObservableObject {
         }
 
         do {
-            NotificationCenter.default.post(name: .voiceAudioWillBeginActiveUse, object: nil)
+            microphoneExclusionToken = ReadAloudAudioExclusion.beginMicrophoneUse()
             audioSessionLease = try VoiceAudioSession.configureForRecording(audioSession)
         } catch {
+            ReadAloudAudioExclusion.endMicrophoneUse(microphoneExclusionToken)
+            microphoneExclusionToken = nil
             throw Failure.startFailed
         }
 
@@ -438,6 +441,8 @@ final class VoiceMessageRecorder: NSObject, ObservableObject {
     private func releaseAudioSession() {
         VoiceAudioSession.deactivate(audioSessionLease)
         audioSessionLease = nil
+        ReadAloudAudioExclusion.endMicrophoneUse(microphoneExclusionToken)
+        microphoneExclusionToken = nil
     }
 }
 
