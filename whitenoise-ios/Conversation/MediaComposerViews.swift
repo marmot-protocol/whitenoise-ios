@@ -541,6 +541,7 @@ private struct ComposerMediaPreviewPage: View {
 
     @State private var image: UIImage?
     @State private var player: AVPlayer?
+    @State private var videoAudioSession = ObservableVideoPlaybackAudioSession()
 
     var body: some View {
         ZStack {
@@ -584,6 +585,7 @@ private struct ComposerMediaPreviewPage: View {
             }
         }
         .onDisappear {
+            videoAudioSession.stop()
             player?.pause()
             player?.replaceCurrentItem(with: nil)
             player = nil
@@ -591,6 +593,9 @@ private struct ComposerMediaPreviewPage: View {
     }
 
     private func prepareMedia() async {
+        videoAudioSession.stop()
+        player?.pause()
+        player = nil
         if attachment.kind == .image {
             let longestEdge = max(UIScreen.main.bounds.width, UIScreen.main.bounds.height)
             image = await MessageMediaFullscreenPresentation.decodedImage(
@@ -611,6 +616,7 @@ private struct ComposerMediaPreviewPage: View {
         ), !Task.isCancelled else { return }
         let next = AVPlayer(url: url)
         player = next
+        videoAudioSession.attach(to: next)
         if isSelected {
             next.play()
         }
@@ -896,6 +902,15 @@ private final class CameraCaptureModel: ObservableObject {
     private let service: CameraCaptureService
     private var recordingTimer: Task<Void, Never>?
     private var acceptsCapture = true
+    private nonisolated(unsafe) var microphoneExclusionToken: UUID?
+
+    nonisolated deinit {
+        if let token = microphoneExclusionToken {
+            Task { @MainActor in
+                ReadAloudAudioExclusion.endMicrophoneUse(token)
+            }
+        }
+    }
 
     var durationLabel: String {
         CameraCapturePresentation.durationLabel(videoDuration)
@@ -925,7 +940,10 @@ private final class CameraCaptureModel: ObservableObject {
         }
         service.onFailure = { [weak self] in
             let model = self
-            Task { @MainActor in model?.state = .unavailable }
+            Task { @MainActor in
+                model?.releaseMicrophoneExclusion()
+                model?.state = .unavailable
+            }
         }
     }
 
@@ -951,6 +969,7 @@ private final class CameraCaptureModel: ObservableObject {
 
         recordsVideoSound = await requestAudioAccess()
         guard acceptsCapture, !Task.isCancelled else { return }
+        acquireMicrophoneExclusion()
         do {
             try await withCheckedThrowingContinuation {
                 (continuation: CheckedContinuation<Void, Error>) in
@@ -958,10 +977,14 @@ private final class CameraCaptureModel: ObservableObject {
                     continuation.resume(with: result)
                 }
             }
-            guard !Task.isCancelled else { return }
+            guard acceptsCapture, !Task.isCancelled else {
+                releaseMicrophoneExclusion()
+                return
+            }
             service.start()
             state = .ready
         } catch {
+            releaseMicrophoneExclusion()
             state = .unavailable
         }
     }
@@ -973,6 +996,7 @@ private final class CameraCaptureModel: ObservableObject {
 
     func startVideoRecording() {
         guard state == .ready, !isRecordingVideo else { return }
+        acquireMicrophoneExclusion()
         isRecordingVideo = true
         videoDuration = 0
         service.startVideoRecording()
@@ -1007,10 +1031,12 @@ private final class CameraCaptureModel: ObservableObject {
         recordingTimer = nil
         service.cancelRecording()
         service.stop()
+        releaseMicrophoneExclusion()
     }
 
     func resumePreview() {
         guard state == .ready, acceptsCapture else { return }
+        acquireMicrophoneExclusion()
         service.start()
     }
 
@@ -1021,6 +1047,17 @@ private final class CameraCaptureModel: ObservableObject {
         recordingTimer = nil
         service.cancelRecording()
         service.stop()
+        releaseMicrophoneExclusion()
+    }
+
+    private func acquireMicrophoneExclusion() {
+        guard recordsVideoSound, microphoneExclusionToken == nil else { return }
+        microphoneExclusionToken = ReadAloudAudioExclusion.beginMicrophoneUse()
+    }
+
+    private func releaseMicrophoneExclusion() {
+        ReadAloudAudioExclusion.endMicrophoneUse(microphoneExclusionToken)
+        microphoneExclusionToken = nil
     }
 
     private func requestAudioAccess() async -> Bool {

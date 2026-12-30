@@ -612,4 +612,52 @@ struct ReadAloudPlaybackTests {
             source: source
         ))
     }
+
+    @Test func videoPlaybackAudioSessionCoordinatesForwardAndReverseHandoffsAndStop() async throws {
+        let center = NotificationCenter()
+        let sessionSpy = AudioSessionSpy()
+        var acquireCount = 0
+        var releaseCount = 0
+        var voiceActiveNotifications = 0
+        let observer = center.addObserver(forName: .voiceAudioWillBeginActiveUse, object: nil, queue: nil) { _ in
+            voiceActiveNotifications += 1
+        }
+        defer { center.removeObserver(observer) }
+
+        let videoSession = ObservableVideoPlaybackAudioSession(
+            notificationCenter: center,
+            acquireSession: {
+                acquireCount += 1
+                return try VoiceAudioSession.configureForVideoPlayback(sessionSpy)
+            },
+            releaseSession: { lease in
+                guard let lease else { return }
+                releaseCount += 1
+                VoiceAudioSession.deactivate(lease)
+            }
+        )
+        defer { videoSession.stop() }
+
+        let player = AVPlayer()
+        videoSession.attach(to: player)
+
+        // Video starting posts .voiceAudioWillBeginActiveUse and acquires a playback lease
+        videoSession.sync(to: .playing)
+        #expect(voiceActiveNotifications == 1)
+        #expect(acquireCount == 1)
+        #expect(releaseCount == 0)
+        #expect(sessionSpy.activeCalls.map(\.active) == [true])
+
+        // Reverse handoff: Read Aloud starting releases the video lease
+        center.post(name: .readAloudWillBeginPlayback, object: nil)
+        try await eventually { releaseCount == 1 }
+        #expect(sessionSpy.activeCalls.map(\.active) == [true, false])
+
+        // Re-acquiring on play and closing the preview releases the lease cleanly
+        videoSession.sync(to: .playing)
+        #expect(acquireCount == 2)
+        videoSession.stop()
+        #expect(releaseCount == 2)
+        #expect(sessionSpy.activeCalls.map(\.active) == [true, false, true, false])
+    }
 }

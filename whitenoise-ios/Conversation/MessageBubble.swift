@@ -3641,10 +3641,10 @@ private struct MessageReplyMediaThumbnail: View {
 /// moment playback pauses or finishes, mirroring how the audio attachment view
 /// releases its lease on pause / end-of-playback.
 @MainActor
-private final class ObservableVideoPlaybackAudioSession {
+final class ObservableVideoPlaybackAudioSession {
     nonisolated deinit {
         if let readAloudObserver {
-            NotificationCenter.default.removeObserver(readAloudObserver)
+            notificationCenter.removeObserver(readAloudObserver)
         }
     }
 
@@ -3652,6 +3652,23 @@ private final class ObservableVideoPlaybackAudioSession {
     private var statusObservation: NSKeyValueObservation?
     private var lease: VoiceAudioSession.Lease?
     private nonisolated(unsafe) var readAloudObserver: NSObjectProtocol?
+    private nonisolated(unsafe) let notificationCenter: NotificationCenter
+    private let acquireSession: @MainActor () throws -> VoiceAudioSession.Lease?
+    private let releaseSession: @MainActor (VoiceAudioSession.Lease?) -> Void
+
+    init(
+        notificationCenter: NotificationCenter = .default,
+        acquireSession: @escaping @MainActor () throws -> VoiceAudioSession.Lease? = {
+            try VoiceAudioSession.configureForVideoPlayback()
+        },
+        releaseSession: @escaping @MainActor (VoiceAudioSession.Lease?) -> Void = { lease in
+            VoiceAudioSession.deactivate(lease)
+        }
+    ) {
+        self.notificationCenter = notificationCenter
+        self.acquireSession = acquireSession
+        self.releaseSession = releaseSession
+    }
 
     /// Begins observing `player`'s play/pause transitions and syncs the lease to
     /// the current status immediately. Safe to call repeatedly; re-attaching to a
@@ -3663,7 +3680,7 @@ private final class ObservableVideoPlaybackAudioSession {
         }
         stop()
         self.player = player
-        readAloudObserver = NotificationCenter.default.addObserver(
+        readAloudObserver = notificationCenter.addObserver(
             forName: .readAloudWillBeginPlayback,
             object: nil,
             queue: .main
@@ -3696,7 +3713,7 @@ private final class ObservableVideoPlaybackAudioSession {
     /// handoff) before the view storage releases this object.
     func stop() {
         if let readAloudObserver {
-            NotificationCenter.default.removeObserver(readAloudObserver)
+            notificationCenter.removeObserver(readAloudObserver)
             self.readAloudObserver = nil
         }
         statusObservation?.invalidate()
@@ -3705,11 +3722,11 @@ private final class ObservableVideoPlaybackAudioSession {
         release()
     }
 
-    private func sync(to status: AVPlayer.TimeControlStatus) {
+    func sync(to status: AVPlayer.TimeControlStatus) {
         switch VideoPlaybackLeaseAction.resolve(status: status, hasLease: lease != nil) {
         case .acquire:
-            NotificationCenter.default.post(name: .voiceAudioWillBeginActiveUse, object: nil)
-            lease = try? VoiceAudioSession.configureForVideoPlayback()
+            notificationCenter.post(name: .voiceAudioWillBeginActiveUse, object: nil)
+            lease = try? acquireSession()
         case .release:
             release()
         case .none:
@@ -3718,7 +3735,7 @@ private final class ObservableVideoPlaybackAudioSession {
     }
 
     private func release() {
-        VoiceAudioSession.deactivate(lease)
+        releaseSession(lease)
         lease = nil
     }
 }
