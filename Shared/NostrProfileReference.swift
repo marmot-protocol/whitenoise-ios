@@ -284,7 +284,7 @@ nonisolated enum NostrProfileReference {
         ) == nil
     }
 
-    private static func bech32Decode(_ raw: String) -> (hrp: String, data: [UInt8])? {
+    static func bech32Decode(_ raw: String) -> (hrp: String, data: [UInt8])? {
         guard isWithinReferenceLimit(raw) else { return nil }
 
         // Preserve Swift's canonical equivalence for uppercase references
@@ -373,7 +373,7 @@ nonisolated enum NostrProfileReference {
         return (hrp, payload)
     }
 
-    private static func bech32Encode(hrp: String, data: [UInt8]) -> String? {
+    static func bech32Encode(hrp: String, data: [UInt8]) -> String? {
         let hrpUTF8 = hrp.utf8
         let hrpCount = hrpUTF8.count
         guard hrpCount > 0 else { return nil }
@@ -431,7 +431,7 @@ nonisolated enum NostrProfileReference {
         if (top & 16) != 0 { checksum ^= 0x2a1462b3 }
     }
 
-    private static func convertBits(_ data: [UInt8], from: Int, to: Int, pad: Bool) -> [UInt8]? {
+    static func convertBits(_ data: [UInt8], from: Int, to: Int, pad: Bool) -> [UInt8]? {
         var acc = 0
         var bits = 0
         let maxv = (1 << to) - 1

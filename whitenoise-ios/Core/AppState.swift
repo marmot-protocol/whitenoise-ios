@@ -310,6 +310,8 @@ final class AppState {
                 productAccountChanged()
                 releaseIncomingFiles(outside: newValue)
                 relayHealth.clear()
+                nostrPublicEventStore.clearAll()
+                NostrReaderImageCache.shared.clearAll()
             }
         }
     }
@@ -471,6 +473,7 @@ final class AppState {
     let appLock = AppLockController()
     /// Tracks profile reads by account and publishes a generation for bulk consumers.
     @ObservationIgnored let profileStore = ProfileStore()
+    @ObservationIgnored let nostrPublicEventStore = NostrPublicEventStore()
     @ObservationIgnored private var recentDirectChatPeers = RecentDirectChatPeerStore()
     @ObservationIgnored private var recentCreatedChatRows = RecentCreatedChatRowStore()
     /// True only while `signOut()` is tearing down the departing account. Set
@@ -1171,6 +1174,8 @@ final class AppState {
                 ))
             }
             let clearedPreviews = await LinkPreviewLoader.eraseCaches()
+            nostrPublicEventStore.clearAll()
+            NostrReaderImageCache.shared.clearAll()
             let clearedDecryptedMedia = await MessageMediaCache.purgeAllDecryptedMedia()
             await RemoteAvatarImageLoader.clearCachesAndDrain()
             await GroupAvatarImageLoader.clearCachesAndDrain()
@@ -1220,6 +1225,8 @@ final class AppState {
             // entries.
             cancelProfileFetchQueue()
             profileStore.clearForSignOut()
+            nostrPublicEventStore.clearAll()
+            NostrReaderImageCache.shared.clearAll()
             stopNotificationSubscription()
             retentionSweeper.cancelWithoutAwaiting()
             phase = .onboarding
@@ -1496,6 +1503,8 @@ final class AppState {
             guard await LinkPreviewLoader.eraseCaches() else {
                 throw ForegroundRuntimeMutationError.runtimeUnavailable
             }
+            nostrPublicEventStore.clearAll()
+            NostrReaderImageCache.shared.clearAll()
             let stored = try await erasingClient.listAccounts()
             for account in stored {
                 _ = try? await erasingClient.marmot.clearPushRegistration(accountRef: account.label)

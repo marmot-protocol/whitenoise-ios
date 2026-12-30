@@ -338,6 +338,25 @@ nonisolated final class MarmotClient: Sendable {
         marmot.parseMarkdown(text: text)
     }
 
+    /// Reads cached public-event previews off the main actor (at most 16
+    /// references per call; never touches the network).
+    @concurrent
+    func cachedPublicEventPreviews(
+        accountRef: String,
+        references: [String]
+    ) async throws -> [PublicEventPreviewFfi] {
+        try marmot.cachedPublicEventPreviews(accountRef: accountRef, references: references)
+    }
+
+    /// Resolves one public Nostr event reference (`note`, `nevent`, `naddr`)
+    /// through MDK's relay fetch, signature verification, and per-account cache.
+    func resolvePublicEventPreview(
+        accountRef: String,
+        reference: String
+    ) async throws -> PublicEventPreviewFfi {
+        try await marmot.resolvePublicEventPreview(accountRef: accountRef, reference: reference)
+    }
+
     /// Reads notification settings off the main actor before deciding which
     /// local accounts should refresh native push registration.
     @concurrent

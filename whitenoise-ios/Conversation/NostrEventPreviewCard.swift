@@ -1,0 +1,298 @@
+import MarmotKit
+import SwiftUI
+
+struct NostrPresentedEvent: Identifiable, Equatable {
+    let reference: NostrPublicEventReference
+    let card: NostrPublicEventCardModel
+    let accountScope: String
+    let runtimeGeneration: Int
+
+    var id: String { "\(accountScope)|\(runtimeGeneration)|\(reference.stableId)" }
+}
+
+/// Renders native public Nostr post preview cards inside a chat message bubble.
+/// Observes row visibility so off-screen messages do not trigger relay lookups.
+struct NostrEventPreviewCardsSection: View {
+    @Environment(AppState.self) private var appState
+    @Environment(\.timelineRowVisibility) private var rowVisibility
+
+    let references: [NostrPublicEventReference]
+    let isFromMe: Bool
+    var storeOverride: NostrPublicEventStore?
+    var authorDisplayNameOverride: ((String) -> String)?
+    let onOpenEvent: (NostrPresentedEvent) -> Void
+
+    private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
+    private var resolvedStore: NostrPublicEventStore { storeOverride ?? appState.nostrPublicEventStore }
+
+    private var accountRef: String { appState.activeAccountRef ?? "" }
+
+    private var accountScope: String {
+        appState.activeAccount?.accountIdHex ?? appState.activeAccountRef ?? ""
+    }
+
+    private var taskKey: String {
+        let refs = references.map(\.stableId).joined(separator: ",")
+        return "\(isTimelineRowVisible)|\(accountRef)|\(accountScope)|\(appState.runtimeGeneration)|\(refs)"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(references) { reference in
+                let state = resolvedStore.state(for: reference, accountScope: accountScope)
+                NostrEventPreviewCard(
+                    reference: reference,
+                    state: state,
+                    isFromMe: isFromMe,
+                    authorDisplayName: resolvedAuthorDisplayName(for:),
+                    onOpen: { card in
+                        onOpenEvent(
+                            NostrPresentedEvent(
+                                reference: reference,
+                                card: card,
+                                accountScope: accountScope,
+                                runtimeGeneration: appState.runtimeGeneration
+                            )
+                        )
+                    },
+                    onRetry: {
+                        guard !accountRef.isEmpty, !accountScope.isEmpty else { return }
+                        resolvedStore.retry(
+                            reference: reference,
+                            accountRef: accountRef,
+                            accountScope: accountScope,
+                            runtimeGeneration: appState.runtimeGeneration,
+                            client: appState.client
+                        )
+                    }
+                )
+            }
+        }
+        .padding(.horizontal, MessageBubbleReplyLayout.cardOuterInset)
+        .padding(.top, MessageBubbleReplyLayout.cardOuterInset)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .task(id: taskKey) {
+            guard isTimelineRowVisible, !accountRef.isEmpty, !accountScope.isEmpty else { return }
+            resolvedStore.resolveIfNeeded(
+                references: references,
+                accountRef: accountRef,
+                accountScope: accountScope,
+                runtimeGeneration: appState.runtimeGeneration,
+                client: appState.client
+            )
+        }
+    }
+
+    private func resolvedAuthorDisplayName(for pubkeyHex: String) -> String {
+        if let authorDisplayNameOverride {
+            return authorDisplayNameOverride(pubkeyHex)
+        }
+        return appState.displayName(forAccountIdHex: pubkeyHex)
+    }
+}
+
+/// One public Nostr post preview card inside a chat bubble. Tapping anywhere on
+/// a loaded card opens the native SwiftUI reader; Copy and Retry remain
+/// independent controls.
+struct NostrEventPreviewCard: View {
+    let reference: NostrPublicEventReference
+    let state: NostrPublicEventCardState
+    let isFromMe: Bool
+    let authorDisplayName: (String) -> String
+    let onOpen: (NostrPublicEventCardModel) -> Void
+    let onRetry: () -> Void
+
+    private var foreground: Color {
+        MessageBubblePalette.foreground(isFromMe: isFromMe)
+    }
+
+    private var secondaryForeground: Color {
+        MessageBubblePalette.secondaryForeground(isFromMe: isFromMe)
+    }
+
+    private var cardBackground: Color {
+        foreground.opacity(
+            isFromMe ? MessageBubbleReplyLayout.sentCardOpacity : MessageBubbleReplyLayout.receivedCardOpacity
+        )
+    }
+
+    var body: some View {
+        Group {
+            switch state {
+            case .loaded(let card):
+                loadedBody(card)
+            case .loading:
+                statusBody(
+                    message: L10n.string("Loading Nostr post…"),
+                    systemImage: nil,
+                    showsProgress: true,
+                    showsRetry: false
+                )
+            case .unavailable:
+                statusBody(
+                    message: L10n.string("Post unavailable"),
+                    systemImage: "doc.questionmark",
+                    showsProgress: false,
+                    showsRetry: true
+                )
+            case .deleted:
+                statusBody(
+                    message: L10n.string("Post deleted"),
+                    systemImage: "trash",
+                    showsProgress: false,
+                    showsRetry: false
+                )
+            case .invalid:
+                statusBody(
+                    message: L10n.string("Invalid Nostr reference"),
+                    systemImage: "exclamationmark.triangle",
+                    showsProgress: false,
+                    showsRetry: false
+                )
+            case .failed:
+                statusBody(
+                    message: L10n.string("Couldn't load Nostr post"),
+                    systemImage: "wifi.exclamationmark",
+                    showsProgress: false,
+                    showsRetry: true
+                )
+            }
+        }
+        .background(cardBackground)
+        .clipShape(.rect(cornerRadius: MessageBubbleReplyLayout.cardCornerRadius, style: .continuous))
+    }
+
+    private func loadedBody(_ card: NostrPublicEventCardModel) -> some View {
+        let author = authorDisplayName(card.authorPubkeyHex)
+        let dateLabel = card.displayDate.formatted(date: .abbreviated, time: .omitted)
+
+        return ZStack(alignment: .topTrailing) {
+            Button {
+                onOpen(card)
+            } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 5) {
+                        Image(systemName: card.cardKind.systemImage)
+                            .font(.caption.weight(.semibold))
+                            .accessibilityHidden(true)
+                        Text(verbatim: card.cardKind.localizedLabel)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(secondaryForeground)
+                    .padding(.trailing, 38)
+
+                    Text(verbatim: "\(author) · \(dateLabel)")
+                        .font(.caption)
+                        .foregroundStyle(secondaryForeground)
+                        .lineLimit(1)
+                        .padding(.trailing, 38)
+
+                    if let title = card.title, !title.isEmpty {
+                        TimelineSearchText(title, keepsMatchVisible: true)
+                            .font(.headline)
+                            .foregroundStyle(foreground)
+                            .lineLimit(2)
+                    }
+
+                    if let summary = card.summary, !summary.isEmpty {
+                        TimelineSearchText(summary, keepsMatchVisible: true)
+                            .font(.subheadline)
+                            .foregroundStyle(foreground.opacity(0.84))
+                            .lineLimit(3)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .padding(MessageBubbleReplyLayout.cardOuterInset)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(.rect(cornerRadius: MessageBubbleReplyLayout.cardCornerRadius, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(loadedAccessibilityLabel(card: card, author: author))
+            .accessibilityHint(L10n.string("Opens Nostr post"))
+
+            copyReferenceButton
+        }
+    }
+
+    private func statusBody(
+        message: String,
+        systemImage: String?,
+        showsProgress: Bool,
+        showsRetry: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
+                    if showsProgress {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(foreground)
+                    } else if let systemImage {
+                        Image(systemName: systemImage)
+                            .font(.subheadline)
+                            .foregroundStyle(secondaryForeground)
+                            .accessibilityHidden(true)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: message)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(foreground)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        Text(verbatim: reference.compactLabel)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(secondaryForeground)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                copyReferenceButton
+            }
+
+            if showsRetry {
+                WNButton(
+                    title: "Retry",
+                    systemImage: "arrow.clockwise",
+                    emphasis: .secondary,
+                    size: .compact,
+                    action: onRetry
+                )
+            }
+        }
+        .padding(MessageBubbleReplyLayout.cardOuterInset)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var copyReferenceButton: some View {
+        WNCopyButton(
+            value: reference.authoredReference,
+            accessibilityTitle: L10n.string("Copy reference")
+        ) { copied in
+            WNCopyIcon(copied: copied)
+                .font(.subheadline)
+                .foregroundStyle(secondaryForeground)
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+                .animation(.default, value: copied)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func loadedAccessibilityLabel(
+        card: NostrPublicEventCardModel,
+        author: String
+    ) -> String {
+        var parts = [card.cardKind.localizedLabel]
+        if let title = card.title, !title.isEmpty {
+            parts.append(title)
+        } else if let summary = card.summary, !summary.isEmpty {
+            parts.append(summary)
+        }
+        parts.append(author)
+        return parts.joined(separator: ", ")
+    }
+}
