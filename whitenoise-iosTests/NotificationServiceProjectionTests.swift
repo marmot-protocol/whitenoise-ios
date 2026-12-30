@@ -631,22 +631,44 @@ struct NotificationServiceProjectionTests {
         #expect(ApplicationBadgeCountProjection.count(for: summaries, accounts: accounts) == 3)
     }
 
-    @Test(.marmotRuntimeConcurrencyLimit)
-    func notificationServiceStorageReaderExcludesSignedOutAccountFromBadgeCount() async throws {
-        try await withTestClient { client in
-            try await client.startRuntime()
-            let account = try await client.marmot.createIdentityWithProfile(
-                defaultRelays: client.relayUrls,
-                bootstrapRelays: client.relayUrls
-            ).account
-            try await client.signOut(accountRef: account.label, deleteKeyPackages: false)
+    @Test func notificationServiceStorageReaderExcludesSignedOutAccountFromNonzeroBadgeCount() async {
+        let active = AccountSummaryFfi(
+            label: "active",
+            accountIdHex: "active-id",
+            localSigning: true,
+            signedOut: false,
+            running: true
+        )
+        let signedOut = AccountSummaryFfi(
+            label: "signed-out",
+            accountIdHex: "signed-out-id",
+            localSigning: true,
+            signedOut: true,
+            running: false
+        )
+        let badgeCount = await NotificationServiceStorageReader.applicationBadgeCount(
+            readAccounts: { [active, signedOut] },
+            readSummaries: {
+                [
+                    AccountUnreadFfi(
+                        accountIdHex: active.accountIdHex,
+                        unreadCount: 2,
+                        unreadConversations: 1,
+                        attentionOnlyConversations: 1,
+                        hasUnread: true
+                    ),
+                    AccountUnreadFfi(
+                        accountIdHex: signedOut.accountIdHex,
+                        unreadCount: 9,
+                        unreadConversations: 2,
+                        attentionOnlyConversations: 0,
+                        hasUnread: true
+                    ),
+                ]
+            }
+        )
 
-            let badgeCount = await NotificationServiceStorageReader.applicationBadgeCount(
-                marmot: client.marmot
-            )
-
-            #expect(badgeCount == 0)
-        }
+        #expect(badgeCount == 3)
     }
 
     @Test func noDataCollectionKeepsGenericFallback() {

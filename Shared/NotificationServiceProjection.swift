@@ -125,9 +125,19 @@ nonisolated enum NotificationServiceSettingsReadPolicy {
 /// SQLite read is slow. Only small Sendable values cross back to the extension.
 nonisolated enum NotificationServiceStorageReader {
     static func applicationBadgeCount(marmot: Marmot) async -> Int? {
+        await applicationBadgeCount(
+            readAccounts: { try marmot.listAccounts() },
+            readSummaries: { try marmot.accountUnreadSummary() }
+        )
+    }
+
+    static func applicationBadgeCount(
+        readAccounts: @escaping @Sendable () throws -> [AccountSummaryFfi],
+        readSummaries: @escaping @Sendable () throws -> [AccountUnreadFfi]
+    ) async -> Int? {
         await offMain {
-            guard let accounts = try? marmot.listAccounts(),
-                  let summaries = try? marmot.accountUnreadSummary()
+            guard let accounts = try? readAccounts(),
+                  let summaries = try? readSummaries()
             else { return nil }
             return ApplicationBadgeCountProjection.count(for: summaries, accounts: accounts)
         }

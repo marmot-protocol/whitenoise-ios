@@ -85,12 +85,8 @@ final class AccountUnreadStore {
         }
         var refreshed = AccountUnreadSummaryProjection.byAccountId(summaries, accounts: accounts)
         let knownAccountIds = Set(accounts.filter { !$0.signedOut }.map(\.accountIdHex))
-        let signedOutAccountIds = Set(accounts.filter(\.signedOut).map(\.accountIdHex))
         var nextUnavailable = unavailableAccountIds
-        var nextPersisted = persistedByAccountId
-        for signedOutId in signedOutAccountIds {
-            nextPersisted.removeValue(forKey: signedOutId)
-        }
+        var nextPersisted = persistedByAccountId.filter { knownAccountIds.contains($0.key) }
         for account in accounts {
             let accountIdHex = account.accountIdHex
             guard knownAccountIds.contains(accountIdHex) else { continue }
@@ -123,14 +119,12 @@ final class AccountUnreadStore {
 
     func applyAttention(_ snapshot: AccountAttentionSnapshotFfi, accounts: [AccountSummaryFfi]) {
         let known = Set(accounts.filter { !$0.signedOut }.map(\.accountIdHex))
-        let signedOut = Set(accounts.filter(\.signedOut).map(\.accountIdHex))
         let included = Set(snapshot.accounts.map(\.accountIdHex)).intersection(known)
         var nextByAccountId = byAccountId.filter { included.contains($0.key) }
         var nextUnavailable = unavailableAccountIds.intersection(included)
-        var nextPersisted = persistedByAccountId
-        for signedOutId in signedOut {
-            nextPersisted.removeValue(forKey: signedOutId)
-        }
+        var nextPersisted = accounts.isEmpty
+            ? persistedByAccountId
+            : persistedByAccountId.filter { known.contains($0.key) }
         incrementalRevisionByAccountId = incrementalRevisionByAccountId.filter { included.contains($0.key) }
         for entry in snapshot.accounts where known.contains(entry.accountIdHex) {
             // Even an unavailable update fences an older finite refresh.
@@ -187,7 +181,6 @@ final class AccountUnreadStore {
     /// a refresh fetch fails, so stale signed-out totals don't linger).
     func pruneToCurrentAccounts(_ accounts: [AccountSummaryFfi]) {
         let knownAccountIds = Set(accounts.filter { !$0.signedOut }.map(\.accountIdHex))
-        let signedOutAccountIds = Set(accounts.filter(\.signedOut).map(\.accountIdHex))
         let nextByAccountId = byAccountId.filter { knownAccountIds.contains($0.key) }
         if byAccountId != nextByAccountId {
             byAccountId = nextByAccountId
@@ -196,11 +189,8 @@ final class AccountUnreadStore {
         if unavailableAccountIds != nextUnavailable {
             unavailableAccountIds = nextUnavailable
         }
-        if !signedOutAccountIds.isEmpty {
-            var nextPersisted = persistedByAccountId
-            for signedOutId in signedOutAccountIds {
-                nextPersisted.removeValue(forKey: signedOutId)
-            }
+        if !accounts.isEmpty {
+            let nextPersisted = persistedByAccountId.filter { knownAccountIds.contains($0.key) }
             savePersistedTotalsIfChanged(nextPersisted)
         }
         incrementalRevisionByAccountId = incrementalRevisionByAccountId.filter {
@@ -210,6 +200,9 @@ final class AccountUnreadStore {
 
     func removePersistedTotal(forAccountIdHex accountIdHex: String) {
         guard !accountIdHex.isEmpty else { return }
+        byAccountId.removeValue(forKey: accountIdHex)
+        unavailableAccountIds.remove(accountIdHex)
+        incrementalRevisionByAccountId.removeValue(forKey: accountIdHex)
         var nextPersisted = persistedByAccountId
         nextPersisted.removeValue(forKey: accountIdHex)
         savePersistedTotalsIfChanged(nextPersisted)
@@ -228,7 +221,9 @@ final class AccountUnreadStore {
             return
         }
         let payload = next.mapValues(PersistedAccountUnread.init(summary:))
-        guard let encoded = try? JSONEncoder().encode(payload) else { return }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let encoded = try? encoder.encode(payload) else { return }
         defaults.set(encoded, forKey: Self.persistedTotalsKey)
     }
 

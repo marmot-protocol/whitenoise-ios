@@ -1281,6 +1281,7 @@ final class AppState {
         StickerDefaultPackLedger(defaults: preferenceDefaults).clear(accountRef: accountRef)
         var notifiedAs: (ids: Set<String>, refs: Set<String>) = ([], accountRef.isEmpty ? [] : [accountRef])
         if let accountIdHex, !accountIdHex.isEmpty {
+            accountUnreadStore.removePersistedTotal(forAccountIdHex: accountIdHex)
             ChatMuteStore.clearAll(accountIdHex: accountIdHex, defaults: sharedDefaults)
             profileStore.clearContactNicknames(ownerAccountIdHex: accountIdHex)
             PostLinkChatsNoticeDismissal.clear(accountIdHex: accountIdHex, defaults: preferenceDefaults)

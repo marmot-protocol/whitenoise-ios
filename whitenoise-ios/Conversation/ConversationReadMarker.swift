@@ -749,15 +749,26 @@ final class ConversationReadMarker {
                 let groupIdHex = groupIdHex
                 let messageIdHex = watermark.messageIdHex
                 let stillHasUnread = latestRow?.hasUnread
+                let canReconcile: @MainActor () -> Bool = { [weak appState] in
+                    guard let appState, !appState.blocksAccountWork else { return false }
+                    let accountIdHex = appState.accounts.first(where: { $0.label == accountRef })?.accountIdHex
+                    guard !appState.isAccountUnlinked(accountIdHex: accountIdHex, accountRef: accountRef) else {
+                        return false
+                    }
+                    return appState.runtimeGeneration == startedRuntimeGeneration
+                }
                 // Reconcile Notification Center asynchronously so a slow
-                // listing never delays terminal SQLCipher closure.
-                Task { @MainActor [weak appState] in
-                    guard let appState, !appState.blocksAccountWork else { return }
+                // listing never delays terminal SQLCipher closure, fenced to
+                // the originating runtime generation so a post-resume lookup
+                // cannot wipe newly arrived unread notifications.
+                Task { @MainActor in
+                    guard canReconcile() else { return }
                     await notifications.reconcileDeliveredNotificationsAfterRead(
                         accountRef: accountRef,
                         groupIdHex: groupIdHex,
                         readMessageIdHexes: [messageIdHex],
-                        conversationStillHasUnread: stillHasUnread
+                        conversationStillHasUnread: stillHasUnread,
+                        shouldRemoveDeliveredNotifications: canReconcile
                     )
                 }
                 return true
@@ -767,6 +778,9 @@ final class ConversationReadMarker {
         }
 
         preservePendingWatermarkForRetry(watermark, accountRef: accountRef)
+        if appState.canUseRuntimeForForegroundWork {
+            flushIfNeeded()
+        }
         return false
     }
 
