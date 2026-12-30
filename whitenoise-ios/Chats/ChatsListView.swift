@@ -229,9 +229,12 @@ struct ChatsListView: View {
     }
 
     private func handleSpeechProjectionUpdate(_ update: RuntimeProjectionUpdateFfi) {
-        guard update.accountLabel == conversationSpeech.readingAccountRef,
-              update.update.groupIdHex == conversationSpeech.readingGroupID else { return }
-        Task { await verifyActiveReadingSourceIfNeeded(prunedGroups: [update.update.groupIdHex]) }
+        guard let source = conversationSpeech.readingSource,
+              update.accountLabel == source.accountRef,
+              update.update.groupIdHex == source.groupID else { return }
+        if ReadAloudSourceValidation.shouldRetire(for: update.update.changes, source: source) {
+            conversationSpeech.stopReading()
+        }
     }
 
     private func verifyActiveReadingSourceIfNeeded(prunedGroups: Set<String>) async {
@@ -244,12 +247,13 @@ struct ChatsListView: View {
         guard let status = try? await client.findTimelineMessageStatus(
             accountRef: accountRef,
             groupIdHex: groupID,
-            messageIdHex: source.messageID
+            messageIdHex: source.messageID,
+            anchorTimelineAt: source.timelineAt
         ) else { return }
         let shouldStop: Bool
         switch status {
         case .found(let record):
-            shouldStop = record.plaintext != source.sourceText
+            shouldStop = ReadAloudSourceValidation.shouldRetire(for: record, source: source)
         case .notFound:
             shouldStop = true
         case .inconclusive:

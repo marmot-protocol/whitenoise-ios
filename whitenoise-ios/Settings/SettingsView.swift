@@ -192,7 +192,7 @@ struct SettingsView: View {
             }
         }
         .onChange(of: supportEntry.destination) { previous, _ in
-            if previous != nil { conversationSpeech?.reset() }
+            if previous != nil { conversationSpeech?.resetConversationScopedState() }
             previous?.chatTarget?.performance?.finish(.cancelled, recorder: appState.productAnalytics)
         }
         .alert(SupportChatPresentation.failureTitle, isPresented: $supportEntry.showsFailure) {

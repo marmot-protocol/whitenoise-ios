@@ -3642,9 +3642,16 @@ private struct MessageReplyMediaThumbnail: View {
 /// releases its lease on pause / end-of-playback.
 @MainActor
 private final class ObservableVideoPlaybackAudioSession {
+    nonisolated deinit {
+        if let readAloudObserver {
+            NotificationCenter.default.removeObserver(readAloudObserver)
+        }
+    }
+
     private weak var player: AVPlayer?
     private var statusObservation: NSKeyValueObservation?
     private var lease: VoiceAudioSession.Lease?
+    private nonisolated(unsafe) var readAloudObserver: NSObjectProtocol?
 
     /// Begins observing `player`'s play/pause transitions and syncs the lease to
     /// the current status immediately. Safe to call repeatedly; re-attaching to a
@@ -3656,6 +3663,19 @@ private final class ObservableVideoPlaybackAudioSession {
         }
         stop()
         self.player = player
+        readAloudObserver = NotificationCenter.default.addObserver(
+            forName: .readAloudWillBeginPlayback,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let player = self.player else { return }
+                if player.timeControlStatus != .paused {
+                    player.pause()
+                }
+                self.release()
+            }
+        }
         statusObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] _, _ in
             // Apple does not guarantee KVO callbacks arrive on the main thread,
             // so hop to the MainActor explicitly rather than asserting isolation.
@@ -3675,6 +3695,10 @@ private final class ObservableVideoPlaybackAudioSession {
     /// owning view's teardown points (`onDisappear`, item change, fullscreen
     /// handoff) before the view storage releases this object.
     func stop() {
+        if let readAloudObserver {
+            NotificationCenter.default.removeObserver(readAloudObserver)
+            self.readAloudObserver = nil
+        }
         statusObservation?.invalidate()
         statusObservation = nil
         player = nil

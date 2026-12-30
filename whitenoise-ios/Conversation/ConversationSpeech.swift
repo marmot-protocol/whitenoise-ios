@@ -334,7 +334,8 @@ final class ConversationSpeech: NSObject {
     }
 
     func read(markdown: String, id: String, groupID: String? = nil, accountRef: String? = nil,
-              sourceText: String, expiresAt: UInt64? = nil, onEmpty: @escaping () -> Void) {
+              sourceText: String, expiresAt: UInt64? = nil, timelineAt: UInt64? = nil,
+              onEmpty: @escaping () -> Void) {
         stopReading()
         guard !isMicrophoneActive() else { return }
         if let expiresAt, now().timeIntervalSince1970 >= TimeInterval(expiresAt) { return }
@@ -345,7 +346,8 @@ final class ConversationSpeech: NSObject {
             groupID: groupID,
             accountRef: accountRef,
             sourceText: sourceText,
-            expiresAt: expiresAt
+            expiresAt: expiresAt,
+            timelineAt: timelineAt
         )
         readingState = .preparing
         scheduleExpiryRetirement(sessionID: sessionID, expiresAt: expiresAt)
@@ -420,8 +422,14 @@ final class ConversationSpeech: NSObject {
     }
 
     private func publishNowPlayingMetadata() {
-        guard readingState == .playing || readingState == .paused else { return }
-        remoteControls.update(metadata: .generic(isPlaying: readingState == .playing))
+        guard readingState == .playing || readingState == .paused, !readingChunks.isEmpty else { return }
+        let canNext = readingChunks.indices.contains(currentChunkIndex + 1)
+        let canPrevious = currentChunkIndex > 0
+        remoteControls.update(metadata: .generic(
+            isPlaying: readingState == .playing,
+            canNext: canNext,
+            canPrevious: canPrevious
+        ))
     }
 
     @discardableResult
@@ -430,6 +438,8 @@ final class ConversationSpeech: NSObject {
         if readingState == .playing {
             _ = synthesizer.pause()
         }
+        releaseAudioSession(audioSessionLease)
+        audioSessionLease = nil
         readingState = .paused
         publishNowPlayingMetadata()
         return true
@@ -437,7 +447,7 @@ final class ConversationSpeech: NSObject {
 
     @discardableResult
     func resumeReading(isExternal: Bool = false) -> Bool {
-        guard readingState == .paused, let sessionID = readingSessionID else { return false }
+        guard readingState == .paused, readingSessionID != nil else { return false }
         guard !isSourceExpired else {
             stopReading()
             return false
@@ -469,8 +479,19 @@ final class ConversationSpeech: NSObject {
     }
 
     @discardableResult
-    func nextSentence() -> Bool {
-        guard readingSessionID != nil, readingChunks.indices.contains(currentChunkIndex + 1) else { return false }
+    func nextSentence(isExternal: Bool = false) -> Bool {
+        guard readingSessionID != nil else { return false }
+        guard !isSourceExpired else {
+            stopReading()
+            return false
+        }
+        if isExternal, requiresUnlockForExternalResume() {
+            return false
+        }
+        guard readingChunks.indices.contains(currentChunkIndex + 1) else { return false }
+        if readingState == .playing, isMicrophoneActive() {
+            return false
+        }
         currentChunkToken = nil
         synthesizer.stop()
         currentChunkIndex += 1
@@ -483,8 +504,19 @@ final class ConversationSpeech: NSObject {
     }
 
     @discardableResult
-    func previousSentence() -> Bool {
-        guard readingSessionID != nil, currentChunkIndex > 0 else { return false }
+    func previousSentence(isExternal: Bool = false) -> Bool {
+        guard readingSessionID != nil else { return false }
+        guard !isSourceExpired else {
+            stopReading()
+            return false
+        }
+        if isExternal, requiresUnlockForExternalResume() {
+            return false
+        }
+        guard currentChunkIndex > 0 else { return false }
+        if readingState == .playing, isMicrophoneActive() {
+            return false
+        }
         currentChunkToken = nil
         synthesizer.stop()
         currentChunkIndex -= 1
@@ -515,9 +547,9 @@ final class ConversationSpeech: NSObject {
             stopReading()
             return .success
         case .nextSentence:
-            return nextSentence() ? .success : .commandFailed
+            return nextSentence(isExternal: true) ? .success : .commandFailed
         case .previousSentence:
-            return previousSentence() ? .success : .commandFailed
+            return previousSentence(isExternal: true) ? .success : .commandFailed
         }
     }
 
@@ -530,7 +562,7 @@ final class ConversationSpeech: NSObject {
 
     func handleAudioRouteChange(reason: AVAudioSession.RouteChangeReason) {
         guard reason == .oldDeviceUnavailable else { return }
-        if readingState == .playing {
+        if readingState == .playing || readingState == .preparing {
             pauseReading()
         }
     }
@@ -838,7 +870,7 @@ struct MessageReadingProgress: View {
     let speech: ConversationSpeech
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 12) {
             Button {
                 if speech.readingState == .paused {
                     speech.resumeReading()
@@ -849,7 +881,7 @@ struct MessageReadingProgress: View {
                 Image(systemName: speech.readingState == .paused ? "play.fill" : "pause.fill")
                     .font(.caption.weight(.semibold))
                     .frame(minWidth: 24, minHeight: 24)
-                    .contentShape(Rectangle())
+                    .contentShape(Rectangle().inset(by: -10))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(speech.readingState == .paused ? L10n.string("Resume") : L10n.string("Pause"))
@@ -866,7 +898,7 @@ struct MessageReadingProgress: View {
                 Image(systemName: "stop.fill")
                     .font(.caption.weight(.semibold))
                     .frame(minWidth: 24, minHeight: 24)
-                    .contentShape(Rectangle())
+                    .contentShape(Rectangle().inset(by: -10))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(L10n.string("Stop Reading"))

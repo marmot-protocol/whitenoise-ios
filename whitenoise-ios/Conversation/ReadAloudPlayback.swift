@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import MarmotKit
 import MediaPlayer
 import NaturalLanguage
 
@@ -155,19 +156,50 @@ nonisolated struct ReadAloudSessionSource: Equatable, Sendable {
     let accountRef: String?
     let sourceText: String
     let expiresAt: UInt64?
+    let timelineAt: UInt64?
 
     init(
         messageID: String,
         groupID: String?,
         accountRef: String?,
         sourceText: String,
-        expiresAt: UInt64? = nil
+        expiresAt: UInt64? = nil,
+        timelineAt: UInt64? = nil
     ) {
         self.messageID = messageID
         self.groupID = groupID
         self.accountRef = accountRef
         self.sourceText = sourceText
         self.expiresAt = expiresAt
+        self.timelineAt = timelineAt
+    }
+}
+
+nonisolated enum ReadAloudSourceValidation {
+    static func shouldRetire(for record: TimelineMessageRecordFfi, source: ReadAloudSessionSource) -> Bool {
+        record.deleted || record.invalidationStatus != nil || record.plaintext != source.sourceText
+    }
+
+    static func shouldRetire(for changes: [TimelineMessageChangeFfi], source: ReadAloudSessionSource) -> Bool {
+        for change in changes {
+            switch change {
+            case .remove(let messageIdHex, let reason):
+                if messageIdHex.caseInsensitiveCompare(source.messageID) == .orderedSame {
+                    switch reason {
+                    case .invalidated, .cleared, .pruned:
+                        return true
+                    case .noLongerMatchesQuery:
+                        break
+                    }
+                }
+            case .upsert(_, let message):
+                if message.messageIdHex.caseInsensitiveCompare(source.messageID) == .orderedSame,
+                   shouldRetire(for: message, source: source) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 }
 
@@ -175,14 +207,18 @@ nonisolated struct ReadAloudNowPlayingMetadata: Equatable, Sendable {
     let title: String
     let artist: String
     let isPlaying: Bool
+    let canNext: Bool
+    let canPrevious: Bool
 
     // No duration or elapsed time: sentence progress is not a time, so a fake
     // scale would show a meaningless lock-screen bar.
-    static func generic(isPlaying: Bool) -> Self {
+    static func generic(isPlaying: Bool, canNext: Bool = false, canPrevious: Bool = false) -> Self {
         Self(
             title: L10n.string("Read Aloud"),
             artist: L10n.string("White Noise"),
-            isPlaying: isPlaying
+            isPlaying: isPlaying,
+            canNext: canNext,
+            canPrevious: canPrevious
         )
     }
 }
@@ -310,6 +346,9 @@ final class SystemReadAloudRemoteController: ReadAloudRemoteControlling {
             MPNowPlayingInfoPropertyPlaybackRate: metadata.isPlaying ? 1.0 : 0.0
         ]
         MPNowPlayingInfoCenter.default().playbackState = metadata.isPlaying ? .playing : .paused
+        let center = MPRemoteCommandCenter.shared()
+        center.nextTrackCommand.isEnabled = metadata.canNext
+        center.previousTrackCommand.isEnabled = metadata.canPrevious
     }
 
     func deactivate() {

@@ -143,7 +143,7 @@ struct ReadAloudPlaybackTests {
         #expect(releasedLease)
     }
 
-    @Test func sourceLoadedStateRetiresOnlyWhenRemovedOrEdited() async {
+    @Test func sourceLoadedStateRetiresOnlyWhenRemovedOrEdited() async throws {
         let synth = FakeReadAloudSynthesizer()
         let remote = FakeReadAloudRemoteControls()
         let speech = ConversationSpeech(
@@ -157,7 +157,7 @@ struct ReadAloudPlaybackTests {
         )
         let text = "Keep reading this."
         speech.read(markdown: text, id: "msg-1", groupID: "chat-1", accountRef: "acct-1", sourceText: text) {}
-        try? await eventually { speech.readingState == .playing }
+        try await eventually { speech.readingState == .playing }
 
         // Paged out of the loaded window: the source still exists, so keep reading.
         speech.prune(groupID: "chat-1", currentText: { _ in .notLoaded }, audioMatches: { _, _ in true })
@@ -168,7 +168,7 @@ struct ReadAloudPlaybackTests {
         #expect(speech.readingState == .idle)
     }
 
-    @Test func deletedSourceRetiresReading() async {
+    @Test func deletedSourceRetiresReading() async throws {
         let synth = FakeReadAloudSynthesizer()
         let remote = FakeReadAloudRemoteControls()
         let speech = ConversationSpeech(
@@ -182,7 +182,7 @@ struct ReadAloudPlaybackTests {
         )
         let text = "Soon deleted."
         speech.read(markdown: text, id: "msg-1", groupID: "chat-1", accountRef: "acct-1", sourceText: text) {}
-        try? await eventually { speech.readingState == .playing }
+        try await eventually { speech.readingState == .playing }
 
         speech.prune(groupID: "chat-1", currentText: { _ in .removed }, audioMatches: { _, _ in true })
         #expect(speech.readingState == .idle)
@@ -230,7 +230,7 @@ struct ReadAloudPlaybackTests {
         #expect(speech.handleRemoteCommand(.play, sessionID: firstSessionID) == .noSuchContent)
     }
 
-    @Test func interruptionsRouteDisconnectAccountChangeAndSourceRemovalRetireOrPause() async {
+    @Test func interruptionsRouteDisconnectAccountChangeAndSourceRemovalRetireOrPause() async throws {
         let synth = FakeReadAloudSynthesizer()
         let remote = FakeReadAloudRemoteControls()
         let speech = ConversationSpeech(
@@ -244,7 +244,7 @@ struct ReadAloudPlaybackTests {
         )
 
         speech.read(markdown: "Hello world.", id: "msg-1", groupID: "chat-1", accountRef: "acct-1", sourceText: "Hello world.") {}
-        try? await eventually { speech.readingState == .playing }
+        try await eventually { speech.readingState == .playing }
 
         // Audio interruption pauses and does NOT auto-resume on .ended
         speech.handleAudioInterruption(type: .began)
@@ -310,7 +310,7 @@ struct ReadAloudPlaybackTests {
         #expect(synth.spokenChunks[1].text == "Second sentence.")
     }
 
-    @Test func pauseDuringPreparingPreservesSessionForResume() async {
+    @Test func pauseDuringPreparingPreservesSessionForResume() async throws {
         let synth = FakeReadAloudSynthesizer()
         let remote = FakeReadAloudRemoteControls()
         let speech = ConversationSpeech(
@@ -328,7 +328,7 @@ struct ReadAloudPlaybackTests {
         #expect(speech.pauseReading())
         #expect(speech.readingState == .paused)
 
-        try? await eventually { !speech.readingChunks.isEmpty }
+        try await eventually { !speech.readingChunks.isEmpty }
         #expect(speech.readingState == .paused)
         #expect(synth.spokenChunks.isEmpty)
         #expect(remote.publishedMetadata.last?.isPlaying == false)
@@ -338,7 +338,7 @@ struct ReadAloudPlaybackTests {
         #expect(synth.spokenChunks.count == 1)
     }
 
-    @Test func audioSessionAcquisitionFailureRetiresPlayback() async {
+    @Test func audioSessionAcquisitionFailureRetiresPlayback() async throws {
         enum FakeError: Error { case denied }
         let synth = FakeReadAloudSynthesizer()
         let remote = FakeReadAloudRemoteControls()
@@ -357,13 +357,13 @@ struct ReadAloudPlaybackTests {
         )
 
         speech.read(markdown: "Hello.", id: "msg-1", groupID: "chat-1", accountRef: "acct-1", sourceText: "Hello.") {}
-        try? await eventually { speech.readingState == .idle }
+        try await eventually { speech.readingState == .idle }
         #expect(speech.readingState == .idle)
         #expect(synth.spokenChunks.isEmpty)
 
         shouldFail = false
         speech.read(markdown: "Hello.", id: "msg-2", groupID: "chat-1", accountRef: "acct-1", sourceText: "Hello.") {}
-        try? await eventually { speech.readingState == .playing }
+        try await eventually { speech.readingState == .playing }
         #expect(speech.readingState == .playing)
     }
 
@@ -472,5 +472,143 @@ struct ReadAloudPlaybackTests {
             Issue.record("Expected .inconclusive")
             return
         }
+    }
+
+    @Test func pauseReleasesAudioSessionLeaseAndResumeReacquiresAfterInterruption() async throws {
+        let synth = FakeReadAloudSynthesizer()
+        let remote = FakeReadAloudRemoteControls()
+        var acquireCount = 0
+        var releaseCount = 0
+        let speech = ConversationSpeech(
+            synthesizer: synth,
+            remoteControls: remote,
+            acquireAudioSession: {
+                acquireCount += 1
+                return nil
+            },
+            releaseAudioSession: { _ in
+                releaseCount += 1
+            },
+            requiresUnlockForExternalResume: { false },
+            isMicrophoneActive: { false },
+            notificationCenter: NotificationCenter()
+        )
+
+        speech.read(markdown: "First. Second.", id: "msg-1", groupID: "chat-1", accountRef: "acct-1", sourceText: "First. Second.") {}
+        try await eventually { speech.readingState == .playing }
+        #expect(acquireCount == 1)
+
+        speech.handleAudioInterruption(type: .began)
+        #expect(speech.readingState == .paused)
+        #expect(releaseCount >= 1)
+
+        speech.handleAudioInterruption(type: .ended)
+        #expect(speech.readingState == .paused)
+
+        #expect(speech.resumeReading())
+        #expect(speech.readingState == .playing)
+        #expect(acquireCount == 2)
+    }
+
+    @Test func routeDisconnectionDuringPreparingPausesBeforeSpeechStarts() async throws {
+        let synth = FakeReadAloudSynthesizer()
+        let remote = FakeReadAloudRemoteControls()
+        let speech = ConversationSpeech(
+            synthesizer: synth,
+            remoteControls: remote,
+            acquireAudioSession: { nil },
+            releaseAudioSession: { _ in },
+            requiresUnlockForExternalResume: { false },
+            isMicrophoneActive: { false },
+            notificationCenter: NotificationCenter()
+        )
+
+        speech.read(markdown: "Do not blast through speaker.", id: "msg-1", groupID: "chat-1", accountRef: "acct-1",
+                    sourceText: "Do not blast through speaker.") {}
+        #expect(speech.readingState == .preparing)
+        speech.handleAudioRouteChange(reason: .oldDeviceUnavailable)
+        #expect(speech.readingState == .paused)
+
+        try await eventually { !speech.readingChunks.isEmpty }
+        #expect(speech.readingState == .paused)
+        #expect(synth.spokenChunks.isEmpty)
+    }
+
+    @Test func lockScreenSentenceSkipObeysAppLockExpiryAndBoundaryMetadata() async throws {
+        let synth = FakeReadAloudSynthesizer()
+        let remote = FakeReadAloudRemoteControls()
+        var locked = true
+        var currentTime = Date(timeIntervalSince1970: 1000)
+        let speech = ConversationSpeech(
+            synthesizer: synth,
+            remoteControls: remote,
+            acquireAudioSession: { nil },
+            releaseAudioSession: { _ in },
+            requiresUnlockForExternalResume: { locked },
+            isMicrophoneActive: { false },
+            now: { currentTime },
+            notificationCenter: NotificationCenter()
+        )
+
+        speech.read(markdown: "One. Two.", id: "msg-1", groupID: "chat-1", accountRef: "acct-1",
+                    sourceText: "One. Two.", expiresAt: 1010) {}
+        try await eventually { speech.readingState == .playing }
+        let sessionID = try #require(speech.readingSessionID)
+
+        let startMetadata = try #require(remote.publishedMetadata.last)
+        #expect(startMetadata.canNext)
+        #expect(!startMetadata.canPrevious)
+
+        // Blocked while App Lock requires unlock
+        #expect(speech.handleRemoteCommand(.nextSentence, sessionID: sessionID) == .commandFailed)
+        #expect(speech.currentChunkIndex == 0)
+
+        // Allowed once unlocked
+        locked = false
+        #expect(speech.handleRemoteCommand(.nextSentence, sessionID: sessionID) == .success)
+        #expect(speech.currentChunkIndex == 1)
+        let endMetadata = try #require(remote.publishedMetadata.last)
+        #expect(!endMetadata.canNext)
+        #expect(endMetadata.canPrevious)
+
+        // Retires if source expired while paused
+        #expect(speech.pauseReading())
+        currentTime = Date(timeIntervalSince1970: 1011)
+        #expect(speech.handleRemoteCommand(.previousSentence, sessionID: sessionID) == .commandFailed)
+        #expect(speech.readingState == .idle)
+    }
+
+    @Test func sourceValidationRetiresOnDeletedInvalidatedEditedOrRemovedProjection() {
+        let source = ReadAloudSessionSource(messageID: "msg-1", groupID: "chat-1", accountRef: "acct-1", sourceText: "Hello")
+
+        let intact = timelineRecord(messageIdHex: "msg-1", plaintext: "Hello", timelineAt: 1)
+        #expect(!ReadAloudSourceValidation.shouldRetire(for: intact, source: source))
+
+        let deleted = timelineRecord(messageIdHex: "msg-1", plaintext: "Hello", timelineAt: 1, deleted: true)
+        #expect(ReadAloudSourceValidation.shouldRetire(for: deleted, source: source))
+
+        let invalidated = timelineRecord(messageIdHex: "msg-1", plaintext: "Hello", timelineAt: 1, invalidationStatus: "revoked")
+        #expect(ReadAloudSourceValidation.shouldRetire(for: invalidated, source: source))
+
+        let edited = timelineRecord(messageIdHex: "msg-1", plaintext: "Edited", timelineAt: 1)
+        #expect(ReadAloudSourceValidation.shouldRetire(for: edited, source: source))
+
+        let unrelatedDeleted = timelineRecord(messageIdHex: "msg-other", plaintext: "Hello", timelineAt: 2, deleted: true)
+        #expect(!ReadAloudSourceValidation.shouldRetire(
+            for: [.upsert(trigger: .messageDeleted, message: unrelatedDeleted)],
+            source: source
+        ))
+        #expect(ReadAloudSourceValidation.shouldRetire(
+            for: [.upsert(trigger: .messageDeleted, message: deleted)],
+            source: source
+        ))
+        #expect(ReadAloudSourceValidation.shouldRetire(
+            for: [.remove(messageIdHex: "msg-1", reason: .pruned)],
+            source: source
+        ))
+        #expect(!ReadAloudSourceValidation.shouldRetire(
+            for: [.remove(messageIdHex: "msg-1", reason: .noLongerMatchesQuery)],
+            source: source
+        ))
     }
 }

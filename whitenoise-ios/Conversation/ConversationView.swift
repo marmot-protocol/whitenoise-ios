@@ -4716,7 +4716,7 @@ struct ConversationView: View {
         case .read:
             speech.read(markdown: model.copyBody(of: current), id: id, groupID: chat.groupIdHex,
                         accountRef: appState.activeAccountRef, sourceText: current.plaintext,
-                        expiresAt: current.retentionExpiresAt) {
+                        expiresAt: current.retentionExpiresAt, timelineAt: current.recordedAt) {
                 appState.present(.warning(L10n.string("This message has no text to read aloud.")))
             }
         case .pause: _ = speech.pauseReading()

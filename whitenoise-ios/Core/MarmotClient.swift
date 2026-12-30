@@ -588,10 +588,35 @@ nonisolated final class MarmotClient: Sendable {
         accountRef: String,
         groupIdHex: String,
         messageIdHex: String,
+        anchorTimelineAt: UInt64? = nil,
         pageSize: UInt32 = 100,
         maxPages: Int = 5
     ) async throws -> TimelineMessageLookupResult {
-        try Self.findTimelineMessageStatus(
+        if let anchorTimelineAt {
+            let pointPage = try marmot.timelineMessages(
+                accountRef: accountRef,
+                query: TimelineMessageQueryFfi(
+                    groupIdHex: groupIdHex,
+                    search: nil,
+                    sender: nil,
+                    since: anchorTimelineAt,
+                    until: anchorTimelineAt,
+                    cursorGroupId: nil,
+                    before: nil,
+                    beforeMessageId: nil,
+                    after: nil,
+                    afterMessageId: nil,
+                    limit: pageSize
+                )
+            )
+            let targetId = messageIdHex.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let match = pointPage.messages.reversed().first(where: {
+                $0.messageIdHex.caseInsensitiveCompare(targetId) == .orderedSame
+            }) {
+                return .found(match)
+            }
+        }
+        return try Self.findTimelineMessageStatus(
             messageIdHex: messageIdHex,
             pageSize: pageSize,
             maxPages: maxPages
