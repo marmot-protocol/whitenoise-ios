@@ -991,8 +991,15 @@ final class AppState {
         if account.signedOut {
             do {
                 let activationClient = try currentMarmotClient()
-                _ = try await activationClient.signInAccount(accountRef: accountRef)
-                accountMembershipRevision &+= 1
+                let signedInAccount = try await activationClient.signInAccount(accountRef: accountRef)
+                if client === activationClient, !blocksAccountWork {
+                    if let index = accountStore.accounts.firstIndex(where: { $0.label == accountRef }) {
+                        accountStore.accounts[index] = signedInAccount
+                    } else {
+                        accountStore.accounts.append(signedInAccount)
+                    }
+                    accountMembershipRevision &+= 1
+                }
                 try await refreshAccounts()
             } catch {
                 recordSwitch(error is CancellationError ? .cancelled : .failure)

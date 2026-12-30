@@ -2744,4 +2744,106 @@ extension DeviceLinkStoreTests {
             #expect(appState.canConsumePendingDevicesRoute(restoredPrimary))
         }
     }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func sequentialTwoProfileSignInPreservesFirstProfileEligibilityWhenSecondRefreshFails() async throws {
+        enum RefreshFailure: Error { case transient }
+
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Two-profile sign-in ordering test hung", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let relays = ["wss://relay.invalid.test"]
+            let primary = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: relays,
+                bootstrapRelays: relays
+            ).account
+            let secondarySnapshot = try await client.marmot.beginOnboarding(
+                nsec: TestKeys.randomNsec(),
+                options: AccountSetupOptions.importOptions(runtimeRelays: relays)
+            )
+            let secondary = try #require(
+                try await client.listAccounts().first { $0.accountIdHex == secondarySnapshot.accountIdHex }
+            )
+            _ = try await client.signOut(accountRef: primary.label, deleteKeyPackages: false)
+            _ = try await client.signOut(accountRef: secondary.label, deleteKeyPackages: false)
+            let signedOutAccounts = try await client.listAccounts()
+            #expect(signedOutAccounts.first(where: { $0.accountIdHex == primary.accountIdHex })?.signedOut == true)
+            #expect(signedOutAccounts.first(where: { $0.accountIdHex == secondary.accountIdHex })?.signedOut == true)
+
+            let firstRefreshPaused = TestLatch()
+            let releaseFirstRefresh = TestLatch()
+            defer { releaseFirstRefresh.signal() }
+            let listCalls = Mutex(0)
+
+            let notifications = AppNotifications.test(
+                localNotificationsEnabledProvider: { _ in true }
+            )
+            let appState = AppState.test(
+                client: client,
+                notifications: notifications,
+                accountRefreshReads: AccountRefreshReads(
+                    listAccounts: { refreshClient in
+                        let call = listCalls.withLock { count -> Int in
+                            count += 1
+                            return count
+                        }
+                        if call == 2 {
+                            throw RefreshFailure.transient
+                        }
+                        return try await refreshClient.listAccounts()
+                    },
+                    onboardingSnapshot: { _, accountIdHex in
+                        if accountIdHex == primary.accountIdHex,
+                           listCalls.withLock({ $0 == 1 }) {
+                            firstRefreshPaused.signal()
+                            await releaseFirstRefresh.hold()
+                        }
+                        return nil
+                    }
+                )
+            )
+            notifications.configure(appState: appState)
+            appState.setAppSceneActive(true)
+            appState.setPhase(.ready)
+            appState.accountStore.accounts = signedOutAccounts
+            appState.activeAccountRef = nil
+
+            // 1. Start signing in `primary`; pause its refresh in onboarding reads.
+            let firstSignIn = Task { @MainActor in
+                await appState.activateAccount(primary.label)
+            }
+            try await firstRefreshPaused.wait()
+
+            // 2. While `primary`'s refresh is paused, sign in `secondary` whose
+            //    refresh throws after bumping `accountMembershipRevision`.
+            await appState.activateAccount(secondary.label)
+
+            // 3. Release `primary`'s superseded refresh: `primary` must still be
+            //    marked signed-in, selected, and eligible for device security alerts.
+            releaseFirstRefresh.signal()
+            await firstSignIn.value
+
+            #expect(appState.accounts.first(where: { $0.accountIdHex == primary.accountIdHex })?.signedOut == false)
+            #expect(appState.accounts.first(where: { $0.accountIdHex == secondary.accountIdHex })?.signedOut == false)
+            #expect(appState.activeAccountRef == primary.label)
+
+            let primaryAlert = LocalNotificationProjection.makeDeviceSecurityPresentation(
+                accountIdHex: primary.accountIdHex,
+                accountRef: primary.label,
+                kind: .compromise,
+                previewMode: .senderAndMessage
+            )
+            #expect(await notifications.presentationOptions(for: primaryAlert.userInfo) == [.banner, .list, .sound])
+            let primaryRoute = LocalDevicesNotificationRoute(
+                accountIdHex: primary.accountIdHex,
+                accountRef: primary.label,
+                kind: .compromise
+            )
+            appState.presentDevices(route: primaryRoute)
+            let pending = try #require(appState.navigation.pendingDevicesRoute)
+            #expect(pending.accountIdHex == primary.accountIdHex)
+            #expect(appState.canConsumePendingDevicesRoute(pending))
+        }
+    }
 }
