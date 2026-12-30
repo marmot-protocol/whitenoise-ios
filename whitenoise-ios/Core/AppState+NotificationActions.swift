@@ -185,6 +185,8 @@ extension AppState {
     private struct NotificationActionReadCleanup {
         let messageIdHex: String
         let conversationStillHasUnread: Bool?
+        let readCommittedAt: Date
+        let expectedMessageArrivalGeneration: UInt64
     }
 
     private enum NotificationReactionPostAction {
@@ -205,27 +207,30 @@ extension AppState {
         notifications.removeDeliveredNotification(identifier: route.notificationKey)
         guard let readCleanup else { return }
         let notifications = notifications
-        Task { @MainActor [weak self] in
-            guard let self, !self.blocksAccountWork else { return }
+        let canReconcile: @MainActor () -> Bool = { [weak self] in
+            guard let self, !self.blocksAccountWork else { return false }
+            let resolvedAccountIdHex = accountIdHex
+                ?? self.accounts.first(where: { $0.label == route.accountRef })?.accountIdHex
+            guard !self.isAccountUnlinked(
+                accountIdHex: resolvedAccountIdHex,
+                accountRef: route.accountRef
+            ) else { return false }
+            return self.notifications.conversationCleanupGeneration(
+                accountIdHex: resolvedAccountIdHex,
+                accountRef: route.accountRef,
+                groupIdHex: route.groupIdHex
+            ) == expectedConversationCleanupGeneration
+        }
+        Task { @MainActor in
+            guard canReconcile() else { return }
             await notifications.reconcileDeliveredNotificationsAfterRead(
                 accountRef: route.accountRef,
                 groupIdHex: route.groupIdHex,
                 readMessageIdHexes: [readCleanup.messageIdHex],
                 conversationStillHasUnread: readCleanup.conversationStillHasUnread,
-                shouldRemoveDeliveredNotifications: { [weak self] in
-                    guard let self, !self.blocksAccountWork else { return false }
-                    let resolvedAccountIdHex = accountIdHex
-                        ?? self.accounts.first(where: { $0.label == route.accountRef })?.accountIdHex
-                    guard !self.isAccountUnlinked(
-                        accountIdHex: resolvedAccountIdHex,
-                        accountRef: route.accountRef
-                    ) else { return false }
-                    return self.notifications.conversationCleanupGeneration(
-                        accountIdHex: resolvedAccountIdHex,
-                        accountRef: route.accountRef,
-                        groupIdHex: route.groupIdHex
-                    ) == expectedConversationCleanupGeneration
-                }
+                deliveredAtOrBefore: readCleanup.readCommittedAt,
+                expectedMessageArrivalGeneration: readCleanup.expectedMessageArrivalGeneration,
+                shouldRemoveDeliveredNotifications: canReconcile
             )
         }
     }
@@ -238,6 +243,7 @@ extension AppState {
     ) {
         notifications.removeDeliveredNotification(identifier: route.notificationKey)
         let notifications = notifications
+        let rejectedAccountsRevision = accountStore.accountsRevision
         Task { @MainActor [weak self] in
             guard let self, !self.blocksAccountWork else { return }
             await notifications.removeNotifications(
@@ -245,8 +251,13 @@ extension AppState {
                 accountRefs: accountRefs,
                 shouldRemoveNotifications: { [weak self] in
                     guard let self, !self.blocksAccountWork else { return false }
-                    // A late stalled listing must not wipe notifications if one
-                    // of the rejected profiles has since become eligible again.
+                    // Only a genuine account-list refresh/reactivation after
+                    // rejection can veto the sweep; a stale pre-suspension
+                    // cache entry must never suppress cleanup of an unlinked or
+                    // signed-out profile discovered by an ephemeral runtime.
+                    guard self.accountStore.accountsRevision != rejectedAccountsRevision else {
+                        return true
+                    }
                     let anyTargetNowEligible = self.accounts.contains { account in
                         guard NotificationReactionEligibility.isAccountEligible(account),
                               !self.isAccountUnlinked(
@@ -326,7 +337,12 @@ extension AppState {
                     if results.contains(where: \.succeeded) {
                         readCleanup = NotificationActionReadCleanup(
                             messageIdHex: messageIdHex,
-                            conversationStillHasUnread: results.compactMap(\.row).last?.hasUnread
+                            conversationStillHasUnread: results.compactMap(\.row).last?.hasUnread,
+                            readCommittedAt: Date(timeIntervalSince1970: TimeInterval(wallClockSeconds())),
+                            expectedMessageArrivalGeneration: self.notifications.messageNotificationArrivalGeneration(
+                                accountRef: route.accountRef,
+                                groupIdHex: route.groupIdHex
+                            )
                         )
                     }
                 }
@@ -466,7 +482,12 @@ extension AppState {
                     postAction = .published(
                         readCleanup: NotificationActionReadCleanup(
                             messageIdHex: messageIdHex,
-                            conversationStillHasUnread: results.compactMap(\.row).last?.hasUnread
+                            conversationStillHasUnread: results.compactMap(\.row).last?.hasUnread,
+                            readCommittedAt: Date(timeIntervalSince1970: TimeInterval(wallClockSeconds())),
+                            expectedMessageArrivalGeneration: self.notifications.messageNotificationArrivalGeneration(
+                                accountRef: route.accountRef,
+                                groupIdHex: route.groupIdHex
+                            )
                         )
                     )
                 }
@@ -523,7 +544,12 @@ extension AppState {
                 markSucceeded()
                 readCleanup = NotificationActionReadCleanup(
                     messageIdHex: messageIdHex,
-                    conversationStillHasUnread: results.compactMap(\.row).last?.hasUnread
+                    conversationStillHasUnread: results.compactMap(\.row).last?.hasUnread,
+                    readCommittedAt: Date(timeIntervalSince1970: TimeInterval(wallClockSeconds())),
+                    expectedMessageArrivalGeneration: self.notifications.messageNotificationArrivalGeneration(
+                        accountRef: route.accountRef,
+                        groupIdHex: route.groupIdHex
+                    )
                 )
                 await self.refreshAccountUnreadSummaries(using: client, awaitBadgeWrite: false)
             }

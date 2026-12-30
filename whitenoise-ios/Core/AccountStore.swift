@@ -23,8 +23,19 @@ final class AccountStore {
     /// Runs on every change of the active account, signing out included.
     @ObservationIgnored var activeAccountDidChange: (() -> Void)?
 
+    /// Monotonic counter incremented whenever `accounts` changes so deferred
+    /// post-action cleanup can distinguish stale cached entries from a genuine
+    /// account refresh or reactivation.
+    @ObservationIgnored private(set) var accountsRevision: UInt64 = 0
+
     /// All accounts known to marmot-app, refreshed after every account-changing call.
-    var accounts: [AccountSummaryFfi] = []
+    var accounts: [AccountSummaryFfi] = [] {
+        didSet {
+            if accounts != oldValue {
+                accountsRevision &+= 1
+            }
+        }
+    }
 
     /// The account whose chats / messages are currently displayed.
     /// `nil` during onboarding or while choosing a profile. Restored from and

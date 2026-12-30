@@ -69,6 +69,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     @ObservationIgnored private var conversationCleanupEpoch: UInt64 = 0
     @ObservationIgnored private var conversationCleanupEpochsByKey: [String: UInt64] = [:]
     @ObservationIgnored private var latestAdmittedCleanupGenerationByIdentifier: [String: UInt64] = [:]
+    @ObservationIgnored private var messageNotificationArrivalGenerationByConversation: [String: UInt64] = [:]
 
     private(set) var apnsTokenHex: String?
     private(set) var lastRegistrationError: String?
@@ -530,6 +531,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         )
         var trigger: UNNotificationTrigger?
         if update.trigger == .newMessage {
+            recordMessageNotificationArrival(accountRef: update.accountRef, groupIdHex: update.groupIdHex)
             let plan = foregroundBatches.schedule(
                 presentation,
                 now: notificationClock(),
@@ -1114,6 +1116,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         accountRefs: Set<String> = [],
         shouldRemoveNotifications: @MainActor () -> Bool = { true }
     ) async {
+        guard !Task.isCancelled, shouldRemoveNotifications() else { return }
         for accountRef in accountRefs {
             cancelForegroundBatches(accountRef: accountRef)
         }
@@ -1201,6 +1204,21 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         )
     }
 
+    func messageNotificationArrivalGeneration(accountRef: String, groupIdHex: String) -> UInt64 {
+        messageNotificationArrivalGenerationByConversation[
+            messageArrivalKey(accountRef: accountRef, groupIdHex: groupIdHex)
+        ] ?? 0
+    }
+
+    private func recordMessageNotificationArrival(accountRef: String, groupIdHex: String) {
+        let key = messageArrivalKey(accountRef: accountRef, groupIdHex: groupIdHex)
+        messageNotificationArrivalGenerationByConversation[key, default: 0] &+= 1
+    }
+
+    private func messageArrivalKey(accountRef: String, groupIdHex: String) -> String {
+        "\(accountRef)\u{0}\(groupIdHex.lowercased())"
+    }
+
     /// Reconciles Notification Center only after MDK confirms a read-marker
     /// mutation. A fully read chat sheds its whole delivered message stack;
     /// a partially read chat sheds only notifications for the messages that
@@ -1210,20 +1228,30 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         groupIdHex: String,
         readMessageIdHexes: Set<String>,
         conversationStillHasUnread: Bool?,
+        deliveredAtOrBefore: Date? = nil,
+        expectedMessageArrivalGeneration: UInt64? = nil,
         shouldRemoveDeliveredNotifications: @MainActor () -> Bool = { true }
     ) async {
-        guard !readMessageIdHexes.isEmpty else { return }
+        guard !readMessageIdHexes.isEmpty, shouldRemoveDeliveredNotifications() else { return }
+        let noNewerForegroundMessageBeforeList = expectedMessageArrivalGeneration == nil
+            || messageNotificationArrivalGeneration(accountRef: accountRef, groupIdHex: groupIdHex)
+                == expectedMessageArrivalGeneration
+        let clearAllPending = conversationStillHasUnread == false && noNewerForegroundMessageBeforeList
         let pending = foregroundBatches.cancel(account: accountRef, group: groupIdHex,
-            readMessages: conversationStillHasUnread == false ? nil : readMessageIdHexes)
+            readMessages: clearAllPending ? nil : readMessageIdHexes)
         removePendingNotificationRequests(withIdentifiers: pending)
         let descriptors = await deliveredNotificationDescriptors()
         guard shouldRemoveDeliveredNotifications() else { return }
+        let noNewerForegroundMessageAfterList = expectedMessageArrivalGeneration == nil
+            || messageNotificationArrivalGeneration(accountRef: accountRef, groupIdHex: groupIdHex)
+                == expectedMessageArrivalGeneration
         let identifiers = DeliveredNotificationReadCleanupPolicy.identifiersToRemove(
             from: descriptors,
             accountRef: accountRef,
             groupIdHex: groupIdHex,
             readMessageIdHexes: readMessageIdHexes,
-            removeEntireConversation: conversationStillHasUnread == false
+            removeEntireConversation: conversationStillHasUnread == false && noNewerForegroundMessageAfterList,
+            deliveredAtOrBefore: deliveredAtOrBefore
         )
         removeDeliveredNotifications(withIdentifiers: identifiers)
     }
@@ -1249,7 +1277,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         }
         return await withCheckedContinuation { continuation in
             center.getPendingNotificationRequests { requests in
-                continuation.resume(returning: requests.map(DeliveredNotificationDescriptor.init(request:)))
+                continuation.resume(returning: requests.map { DeliveredNotificationDescriptor(request: $0) })
             }
         }
     }
@@ -1261,7 +1289,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         return await withCheckedContinuation { continuation in
             center.getDeliveredNotifications { notifications in
                 continuation.resume(
-                    returning: notifications.map { DeliveredNotificationDescriptor(request: $0.request) }
+                    returning: notifications.map(DeliveredNotificationDescriptor.init(notification:))
                 )
             }
         }
@@ -1279,6 +1307,7 @@ nonisolated struct DeliveredNotificationDescriptor: Equatable, Sendable {
     let accountRef: String?
     let isAggregateOverflowSummary: Bool
     let conversationCleanupStamp: ConversationCleanupStamp?
+    let deliveredDate: Date?
 
     init(
         identifier: String,
@@ -1288,7 +1317,8 @@ nonisolated struct DeliveredNotificationDescriptor: Equatable, Sendable {
         accountIdHex: String? = nil,
         accountRef: String? = nil,
         isAggregateOverflowSummary: Bool = false,
-        conversationCleanupStamp: ConversationCleanupStamp? = nil
+        conversationCleanupStamp: ConversationCleanupStamp? = nil,
+        deliveredDate: Date? = nil
     ) {
         self.identifier = identifier
         self.route = route
@@ -1298,9 +1328,14 @@ nonisolated struct DeliveredNotificationDescriptor: Equatable, Sendable {
         self.accountRef = accountRef ?? route?.accountRef
         self.isAggregateOverflowSummary = isAggregateOverflowSummary
         self.conversationCleanupStamp = conversationCleanupStamp
+        self.deliveredDate = deliveredDate
     }
 
     init(request: UNNotificationRequest) {
+        self.init(request: request, deliveredDate: nil)
+    }
+
+    init(request: UNNotificationRequest, deliveredDate: Date?) {
         let content = request.content
         let route = LocalNotificationProjection.route(from: content.userInfo)
         self.init(
@@ -1311,8 +1346,13 @@ nonisolated struct DeliveredNotificationDescriptor: Equatable, Sendable {
             accountIdHex: LocalNotificationProjection.accountIdHex(from: content.userInfo),
             accountRef: content.userInfo[LocalNotificationProjection.accountRefKey] as? String,
             isAggregateOverflowSummary: LocalNotificationProjection.isAggregateOverflowSummary(from: content.userInfo),
-            conversationCleanupStamp: LocalNotificationProjection.conversationCleanupStamp(from: content.userInfo)
+            conversationCleanupStamp: LocalNotificationProjection.conversationCleanupStamp(from: content.userInfo),
+            deliveredDate: deliveredDate
         )
+    }
+
+    init(notification: UNNotification) {
+        self.init(request: notification.request, deliveredDate: notification.date)
     }
 }
 
@@ -1426,7 +1466,8 @@ nonisolated enum DeliveredNotificationReadCleanupPolicy {
         accountRef: String,
         groupIdHex: String,
         readMessageIdHexes: Set<String>,
-        removeEntireConversation: Bool
+        removeEntireConversation: Bool,
+        deliveredAtOrBefore: Date? = nil
     ) -> [String] {
         notifications.compactMap { notification in
             guard notification.isMessageNotification,
@@ -1436,6 +1477,14 @@ nonisolated enum DeliveredNotificationReadCleanupPolicy {
                   route.groupIdHex == groupIdHex
             else { return nil }
             if removeEntireConversation {
+                if let cutoff = deliveredAtOrBefore,
+                   let deliveredDate = notification.deliveredDate,
+                   deliveredDate > cutoff {
+                    guard let messageIdHex = route.messageIdHex,
+                          readMessageIdHexes.contains(messageIdHex)
+                    else { return nil }
+                    return notification.identifier
+                }
                 return notification.identifier
             }
             guard let messageIdHex = route.messageIdHex,
