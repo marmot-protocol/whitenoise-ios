@@ -134,7 +134,7 @@ extension MarkdownDisplayBlock {
 }
 
 struct MarkdownDisplayListItem: Equatable {
-    enum Marker: Equatable {
+    nonisolated enum Marker: Equatable, Hashable, Sendable {
         case bullet
         case ordered(label: String)
         case task(done: Bool)

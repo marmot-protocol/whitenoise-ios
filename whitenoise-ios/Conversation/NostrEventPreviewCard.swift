@@ -33,10 +33,11 @@ struct NostrEventPreviewCardsSection: View {
 
     private var taskKey: String {
         let refs = references.map(\.stableId).joined(separator: ",")
-        return "\(isTimelineRowVisible)|\(accountRef)|\(accountScope)|\(appState.runtimeGeneration)|\(refs)"
+        return "\(isTimelineRowVisible)|\(accountRef)|\(accountScope)|\(appState.runtimeGeneration)|\(resolvedStore.evictionRevision)|\(refs)"
     }
 
     var body: some View {
+        let _ = appState.markdownTimestampClock.formatGeneration
         VStack(alignment: .leading, spacing: 6) {
             ForEach(references) { reference in
                 let state = resolvedStore.state(for: reference, accountScope: accountScope)
@@ -98,9 +99,17 @@ struct NostrEventPreviewCard: View {
     let reference: NostrPublicEventReference
     let state: NostrPublicEventCardState
     let isFromMe: Bool
+    var locale: Locale = AppLanguage.currentLocale
     let authorDisplayName: (String) -> String
     let onOpen: (NostrPublicEventCardModel) -> Void
     let onRetry: () -> Void
+
+    nonisolated static func formattedCardDate(
+        _ date: Date,
+        locale: Locale = AppLanguage.currentLocale
+    ) -> String {
+        date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted).locale(locale))
+    }
 
     private var foreground: Color {
         MessageBubblePalette.foreground(isFromMe: isFromMe)
@@ -164,7 +173,7 @@ struct NostrEventPreviewCard: View {
 
     private func loadedBody(_ card: NostrPublicEventCardModel) -> some View {
         let author = authorDisplayName(card.authorPubkeyHex)
-        let dateLabel = card.displayDate.formatted(date: .abbreviated, time: .omitted)
+        let dateLabel = Self.formattedCardDate(card.displayDate, locale: locale)
 
         return ZStack(alignment: .topTrailing) {
             Button {

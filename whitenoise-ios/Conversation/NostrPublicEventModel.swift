@@ -303,21 +303,29 @@ nonisolated enum NostrPublicEventCardState: Equatable, Sendable {
 
 // MARK: - Inline Reader Document Model
 
+nonisolated enum NostrReaderImageContainer: Equatable, Hashable, Sendable {
+    case none
+    case blockQuote(depth: Int)
+    case listItem(depth: Int, marker: MarkdownDisplayListItem.Marker? = nil)
+}
+
 nonisolated struct NostrReaderImageItem: Identifiable, Equatable, Hashable, Sendable {
     let id: String
     let url: URL
     let altText: String?
     let isCover: Bool
+    var container: NostrReaderImageContainer = .none
+    var linkURL: URL?
 }
 
 enum NostrEventReaderItem: Identifiable, Equatable {
-    case markdown(id: String, blocks: [MarkdownDisplayBlock])
+    case markdown(id: String, blocks: [MarkdownDisplayBlock], quoteDepth: Int = 0, listIndentDepth: Int = 0)
     case image(NostrReaderImageItem)
     case plainText(id: String, text: String)
 
     var id: String {
         switch self {
-        case .markdown(let id, _): id
+        case .markdown(let id, _, _, _): id
         case .image(let item): item.id
         case .plainText(let id, _): id
         }
@@ -325,8 +333,10 @@ enum NostrEventReaderItem: Identifiable, Equatable {
 }
 
 /// Native reader document that preserves every inline image at its exact
-/// authored position alongside prose, shows a separate cover image once when
-/// present, and preserves MDK link-safety verdicts for ordinary web links.
+/// authored position alongside prose (including inside links, emphasis,
+/// headings, block quotes, lists, details, and tables), preserves list markers
+/// and task states, displays a separate cover image once when present, and
+/// tracks MDK link-safety verdicts and relative timestamps.
 struct NostrEventReaderDocument: Equatable {
     static let maxReaderImages = 32
     static let maxReaderCharacters = 100_000
@@ -336,18 +346,23 @@ struct NostrEventReaderDocument: Equatable {
     let items: [NostrEventReaderItem]
     let imageItems: [NostrReaderImageItem]
     let linkVerdicts: [URL: MarkdownLinkVerdictFfi]
+    let timestamps: MarkdownTimestampUsage
 
     static func build(
         for card: NostrPublicEventCardModel,
         document: MarkdownDocumentFfi?,
-        mentionDisplayName: MarkdownMentionResolver? = nil
+        mentionDisplayName: MarkdownMentionResolver? = nil,
+        timestampContext: MarkdownTimestampRenderContext? = nil
     ) -> NostrEventReaderDocument {
-        var builder = Builder(mentionDisplayName: mentionDisplayName)
+        var builder = Builder(
+            mentionDisplayName: mentionDisplayName,
+            timestampContext: timestampContext
+        )
         let verdicts = document.map(MarkdownMessageBuilder.linkVerdicts(in:)) ?? [:]
 
         if let document, !document.blocks.isEmpty {
-            builder.walkBlocks(document.blocks, depth: 0)
-            builder.flushPendingBlocks()
+            builder.walkBlocks(document.blocks, depth: 0, quoteDepth: 0, listIndentDepth: 0)
+            builder.flushPendingBlocks(quoteDepth: 0, listIndentDepth: 0)
         } else if !card.readerBody.isEmpty {
             builder.appendPlainText(card.readerBody)
         }
@@ -388,122 +403,497 @@ struct NostrEventReaderDocument: Equatable {
         return NostrEventReaderDocument(
             items: finalItems,
             imageItems: finalImages,
-            linkVerdicts: verdicts
+            linkVerdicts: verdicts,
+            timestamps: builder.timestamps
         )
+    }
+
+    private struct PromotedImage {
+        let url: URL
+        let altText: String?
+        let linkURL: URL?
+    }
+
+    private enum InlineSegment {
+        case inlines([MarkdownInlineFfi])
+        case image(PromotedImage)
     }
 
     private struct Builder {
         let mentionDisplayName: MarkdownMentionResolver?
+        let timestampContext: MarkdownTimestampRenderContext?
         var items: [NostrEventReaderItem] = []
         var images: [NostrReaderImageItem] = []
         var emittedImageURLs: Set<String> = []
+        var timestamps = MarkdownTimestampUsage()
         private var pendingBlocks: [MarkdownBlockFfi] = []
         private var nextMarkdownIndex = 0
         private var nextPlainIndex = 0
 
-        mutating func walkBlocks(_ blocks: [MarkdownBlockFfi], depth: Int) {
+        mutating func walkBlocks(
+            _ blocks: [MarkdownBlockFfi],
+            depth: Int,
+            quoteDepth: Int,
+            listIndentDepth: Int
+        ) {
             guard depth < MarkdownMessageBuilder.maxRenderDepth else { return }
             for block in blocks {
                 switch block {
                 case .paragraph(let inlines):
-                    if containsPromotableImage(in: inlines) {
-                        flushPendingBlocks()
-                        splitParagraph(inlines)
+                    if containsPromotableImage(in: inlines, depth: 0) {
+                        flushPendingBlocks(quoteDepth: quoteDepth, listIndentDepth: listIndentDepth)
+                        emitSplitInlines(
+                            inlines,
+                            quoteDepth: quoteDepth,
+                            listIndentDepth: listIndentDepth,
+                            makeBlock: { .paragraph(inlines: $0) }
+                        )
                     } else {
                         pendingBlocks.append(block)
                     }
+
+                case .heading(let level, let inlines):
+                    if containsPromotableImage(in: inlines, depth: 0) {
+                        flushPendingBlocks(quoteDepth: quoteDepth, listIndentDepth: listIndentDepth)
+                        emitSplitInlines(
+                            inlines,
+                            quoteDepth: quoteDepth,
+                            listIndentDepth: listIndentDepth,
+                            makeBlock: { .heading(level: level, inlines: $0) }
+                        )
+                    } else {
+                        pendingBlocks.append(block)
+                    }
+
                 case .blockQuote(let inner, _):
                     if containsPromotableImage(inBlocks: inner, depth: depth + 1) {
-                        flushPendingBlocks()
-                        walkBlocks(inner, depth: depth + 1)
+                        flushPendingBlocks(quoteDepth: quoteDepth, listIndentDepth: listIndentDepth)
+                        walkBlocks(
+                            inner,
+                            depth: depth + 1,
+                            quoteDepth: quoteDepth + 1,
+                            listIndentDepth: listIndentDepth
+                        )
+                        flushPendingBlocks(quoteDepth: quoteDepth + 1, listIndentDepth: listIndentDepth)
                     } else {
                         pendingBlocks.append(block)
                     }
-                case .listBlock(_, _, let listItems):
-                    let hasImage = listItems.contains { containsPromotableImage(inBlocks: $0.blocks, depth: depth + 1) }
-                    if hasImage {
-                        flushPendingBlocks()
-                        for listItem in listItems {
-                            walkBlocks(listItem.blocks, depth: depth + 1)
-                        }
+
+                case .listBlock(let kind, let tight, let listItems):
+                    if listItems.contains(where: { containsPromotableImage(inBlocks: $0.blocks, depth: depth + 1) }) {
+                        flushPendingBlocks(quoteDepth: quoteDepth, listIndentDepth: listIndentDepth)
+                        emitSplitList(
+                            kind: kind,
+                            tight: tight,
+                            listItems: listItems,
+                            depth: depth,
+                            quoteDepth: quoteDepth,
+                            listIndentDepth: listIndentDepth
+                        )
                     } else {
                         pendingBlocks.append(block)
                     }
-                case .heading, .codeBlock, .mathBlock, .table, .details, .thematicBreak:
+
+                case .details(let summary, _, let body, _):
+                    if containsPromotableImage(in: summary, depth: 0)
+                        || containsPromotableImage(inBlocks: body, depth: depth + 1) {
+                        flushPendingBlocks(quoteDepth: quoteDepth, listIndentDepth: listIndentDepth)
+                        emitSplitInlines(
+                            summary,
+                            quoteDepth: quoteDepth,
+                            listIndentDepth: listIndentDepth,
+                            makeBlock: { .paragraph(inlines: [.strong(children: $0)]) }
+                        )
+                        walkBlocks(
+                            body,
+                            depth: depth + 1,
+                            quoteDepth: quoteDepth + 1,
+                            listIndentDepth: listIndentDepth
+                        )
+                        flushPendingBlocks(quoteDepth: quoteDepth + 1, listIndentDepth: listIndentDepth)
+                    } else {
+                        pendingBlocks.append(block)
+                    }
+
+                case .table(_, let header, let rows):
+                    let hasHeaderImage = header.contains { containsPromotableImage(in: $0.inlines, depth: 0) }
+                    let hasRowImage = rows.contains { row in
+                        row.contains { containsPromotableImage(in: $0.inlines, depth: 0) }
+                    }
+                    if hasHeaderImage || hasRowImage {
+                        flushPendingBlocks(quoteDepth: quoteDepth, listIndentDepth: listIndentDepth)
+                        emitSplitTable(
+                            header: header,
+                            rows: rows,
+                            quoteDepth: quoteDepth,
+                            listIndentDepth: listIndentDepth
+                        )
+                    } else {
+                        pendingBlocks.append(block)
+                    }
+
+                case .codeBlock, .mathBlock, .thematicBreak:
                     pendingBlocks.append(block)
                 }
             }
         }
 
-        mutating func flushPendingBlocks() {
+        private mutating func emitSplitList(
+            kind: MarkdownListKindFfi,
+            tight: Bool,
+            listItems: [MarkdownListItemFfi],
+            depth: Int,
+            quoteDepth: Int,
+            listIndentDepth: Int
+        ) {
+            var bufferedItems: [(index: Int, item: MarkdownListItemFfi)] = []
+
+            func flushBufferedListItems() {
+                guard !bufferedItems.isEmpty else { return }
+                let runStart = bufferedItems[0].index
+                let runKind = shiftedListKind(kind, offset: runStart)
+                let slice = bufferedItems.map(\.item)
+                bufferedItems.removeAll(keepingCapacity: true)
+                emitMarkdownBlocks(
+                    [.listBlock(kind: runKind, tight: tight, items: slice)],
+                    quoteDepth: quoteDepth,
+                    listIndentDepth: listIndentDepth
+                )
+            }
+
+            for (index, item) in listItems.enumerated() {
+                if !containsPromotableImage(inBlocks: item.blocks, depth: depth + 1) {
+                    bufferedItems.append((index: index, item: item))
+                    continue
+                }
+
+                flushBufferedListItems()
+                emitListItemContainingImages(
+                    item: item,
+                    itemKind: shiftedListKind(kind, offset: index),
+                    tight: tight,
+                    depth: depth,
+                    quoteDepth: quoteDepth,
+                    listIndentDepth: listIndentDepth
+                )
+            }
+
+            flushBufferedListItems()
+        }
+
+        private mutating func emitListItemContainingImages(
+            item: MarkdownListItemFfi,
+            itemKind: MarkdownListKindFfi,
+            tight: Bool,
+            depth: Int,
+            quoteDepth: Int,
+            listIndentDepth: Int
+        ) {
+            var emittedMarker = false
+            var leadingBlocks: [MarkdownBlockFfi] = []
+            let itemMarker = listMarker(kind: itemKind, checked: item.checked)
+
+            func flushWithMarkerIfNeeded() {
+                guard !leadingBlocks.isEmpty else { return }
+                let blocks = leadingBlocks
+                leadingBlocks.removeAll(keepingCapacity: true)
+                if !emittedMarker {
+                    emittedMarker = true
+                    let markerItem = MarkdownListItemFfi(blocks: blocks, checked: item.checked)
+                    emitMarkdownBlocks(
+                        [.listBlock(kind: itemKind, tight: tight, items: [markerItem])],
+                        quoteDepth: quoteDepth,
+                        listIndentDepth: listIndentDepth
+                    )
+                } else {
+                    emitMarkdownBlocks(blocks, quoteDepth: quoteDepth, listIndentDepth: listIndentDepth + 1)
+                }
+            }
+
+            for block in item.blocks {
+                if !containsPromotableImage(inBlocks: [block], depth: depth + 1) {
+                    leadingBlocks.append(block)
+                    continue
+                }
+                if case .paragraph(let inlines) = block {
+                    let segments = splitInlineSegments(inlines, outerLink: nil, depth: 0)
+                    for segment in segments {
+                        switch segment {
+                        case .inlines(let prose):
+                            let trimmed = trimEdgeBreaks(prose)
+                            guard !trimmed.isEmpty else { continue }
+                            leadingBlocks.append(.paragraph(inlines: trimmed))
+                            flushWithMarkerIfNeeded()
+                        case .image(let promoted):
+                            flushWithMarkerIfNeeded()
+                            let markerForImage = emittedMarker ? nil : itemMarker
+                            emittedMarker = true
+                            emitImage(
+                                promoted,
+                                quoteDepth: quoteDepth,
+                                listIndentDepth: markerForImage == nil ? listIndentDepth + 1 : listIndentDepth,
+                                listMarker: markerForImage
+                            )
+                        }
+                    }
+                } else {
+                    flushWithMarkerIfNeeded()
+                    walkBlocks(
+                        [block],
+                        depth: depth + 1,
+                        quoteDepth: quoteDepth,
+                        listIndentDepth: listIndentDepth + 1
+                    )
+                    flushPendingBlocks(quoteDepth: quoteDepth, listIndentDepth: listIndentDepth + 1)
+                }
+            }
+            flushWithMarkerIfNeeded()
+        }
+
+        private func listMarker(
+            kind: MarkdownListKindFfi,
+            checked: Bool?
+        ) -> MarkdownDisplayListItem.Marker {
+            if let checked {
+                return .task(done: checked)
+            }
+            switch kind {
+            case .bullet:
+                return .bullet
+            case .ordered(let start, let delimiter):
+                let cleanDelimiter = delimiter == ")" ? ")" : "."
+                return .ordered(label: "\(start)\(cleanDelimiter)")
+            }
+        }
+
+        private mutating func emitSplitTable(
+            header: [MarkdownTableCellFfi],
+            rows: [[MarkdownTableCellFfi]],
+            quoteDepth: Int,
+            listIndentDepth: Int
+        ) {
+            for cell in header {
+                emitSplitInlines(
+                    cell.inlines,
+                    quoteDepth: quoteDepth,
+                    listIndentDepth: listIndentDepth,
+                    makeBlock: { .paragraph(inlines: [.strong(children: $0)]) }
+                )
+            }
+            for row in rows {
+                for cell in row {
+                    emitSplitInlines(
+                        cell.inlines,
+                        quoteDepth: quoteDepth,
+                        listIndentDepth: listIndentDepth,
+                        makeBlock: { .paragraph(inlines: $0) }
+                    )
+                }
+            }
+        }
+
+        private func shiftedListKind(_ kind: MarkdownListKindFfi, offset: Int) -> MarkdownListKindFfi {
+            switch kind {
+            case .bullet(let marker):
+                return .bullet(marker: marker)
+            case .ordered(let start, let delimiter):
+                let nextStart = UInt32(min(UInt64(UInt32.max), UInt64(start) + UInt64(offset)))
+                return .ordered(start: nextStart, delimiter: delimiter)
+            }
+        }
+
+        mutating func flushPendingBlocks(quoteDepth: Int, listIndentDepth: Int) {
             guard !pendingBlocks.isEmpty else { return }
+            let blocks = pendingBlocks
+            pendingBlocks.removeAll(keepingCapacity: true)
+            emitMarkdownBlocks(blocks, quoteDepth: quoteDepth, listIndentDepth: listIndentDepth)
+        }
+
+        private mutating func emitMarkdownBlocks(
+            _ blocks: [MarkdownBlockFfi],
+            quoteDepth: Int,
+            listIndentDepth: Int
+        ) {
             let doc = MarkdownDocumentFfi(
-                blocks: pendingBlocks,
+                blocks: blocks,
                 truncated: false,
                 blankLinesBefore: Data()
             )
-            pendingBlocks.removeAll(keepingCapacity: true)
             let built = MarkdownMessageBuilder.build(
                 for: doc,
                 mentionDisplayName: mentionDisplayName,
+                timestampContext: timestampContext,
                 maxCharacters: NostrEventReaderDocument.maxReaderCharacters,
                 maxNodes: NostrEventReaderDocument.maxReaderNodes
             )
+            mergeTimestamps(built.timestamps)
             if let displayBlocks = built.blocks, !displayBlocks.isEmpty {
-                items.append(.markdown(id: "md-\(nextMarkdownIndex)", blocks: displayBlocks))
+                items.append(
+                    .markdown(
+                        id: "md-\(nextMarkdownIndex)",
+                        blocks: displayBlocks,
+                        quoteDepth: quoteDepth,
+                        listIndentDepth: listIndentDepth
+                    )
+                )
                 nextMarkdownIndex += 1
             }
         }
 
+        private mutating func mergeTimestamps(_ usage: MarkdownTimestampUsage) {
+            guard usage.containsTimestamps else { return }
+            let referenceNow = timestampContext?.now ?? Date()
+            if usage.relativeUnixSeconds.isEmpty {
+                timestamps.record(unixSeconds: 0, style: .shortDate, now: referenceNow)
+            } else {
+                for seconds in usage.relativeUnixSeconds {
+                    timestamps.record(unixSeconds: seconds, style: .relative, now: referenceNow)
+                }
+            }
+        }
+
         mutating func appendPlainText(_ text: String) {
-            flushPendingBlocks()
+            flushPendingBlocks(quoteDepth: 0, listIndentDepth: 0)
             items.append(.plainText(id: "plain-\(nextPlainIndex)", text: text))
             nextPlainIndex += 1
         }
 
-        private mutating func splitParagraph(_ inlines: [MarkdownInlineFfi]) {
-            var proseBuffer: [MarkdownInlineFfi] = []
-
-            func flushProse() {
-                guard !proseBuffer.isEmpty else { return }
-                let trimmed = trimEdgeBreaks(proseBuffer)
-                proseBuffer.removeAll(keepingCapacity: true)
-                guard !trimmed.isEmpty else { return }
-                let doc = MarkdownDocumentFfi(
-                    blocks: [.paragraph(inlines: trimmed)],
-                    truncated: false,
-                    blankLinesBefore: Data()
-                )
-                let built = MarkdownMessageBuilder.build(
-                    for: doc,
-                    mentionDisplayName: mentionDisplayName,
-                    maxCharacters: NostrEventReaderDocument.maxReaderCharacters,
-                    maxNodes: NostrEventReaderDocument.maxReaderNodes
-                )
-                if let displayBlocks = built.blocks, !displayBlocks.isEmpty {
-                    items.append(.markdown(id: "md-\(nextMarkdownIndex)", blocks: displayBlocks))
-                    nextMarkdownIndex += 1
+        private mutating func emitSplitInlines(
+            _ inlines: [MarkdownInlineFfi],
+            quoteDepth: Int,
+            listIndentDepth: Int,
+            makeBlock: ([MarkdownInlineFfi]) -> MarkdownBlockFfi
+        ) {
+            let segments = splitInlineSegments(inlines, outerLink: nil, depth: 0)
+            for segment in segments {
+                switch segment {
+                case .inlines(let prose):
+                    let trimmed = trimEdgeBreaks(prose)
+                    guard !trimmed.isEmpty else { continue }
+                    emitMarkdownBlocks([makeBlock(trimmed)], quoteDepth: quoteDepth, listIndentDepth: listIndentDepth)
+                case .image(let promoted):
+                    emitImage(promoted, quoteDepth: quoteDepth, listIndentDepth: listIndentDepth)
                 }
+            }
+        }
+
+        private mutating func emitImage(
+            _ promoted: PromotedImage,
+            quoteDepth: Int,
+            listIndentDepth: Int,
+            listMarker: MarkdownDisplayListItem.Marker? = nil
+        ) {
+            guard images.count < NostrEventReaderDocument.maxReaderImages else { return }
+            let container: NostrReaderImageContainer
+            if quoteDepth > 0 {
+                container = .blockQuote(depth: quoteDepth)
+            } else if listIndentDepth > 0 || listMarker != nil {
+                container = .listItem(depth: listIndentDepth, marker: listMarker)
+            } else {
+                container = .none
+            }
+            let imageItem = NostrReaderImageItem(
+                id: "inline-\(images.count):\(promoted.url.absoluteString)",
+                url: promoted.url,
+                altText: promoted.altText,
+                isCover: false,
+                container: container,
+                linkURL: promoted.linkURL
+            )
+            items.append(.image(imageItem))
+            images.append(imageItem)
+            emittedImageURLs.insert(promoted.url.absoluteString)
+        }
+
+        /// Recursively splits an inline sequence around any promotable image,
+        /// preserving outer emphasis, strong, strikethrough, and link wrappers
+        /// on surrounding prose runs.
+        private func splitInlineSegments(
+            _ inlines: [MarkdownInlineFfi],
+            outerLink: URL?,
+            depth: Int
+        ) -> [InlineSegment] {
+            guard depth < MarkdownMessageBuilder.maxRenderDepth else {
+                return [.inlines(inlines)]
+            }
+            var segments: [InlineSegment] = []
+            var buffer: [MarkdownInlineFfi] = []
+
+            func flushBuffer() {
+                guard !buffer.isEmpty else { return }
+                segments.append(.inlines(buffer))
+                buffer.removeAll(keepingCapacity: true)
             }
 
             for inline in inlines {
-                if let promoted = promotableImage(from: inline),
-                   images.count < NostrEventReaderDocument.maxReaderImages {
-                    flushProse()
-                    let imageItem = NostrReaderImageItem(
-                        id: "inline-\(images.count):\(promoted.url.absoluteString)",
-                        url: promoted.url,
-                        altText: promoted.altText,
-                        isCover: false
+                if let promoted = directPromotableImage(from: inline, outerLink: outerLink) {
+                    flushBuffer()
+                    segments.append(.image(promoted))
+                    continue
+                }
+
+                switch inline {
+                case .emph(let children) where containsPromotableImage(in: children, depth: depth + 1):
+                    for child in splitInlineSegments(children, outerLink: outerLink, depth: depth + 1) {
+                        switch child {
+                        case .inlines(let sub): buffer.append(.emph(children: sub))
+                        case .image(let img):
+                            flushBuffer()
+                            segments.append(.image(img))
+                        }
+                    }
+
+                case .strong(let children) where containsPromotableImage(in: children, depth: depth + 1):
+                    for child in splitInlineSegments(children, outerLink: outerLink, depth: depth + 1) {
+                        switch child {
+                        case .inlines(let sub): buffer.append(.strong(children: sub))
+                        case .image(let img):
+                            flushBuffer()
+                            segments.append(.image(img))
+                        }
+                    }
+
+                case .strikethrough(let children) where containsPromotableImage(in: children, depth: depth + 1):
+                    for child in splitInlineSegments(children, outerLink: outerLink, depth: depth + 1) {
+                        switch child {
+                        case .inlines(let sub): buffer.append(.strikethrough(children: sub))
+                        case .image(let img):
+                            flushBuffer()
+                            segments.append(.image(img))
+                        }
+                    }
+
+                case .link(let dest, let title, let children, let classification, let verdict)
+                    where containsPromotableImage(in: children, depth: depth + 1):
+                    let linkURL = outerLink ?? MarkdownMessageBuilder.allowedLinkURL(
+                        verdict: verdict,
+                        fallbackDest: dest,
+                        classification: classification
                     )
-                    items.append(.image(imageItem))
-                    images.append(imageItem)
-                    emittedImageURLs.insert(promoted.url.absoluteString)
-                } else {
-                    proseBuffer.append(inline)
+                    for child in splitInlineSegments(children, outerLink: linkURL, depth: depth + 1) {
+                        switch child {
+                        case .inlines(let sub):
+                            buffer.append(
+                                .link(
+                                    dest: dest,
+                                    title: title,
+                                    children: sub,
+                                    classification: classification,
+                                    verdict: verdict
+                                )
+                            )
+                        case .image(let img):
+                            flushBuffer()
+                            segments.append(.image(img))
+                        }
+                    }
+
+                default:
+                    buffer.append(inline)
                 }
             }
-            flushProse()
+            flushBuffer()
+            return segments
         }
 
         private func trimEdgeBreaks(_ inlines: [MarkdownInlineFfi]) -> [MarkdownInlineFfi] {
@@ -532,14 +922,41 @@ struct NostrEventReaderDocument: Equatable {
             guard depth < MarkdownMessageBuilder.maxRenderDepth else { return false }
             for block in blocks {
                 switch block {
-                case .paragraph(let inlines):
-                    if containsPromotableImage(in: inlines) { return true }
+                case .paragraph(let inlines), .heading(_, let inlines):
+                    if containsPromotableImage(in: inlines, depth: 0) { return true }
                 case .blockQuote(let inner, _):
                     if containsPromotableImage(inBlocks: inner, depth: depth + 1) { return true }
                 case .listBlock(_, _, let items):
                     if items.contains(where: { containsPromotableImage(inBlocks: $0.blocks, depth: depth + 1) }) {
                         return true
                     }
+                case .details(let summary, _, let body, _):
+                    if containsPromotableImage(in: summary, depth: 0)
+                        || containsPromotableImage(inBlocks: body, depth: depth + 1) {
+                        return true
+                    }
+                case .table(_, let header, let rows):
+                    if header.contains(where: { containsPromotableImage(in: $0.inlines, depth: 0) })
+                        || rows.contains(where: { row in row.contains { containsPromotableImage(in: $0.inlines, depth: 0) } }) {
+                        return true
+                    }
+                case .codeBlock, .mathBlock, .thematicBreak:
+                    break
+                }
+            }
+            return false
+        }
+
+        private func containsPromotableImage(in inlines: [MarkdownInlineFfi], depth: Int) -> Bool {
+            guard depth < MarkdownMessageBuilder.maxRenderDepth else { return false }
+            for inline in inlines {
+                if directPromotableImage(from: inline, outerLink: nil) != nil {
+                    return true
+                }
+                switch inline {
+                case .emph(let children), .strong(let children), .strikethrough(let children),
+                     .link(_, _, let children, _, _):
+                    if containsPromotableImage(in: children, depth: depth + 1) { return true }
                 default:
                     break
                 }
@@ -547,11 +964,7 @@ struct NostrEventReaderDocument: Equatable {
             return false
         }
 
-        private func containsPromotableImage(in inlines: [MarkdownInlineFfi]) -> Bool {
-            inlines.contains { promotableImage(from: $0) != nil }
-        }
-
-        private func promotableImage(from inline: MarkdownInlineFfi) -> (url: URL, altText: String?)? {
+        private func directPromotableImage(from inline: MarkdownInlineFfi, outerLink: URL?) -> PromotedImage? {
             switch inline {
             case .image(let dest, let title, let alt, let classification):
                 guard classification == .web,
@@ -559,14 +972,14 @@ struct NostrEventReaderDocument: Equatable {
                 else { return nil }
                 let rawAlt = plainAltText(from: alt) ?? title
                 let cleanAlt = ContentSanitizer.compactSingleLine(rawAlt, maxLength: 200)
-                return (safeURL, cleanAlt)
+                return PromotedImage(url: safeURL, altText: cleanAlt, linkURL: outerLink)
 
             case .autolink(let url, _, let classification, _):
                 guard classification == .web,
                       let safeURL = ContentSanitizer.imageURL(url),
                       Self.hasImagePathExtension(safeURL)
                 else { return nil }
-                return (safeURL, nil)
+                return PromotedImage(url: safeURL, altText: nil, linkURL: outerLink)
 
             default:
                 return nil

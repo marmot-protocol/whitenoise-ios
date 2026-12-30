@@ -310,8 +310,6 @@ final class AppState {
                 productAccountChanged()
                 releaseIncomingFiles(outside: newValue)
                 relayHealth.clear()
-                nostrPublicEventStore.clearAll()
-                NostrReaderImageCache.shared.clearAll()
             }
         }
     }
@@ -730,7 +728,12 @@ final class AppState {
             ?? Self.defaultReactions
         self.customizedQuickReactions = QuickReactionPreferences.load(from: preferenceDefaults)
         self.profileStore.appState = self
-        self.accountStore.activeAccountDidChange = { [weak self] in self?.stickerAssets.clear() }
+        self.accountStore.activeAccountDidChange = { [weak self] in
+            guard let self else { return }
+            self.stickerAssets.clear()
+            self.nostrPublicEventStore.clearAll()
+            NostrReaderImageCache.shared.clearAll()
+        }
         self.runtimeLifecycle.configure(appState: self)
         self.conversationDraftStore.configure(persistence: self)
         self.appReviewDemo.configure(appState: self, defaults: accountDefaults)

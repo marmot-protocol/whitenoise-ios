@@ -1,15 +1,18 @@
 import Foundation
 import MarmotKit
 import Observation
+import Synchronization
 import UIKit
 
-/// Account-scoped, generation-aware resolver and memory cache for public Nostr
-/// event preview cards (`note`, `nevent`, `naddr`).
+/// Account-scoped, runtime-generation-fenced resolver and memory cache for
+/// public Nostr event preview cards (`note`, `nevent`, `naddr`).
 ///
-/// MDK owns relay fetching, signature verification, deletion tracking, and
-/// per-account encrypted persistence. This store coordinates first-frame cached
-/// reads, deduplicated relay lookups, explicit retries, and strict cancellation
-/// on account switching, runtime replacement, and app-data erasure.
+/// MDK owns relay fetching, signature verification, deletion tracking,
+/// freshness/cooldown windows, and per-account encrypted persistence. This
+/// store serves cached previews on the first frame, lets MDK revalidate stale
+/// cached entries (including updated `naddr` articles), fences async work
+/// against runtime generation replacement, prevents eviction of visible or
+/// in-flight entries, and cancels all lookups on account change or erasure.
 @MainActor
 @Observable
 final class NostrPublicEventStore {
@@ -20,8 +23,11 @@ final class NostrPublicEventStore {
     typealias CachedPreviewsReader = @Sendable (String, [String]) async throws -> [PublicEventPreviewFfi]
     typealias RemotePreviewResolver = @Sendable (String, String) async throws -> PublicEventPreviewFfi
 
-    static let maxCacheBatchSize = 16
-    static let maxCachedEntries = 128
+    nonisolated static let maxCacheBatchSize = 16
+    nonisolated static let maxCachedEntries = 128
+    /// Matches MDK's 30-minute revalidation window so reopened views within an
+    /// active session eventually re-ask MDK to check for `naddr` updates.
+    nonisolated static let defaultRevalidationInterval: TimeInterval = 30 * 60
 
     struct Key: Hashable, Sendable {
         let accountScope: String
@@ -34,16 +40,29 @@ final class NostrPublicEventStore {
     }
 
     private(set) var states: [Key: NostrPublicEventCardState] = [:]
+    private(set) var evictionRevision: UInt64 = 0
     @ObservationIgnored private var accessOrder: [Key] = []
     @ObservationIgnored private var inFlightTasks: [Key: Task<Void, Never>] = [:]
+    @ObservationIgnored private var cancellingTasks: [Task<Void, Never>] = []
+    @ObservationIgnored private var revalidatedAt: [Key: Date] = [:]
+    @ObservationIgnored private var activeRuntimeGeneration: Int?
     @ObservationIgnored private var generation: UInt64 = 0
+    @ObservationIgnored private let maxEntries: Int
+    @ObservationIgnored private let revalidationInterval: TimeInterval
+    @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let readCachedOverride: CachedPreviewsReader?
     @ObservationIgnored private let resolveRemoteOverride: RemotePreviewResolver?
 
     init(
+        maxEntries: Int = NostrPublicEventStore.maxCachedEntries,
+        revalidationInterval: TimeInterval = NostrPublicEventStore.defaultRevalidationInterval,
+        now: @escaping () -> Date = Date.init,
         readCached: CachedPreviewsReader? = nil,
         resolveRemote: RemotePreviewResolver? = nil
     ) {
+        self.maxEntries = max(1, maxEntries)
+        self.revalidationInterval = max(0, revalidationInterval)
+        self.now = now
         self.readCachedOverride = readCached
         self.resolveRemoteOverride = resolveRemote
     }
@@ -56,8 +75,9 @@ final class NostrPublicEventStore {
 
     /// Ensures every valid reference in `references` has a resolved or in-flight
     /// state for `(accountRef, accountScope, runtimeGeneration)`. Reads MDK's
-    /// local cache first in batches of at most 16, then resolves missing items
-    /// over relays only when `allowNetwork` is true.
+    /// local cache first in batches of at most 16 for first-frame display, then
+    /// lets MDK revalidate through `resolvePublicEventPreview` when network is
+    /// permitted (honoring MDK's built-in 30s cooldown and 30m `naddr` TTL).
     func resolveIfNeeded(
         references: [NostrPublicEventReference],
         accountRef: String,
@@ -66,41 +86,64 @@ final class NostrPublicEventStore {
         client: MarmotClient?,
         allowNetwork: Bool = true
     ) {
+        syncRuntimeGeneration(runtimeGeneration)
         let validReferences = references.filter(\.isValid)
         guard !validReferences.isEmpty else { return }
 
-        var pending: [NostrPublicEventReference] = []
+        let currentTime = now()
+        var pendingCacheReads: [NostrPublicEventReference] = []
+        var pendingRevalidations: [NostrPublicEventReference] = []
         var queuedKeys: Set<Key> = []
+
         for reference in validReferences {
             let key = Key(accountScope: accountScope, stableId: reference.stableId)
             guard !queuedKeys.contains(key) else { continue }
-            if let existing = states[key], existing != .loading {
-                touch(key)
-                continue
-            }
             if inFlightTasks[key] != nil {
                 continue
             }
+            if let existing = states[key], existing != .loading {
+                touch(key)
+                if allowNetwork, shouldRevalidateInMemory(key: key, state: existing, now: currentTime) {
+                    queuedKeys.insert(key)
+                    pendingRevalidations.append(reference)
+                }
+                continue
+            }
             queuedKeys.insert(key)
-            pending.append(reference)
+            pendingCacheReads.append(reference)
         }
-        guard !pending.isEmpty else { return }
 
         let storeGeneration = generation
-        let cachedReader = makeCachedReader(client: client)
         let remoteResolver = makeRemoteResolver(client: client)
 
+        for reference in pendingRevalidations {
+            guard let remoteResolver else { continue }
+            let key = Key(accountScope: accountScope, stableId: reference.stableId)
+            startRemoteTask(
+                reference: reference,
+                key: key,
+                accountRef: accountRef,
+                runtimeGeneration: runtimeGeneration,
+                storeGeneration: storeGeneration,
+                resolver: remoteResolver
+            )
+        }
+
+        guard !pendingCacheReads.isEmpty else { return }
+
+        let cachedReader = makeCachedReader(client: client)
         guard let cachedReader else {
-            for reference in pending {
-                setState(.failed, for: Key(accountScope: accountScope, stableId: reference.stableId))
+            for reference in pendingCacheReads {
+                let key = Key(accountScope: accountScope, stableId: reference.stableId)
+                setState(.failed, for: key, touchRecency: true)
             }
             return
         }
 
         // Batch cached reads in chunks of at most 16 (MDK's contract) while
         // tracking one cancellable task per key so duplicate rows share work.
-        let batches = stride(from: 0, to: pending.count, by: Self.maxCacheBatchSize).map { start in
-            Array(pending[start..<min(start + Self.maxCacheBatchSize, pending.count)])
+        let batches = stride(from: 0, to: pendingCacheReads.count, by: Self.maxCacheBatchSize).map { start in
+            Array(pendingCacheReads[start..<min(start + Self.maxCacheBatchSize, pendingCacheReads.count)])
         }
 
         for batch in batches {
@@ -111,20 +154,53 @@ final class NostrPublicEventStore {
                     accountRef: accountRef,
                     reader: cachedReader
                 )
-                guard !Task.isCancelled, self.generation == storeGeneration else { return }
+                guard !Task.isCancelled,
+                      self.isCurrent(storeGeneration: storeGeneration, runtimeGeneration: runtimeGeneration)
+                else { return }
 
                 for (index, reference) in batch.enumerated() {
-                    guard !Task.isCancelled, self.generation == storeGeneration else { return }
+                    guard !Task.isCancelled,
+                          self.isCurrent(storeGeneration: storeGeneration, runtimeGeneration: runtimeGeneration)
+                    else { return }
                     let key = Key(accountScope: accountScope, stableId: reference.stableId)
                     let cachedPreview = cachedPreviews.indices.contains(index) ? cachedPreviews[index] : nil
+
                     if let cachedPreview, cachedPreview.state != .missing {
                         let resolvedState = NostrPublicEventCardModel.state(from: cachedPreview)
-                        self.finishResolution(key: key, newState: resolvedState, generation: storeGeneration)
+                        // Publish cached state immediately for first-frame display.
+                        self.applyCachedState(
+                            key: key,
+                            newState: resolvedState,
+                            storeGeneration: storeGeneration,
+                            runtimeGeneration: runtimeGeneration
+                        )
+                        // Allow MDK to revalidate cached events (e.g. updated naddr
+                        // articles or incomplete relay coverage) when network is enabled.
+                        if allowNetwork,
+                           cachedPreview.state != .unsupported,
+                           let remoteResolver {
+                            self.startRemoteTask(
+                                reference: reference,
+                                key: key,
+                                accountRef: accountRef,
+                                runtimeGeneration: runtimeGeneration,
+                                storeGeneration: storeGeneration,
+                                resolver: remoteResolver
+                            )
+                        } else {
+                            self.inFlightTasks.removeValue(forKey: key)
+                        }
                         continue
                     }
 
                     guard allowNetwork, let remoteResolver else {
-                        self.finishResolution(key: key, newState: .unavailable, generation: storeGeneration)
+                        self.finishResolution(
+                            key: key,
+                            newState: .unavailable,
+                            storeGeneration: storeGeneration,
+                            runtimeGeneration: runtimeGeneration,
+                            markRevalidated: false
+                        )
                         continue
                     }
 
@@ -141,7 +217,7 @@ final class NostrPublicEventStore {
 
             for reference in batch {
                 let key = Key(accountScope: accountScope, stableId: reference.stableId)
-                setState(.loading, for: key)
+                setState(.loading, for: key, touchRecency: true)
                 inFlightTasks[key] = batchTask
             }
         }
@@ -157,20 +233,21 @@ final class NostrPublicEventStore {
         runtimeGeneration: Int,
         client: MarmotClient?
     ) {
+        syncRuntimeGeneration(runtimeGeneration)
         guard reference.isValid else { return }
         let key = Key(accountScope: accountScope, stableId: reference.stableId)
         inFlightTasks.removeValue(forKey: key)?.cancel()
 
         guard let remoteResolver = makeRemoteResolver(client: client) else {
             if case .loaded = states[key] { return }
-            setState(.failed, for: key)
+            setState(.failed, for: key, touchRecency: true)
             return
         }
 
         if case .loaded = states[key] {
-            // Keep previously loaded content visible while refreshing.
+            touch(key)
         } else {
-            setState(.loading, for: key)
+            setState(.loading, for: key, touchRecency: true)
         }
 
         let storeGeneration = generation
@@ -190,23 +267,84 @@ final class NostrPublicEventStore {
         generation &+= 1
         let matchingKeys = inFlightTasks.keys.filter { $0.accountScope == normalized }
         for key in matchingKeys {
-            inFlightTasks.removeValue(forKey: key)?.cancel()
+            if let task = inFlightTasks.removeValue(forKey: key) {
+                task.cancel()
+                cancellingTasks.append(task)
+            }
         }
         states = states.filter { $0.key.accountScope != normalized }
+        revalidatedAt = revalidatedAt.filter { $0.key.accountScope != normalized }
         accessOrder.removeAll { $0.accountScope == normalized }
     }
 
     func clearAll() {
         generation &+= 1
+        activeRuntimeGeneration = nil
         for task in inFlightTasks.values {
             task.cancel()
+            cancellingTasks.append(task)
         }
         inFlightTasks.removeAll()
         states.removeAll()
+        revalidatedAt.removeAll()
         accessOrder.removeAll()
     }
 
+    /// Awaits every active and recently cancelled task so callers and tests
+    /// can verify post-cancellation state deterministically.
+    func drainInFlightTasks() async {
+        let tasks = Array(inFlightTasks.values) + cancellingTasks
+        cancellingTasks.removeAll()
+        for task in tasks {
+            await task.value
+        }
+    }
+
     // MARK: - Private Resolution Helpers
+
+    private func syncRuntimeGeneration(_ runtimeGeneration: Int) {
+        if let current = activeRuntimeGeneration {
+            guard current != runtimeGeneration else { return }
+            // Runtime replaced (e.g. foreground resume): cancel work bound to
+            // the closed runtime, clear stale failures/loading entries, and
+            // allow loaded entries to revalidate against the live runtime.
+            generation &+= 1
+            for task in inFlightTasks.values {
+                task.cancel()
+                cancellingTasks.append(task)
+            }
+            inFlightTasks.removeAll()
+            revalidatedAt.removeAll()
+            states = states.filter { _, value in
+                switch value {
+                case .loaded, .deleted, .invalid: true
+                case .loading, .unavailable, .failed: false
+                }
+            }
+            accessOrder.removeAll { states[$0] == nil }
+            activeRuntimeGeneration = runtimeGeneration
+        } else {
+            activeRuntimeGeneration = runtimeGeneration
+        }
+    }
+
+    private func isCurrent(storeGeneration: UInt64, runtimeGeneration: Int) -> Bool {
+        generation == storeGeneration && activeRuntimeGeneration == runtimeGeneration
+    }
+
+    private func shouldRevalidateInMemory(
+        key: Key,
+        state: NostrPublicEventCardState,
+        now: Date
+    ) -> Bool {
+        switch state {
+        case .loaded:
+            guard let validated = revalidatedAt[key] else { return true }
+            return now.timeIntervalSince(validated) >= revalidationInterval
+        case .loading, .deleted, .unavailable, .invalid, .failed:
+            return false
+        }
+    }
 
     private func makeCachedReader(client: MarmotClient?) -> CachedPreviewsReader? {
         if let readCachedOverride { return readCachedOverride }
@@ -245,34 +383,60 @@ final class NostrPublicEventStore {
         storeGeneration: UInt64,
         resolver: @escaping RemotePreviewResolver
     ) {
-        _ = runtimeGeneration
         let task = Task { [weak self] in
             guard let self else { return }
             let nextState: NostrPublicEventCardState
+            let didReachResolver: Bool
             do {
                 let preview = try await resolver(accountRef, reference.authoredReference)
                 try Task.checkCancellation()
                 nextState = NostrPublicEventCardModel.state(from: preview)
+                didReachResolver = true
             } catch is CancellationError {
                 return
             } catch {
                 nextState = .failed
+                didReachResolver = false
             }
-            guard !Task.isCancelled, self.generation == storeGeneration else { return }
-            self.finishResolution(key: key, newState: nextState, generation: storeGeneration)
+            guard !Task.isCancelled,
+                  self.isCurrent(storeGeneration: storeGeneration, runtimeGeneration: runtimeGeneration)
+            else { return }
+            self.finishResolution(
+                key: key,
+                newState: nextState,
+                storeGeneration: storeGeneration,
+                runtimeGeneration: runtimeGeneration,
+                markRevalidated: didReachResolver
+            )
         }
         inFlightTasks[key] = task
+    }
+
+    private func applyCachedState(
+        key: Key,
+        newState: NostrPublicEventCardState,
+        storeGeneration: UInt64,
+        runtimeGeneration: Int
+    ) {
+        guard isCurrent(storeGeneration: storeGeneration, runtimeGeneration: runtimeGeneration) else { return }
+        let settled = settleState(previous: states[key], refreshed: newState)
+        setState(settled, for: key, touchRecency: false)
     }
 
     private func finishResolution(
         key: Key,
         newState: NostrPublicEventCardState,
-        generation expectedGeneration: UInt64
+        storeGeneration: UInt64,
+        runtimeGeneration: Int,
+        markRevalidated: Bool
     ) {
-        guard generation == expectedGeneration else { return }
+        guard isCurrent(storeGeneration: storeGeneration, runtimeGeneration: runtimeGeneration) else { return }
         inFlightTasks.removeValue(forKey: key)
+        if markRevalidated {
+            revalidatedAt[key] = now()
+        }
         let settled = settleState(previous: states[key], refreshed: newState)
-        setState(settled, for: key)
+        setState(settled, for: key, touchRecency: false)
     }
 
     private func settleState(
@@ -290,9 +454,11 @@ final class NostrPublicEventStore {
         return refreshed
     }
 
-    private func setState(_ state: NostrPublicEventCardState, for key: Key) {
+    private func setState(_ state: NostrPublicEventCardState, for key: Key, touchRecency: Bool) {
         states[key] = state
-        touch(key)
+        if touchRecency || !accessOrder.contains(key) {
+            touch(key)
+        }
         evictIfNeeded()
     }
 
@@ -302,10 +468,24 @@ final class NostrPublicEventStore {
     }
 
     private func evictIfNeeded() {
-        while states.count > Self.maxCachedEntries, let oldest = accessOrder.first {
-            accessOrder.removeFirst()
-            if inFlightTasks[oldest] != nil { continue }
-            states.removeValue(forKey: oldest)
+        var didEvict = false
+        while states.count > maxEntries {
+            // Only evict settled entries outside the most-recent `maxEntries`
+            // window so a newly requested visible entry cannot be evicted
+            // while older entries remain in flight.
+            let overflowCount = accessOrder.count - maxEntries
+            guard overflowCount > 0,
+                  let evictIndex = accessOrder.prefix(overflowCount).firstIndex(where: { inFlightTasks[$0] == nil })
+            else {
+                break
+            }
+            let evicted = accessOrder.remove(at: evictIndex)
+            states.removeValue(forKey: evicted)
+            revalidatedAt.removeValue(forKey: evicted)
+            didEvict = true
+        }
+        if didEvict {
+            evictionRevision &+= 1
         }
     }
 }
@@ -316,7 +496,7 @@ final class NostrPublicEventStore {
 /// account scope and cleared on sign-out wipe, account erasure, or memory reset.
 @MainActor
 final class NostrReaderImageCache {
-    static let shared = NostrReaderImageCache()
+    static let shared = NostrReaderImageCache(respectsGlobalErasure: true)
 
     private final class CachedImage: NSObject {
         let image: UIImage
@@ -324,6 +504,12 @@ final class NostrReaderImageCache {
         init(_ image: UIImage) {
             self.image = image
         }
+    }
+
+    private let respectsGlobalErasure: Bool
+
+    var isBlockedByErasure: Bool {
+        respectsGlobalErasure && AvatarCacheErasure.isInProgress
     }
 
     private let cache: NSCache<NSString, CachedImage> = {
@@ -335,13 +521,17 @@ final class NostrReaderImageCache {
 
     private var keysByAccount: [String: Set<String>] = [:]
 
+    init(respectsGlobalErasure: Bool = false) {
+        self.respectsGlobalErasure = respectsGlobalErasure
+    }
+
     func image(for url: URL, accountScope: String) -> UIImage? {
-        guard !AvatarCacheErasure.isInProgress else { return nil }
+        guard !isBlockedByErasure else { return nil }
         return cache.object(forKey: cacheKey(for: url, accountScope: accountScope) as NSString)?.image
     }
 
     func store(_ image: UIImage, for url: URL, accountScope: String) {
-        guard !AvatarCacheErasure.isInProgress else { return }
+        guard !isBlockedByErasure else { return }
         let normalizedScope = normalize(accountScope)
         let key = cacheKey(for: url, accountScope: normalizedScope)
         cache.setObject(
@@ -392,6 +582,38 @@ enum NostrReaderImageLoadState: Equatable {
     }
 }
 
+/// Thread-safe cancellation bag so a reader session torn down without an
+/// explicit `invalidate()` still cancels every outstanding image task in
+/// `nonisolated deinit`.
+nonisolated private final class NostrReaderCancellationBag: Sendable {
+    private let actions = Mutex<[UUID: @Sendable () -> Void]>([:])
+
+    func register(_ action: @escaping @Sendable () -> Void) -> UUID {
+        let id = UUID()
+        actions.withLock { $0[id] = action }
+        return id
+    }
+
+    func remove(_ id: UUID) {
+        _ = actions.withLock { $0.removeValue(forKey: id) }
+    }
+
+    func cancelAll() {
+        let pending = actions.withLock { map -> [@Sendable () -> Void] in
+            let values = Array(map.values)
+            map.removeAll()
+            return values
+        }
+        for cancel in pending {
+            cancel()
+        }
+    }
+
+    deinit {
+        cancelAll()
+    }
+}
+
 /// Reader-lifetime session enforcing explicit user consent before any remote
 /// image is downloaded or displayed, bounded concurrent on-demand loading while
 /// scrolling, per-image retry, deduplication, and cancellation on exit or
@@ -401,13 +623,15 @@ enum NostrReaderImageLoadState: Equatable {
 final class NostrReaderImageSession {
     // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
     // https://github.com/swiftlang/swift/issues/88036
-    nonisolated deinit {}
+    nonisolated deinit {
+        cancellationBag.cancelAll()
+    }
 
     typealias ImageFetcher = @Sendable (URL) async throws -> Data
     typealias ImageDecoder = @Sendable (Data, Int, CGFloat) async -> UIImage?
 
-    static let maxDecodedPixelSize = 1440
-    static let maxConcurrentDownloads = 3
+    nonisolated static let maxDecodedPixelSize = 1440
+    nonisolated static let maxConcurrentDownloads = 3
 
     let accountScope: String
     private(set) var hasConsented = false
@@ -416,7 +640,9 @@ final class NostrReaderImageSession {
 
     @ObservationIgnored private var isActive = true
     @ObservationIgnored private var itemTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var cancellingItemTasks: [Task<Void, Never>] = []
     @ObservationIgnored private var inFlightByURL: [URL: Task<UIImage, Error>] = [:]
+    @ObservationIgnored nonisolated private let cancellationBag = NostrReaderCancellationBag()
     @ObservationIgnored private let limiter: CancellableLoadLimiter
     @ObservationIgnored private let cache: NostrReaderImageCache
     @ObservationIgnored private let fetchImage: ImageFetcher
@@ -425,14 +651,14 @@ final class NostrReaderImageSession {
 
     init(
         accountScope: String,
-        cache: NostrReaderImageCache = .shared,
+        cache: NostrReaderImageCache? = nil,
         maxConcurrentDownloads: Int = NostrReaderImageSession.maxConcurrentDownloads,
         displayScale: CGFloat = 1,
         fetchImage: @escaping ImageFetcher = RemoteImageFetch.imageData(for:),
         decodeImage: @escaping ImageDecoder = RemoteImageDecoder.downsampledImage(from:maxPixelSize:scale:)
     ) {
         self.accountScope = accountScope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        self.cache = cache
+        self.cache = cache ?? .shared
         self.limiter = CancellableLoadLimiter(maximumConcurrentLoads: maxConcurrentDownloads)
         self.displayScale = max(displayScale, 1)
         self.fetchImage = fetchImage
@@ -482,14 +708,26 @@ final class NostrReaderImageSession {
     func invalidate() {
         guard isActive else { return }
         isActive = false
+        cancellationBag.cancelAll()
         for task in itemTasks.values {
             task.cancel()
+            cancellingItemTasks.append(task)
         }
         itemTasks.removeAll()
         for task in inFlightByURL.values {
             task.cancel()
         }
         inFlightByURL.removeAll()
+    }
+
+    /// Awaits every active and recently cancelled image task so callers and
+    /// tests can verify post-cancellation state deterministically.
+    func drainInFlightTasks() async {
+        let tasks = Array(itemTasks.values) + cancellingItemTasks
+        cancellingItemTasks.removeAll()
+        for task in tasks {
+            await task.value
+        }
     }
 
     private func startLoad(for item: NostrReaderImageItem) {
@@ -528,17 +766,26 @@ final class NostrReaderImageSession {
                     throw error
                 }
             }
+            let bagID = cancellationBag.register { task.cancel() }
             inFlightByURL[url] = task
             sharedTask = task
+            Task { [weak self] in
+                _ = await task.result
+                self?.cancellationBag.remove(bagID)
+            }
         }
 
         let itemTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let image = try await sharedTask.value
-                guard !Task.isCancelled, self.isActive, !AvatarCacheErasure.isInProgress else { return }
+                guard !Task.isCancelled, self.isActive else { return }
                 self.inFlightByURL.removeValue(forKey: url)
                 self.itemTasks.removeValue(forKey: itemID)
+                if self.cache.isBlockedByErasure {
+                    self.statesByItemID[itemID] = .failed
+                    return
+                }
                 self.cache.store(image, for: url, accountScope: self.accountScope)
                 self.statesByItemID[itemID] = .loaded(image)
             } catch is CancellationError {
@@ -550,7 +797,12 @@ final class NostrReaderImageSession {
                 self.statesByItemID[itemID] = .failed
             }
         }
+        let itemBagID = cancellationBag.register { itemTask.cancel() }
         itemTasks[itemID] = itemTask
+        Task { [weak self] in
+            await itemTask.value
+            self?.cancellationBag.remove(itemBagID)
+        }
     }
 
     private func cleanupAfterCancellation(url: URL, itemID: String) {

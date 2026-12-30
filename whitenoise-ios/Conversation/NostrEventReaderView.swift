@@ -5,13 +5,17 @@ import UIKit
 /// Native SwiftUI reader for a verified public Nostr post (`note`, `nevent`,
 /// or `naddr`). Preserves inline images in their authored positions alongside
 /// prose, displays a separate cover image once when present, enforces explicit
-/// user consent before any remote image download, and routes ordinary web links
-/// through the app's existing confirmation and copy policy.
+/// user consent before any remote image download, preserves reader state across
+/// fullscreen viewing and same-account background/foreground transitions,
+/// respects the selected app locale, refreshes visible relative Markdown
+/// timestamps, and routes ordinary web links through the app's existing
+/// confirmation and copy policy.
 struct NostrEventReaderView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
 
     let reference: NostrPublicEventReference
     let card: NostrPublicEventCardModel
@@ -23,13 +27,27 @@ struct NostrEventReaderView: View {
     var authorDisplayNameOverride: ((String) -> String)?
     var mentionDisplayNameOverride: MarkdownMentionResolver?
     var onOpenExternalURLOverride: ((URL) -> Void)?
+    var localeOverride: Locale?
+    var timestampNowOverride: (() -> Date)?
+    var timestampRefreshSchedulerOverride: RelativeTimestampRefreshScheduler?
 
     @State private var parsedDocument: MarkdownDocumentFfi?
     @State private var isParsingMarkdown = false
     @State private var ownedImageSession: NostrReaderImageSession
+    @State private var ownedTimestampRefreshScheduler: RelativeTimestampRefreshScheduler
+    @State private var relativeTimestampTick: UInt64 = 0
     @State private var selectedProfileNpub: String?
     @State private var pendingExternalLink: PendingMessageExternalLink?
     @State private var fullscreenImage: NostrFullscreenImageItem?
+
+    nonisolated static func formattedReaderDate(
+        _ date: Date,
+        locale: Locale = AppLanguage.currentLocale
+    ) -> String {
+        date.formatted(
+            Date.FormatStyle(date: .abbreviated, time: .shortened).locale(locale)
+        )
+    }
 
     init(
         reference: NostrPublicEventReference,
@@ -41,7 +59,10 @@ struct NostrEventReaderView: View {
         imageSessionOverride: NostrReaderImageSession? = nil,
         authorDisplayNameOverride: ((String) -> String)? = nil,
         mentionDisplayNameOverride: MarkdownMentionResolver? = nil,
-        onOpenExternalURLOverride: ((URL) -> Void)? = nil
+        onOpenExternalURLOverride: ((URL) -> Void)? = nil,
+        localeOverride: Locale? = nil,
+        timestampNowOverride: (() -> Date)? = nil,
+        timestampRefreshSchedulerOverride: RelativeTimestampRefreshScheduler? = nil
     ) {
         self.reference = reference
         self.card = card
@@ -53,8 +74,14 @@ struct NostrEventReaderView: View {
         self.authorDisplayNameOverride = authorDisplayNameOverride
         self.mentionDisplayNameOverride = mentionDisplayNameOverride
         self.onOpenExternalURLOverride = onOpenExternalURLOverride
+        self.localeOverride = localeOverride
+        self.timestampNowOverride = timestampNowOverride
+        self.timestampRefreshSchedulerOverride = timestampRefreshSchedulerOverride
         _ownedImageSession = State(
             initialValue: imageSessionOverride ?? NostrReaderImageSession(accountScope: accountScope)
+        )
+        _ownedTimestampRefreshScheduler = State(
+            initialValue: timestampRefreshSchedulerOverride ?? RelativeTimestampRefreshScheduler()
         )
     }
 
@@ -62,8 +89,24 @@ struct NostrEventReaderView: View {
         preparsedDocument ?? parsedDocument
     }
 
+    private var resolvedLocale: Locale {
+        localeOverride ?? AppLanguage.currentLocale
+    }
+
+    private var timestampContext: MarkdownTimestampRenderContext {
+        MarkdownTimestampRenderContext(
+            now: timestampNowOverride?() ?? Date(),
+            locale: resolvedLocale,
+            timeZone: .autoupdatingCurrent
+        )
+    }
+
     private var readerDocument: NostrEventReaderDocument {
-        NostrEventReaderDocument.build(
+        // Observe clock & relative refresh ticks so rendered Markdown
+        // timestamps stay accurate across locale/time/resume changes.
+        _ = appState.markdownTimestampClock.generation
+        _ = relativeTimestampTick
+        return NostrEventReaderDocument.build(
             for: card,
             document: activeDocument,
             mentionDisplayName: { entity in
@@ -71,12 +114,17 @@ struct NostrEventReaderView: View {
                     return mentionDisplayNameOverride(entity)
                 }
                 return appState.mentionDisplayName(for: entity)
-            }
+            },
+            timestampContext: timestampContext
         )
     }
 
     private var activeImageSession: NostrReaderImageSession {
         imageSessionOverride ?? ownedImageSession
+    }
+
+    private var activeTimestampScheduler: RelativeTimestampRefreshScheduler {
+        timestampRefreshSchedulerOverride ?? ownedTimestampRefreshScheduler
     }
 
     private var currentAccountScope: String {
@@ -94,9 +142,15 @@ struct NostrEventReaderView: View {
         IdentityPresentation.canonicalNpub(accountIdHex: card.authorPubkeyHex)
     }
 
+    private var isTemporarilyCovered: Bool {
+        fullscreenImage != nil || pendingExternalLink != nil || selectedProfileNpub != nil
+    }
+
     var body: some View {
+        let _ = appState.markdownTimestampClock.formatGeneration
         let document = readerDocument
         let session = activeImageSession
+        let relativeSeconds = document.timestamps.relativeUnixSeconds
 
         NavigationStack {
             ScrollView {
@@ -121,7 +175,8 @@ struct NostrEventReaderView: View {
                                 item,
                                 session: session,
                                 showsInlineConsentButton: document.imageItems.count == 1,
-                                linkVerdicts: document.linkVerdicts
+                                linkVerdicts: document.linkVerdicts,
+                                containsTimestamps: document.timestamps.containsTimestamps
                             )
                         }
                     }
@@ -136,8 +191,7 @@ struct NostrEventReaderView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(L10n.string("Close")) {
-                        session.invalidate()
-                        dismiss()
+                        closeReader()
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -156,22 +210,30 @@ struct NostrEventReaderView: View {
                     .toolbarRole(.editor)
             }
         }
+        .onAppear {
+            syncRelativeTimestampSchedule(relativeSeconds: relativeSeconds, isVisible: true)
+        }
         .onDisappear {
+            syncRelativeTimestampSchedule(relativeSeconds: [], isVisible: false)
+            // Presenting fullscreen image, link confirmation, or pushed author
+            // profile temporarily covers the reader on iOS without dismissing it.
+            // Keep the image session alive until actual reader dismissal.
+            guard !isTemporarilyCovered else { return }
             activeImageSession.invalidate()
+        }
+        .onChange(of: relativeSeconds) { _, updated in
+            syncRelativeTimestampSchedule(relativeSeconds: updated, isVisible: true)
+        }
+        .onChange(of: scenePhase) { _, updatedPhase in
+            activeTimestampScheduler.setActive(updatedPhase == .active)
         }
         .onChange(of: currentAccountScope) { _, updatedScope in
             guard !accountScope.isEmpty,
                   updatedScope.caseInsensitiveCompare(accountScope) != .orderedSame
             else { return }
-            activeImageSession.invalidate()
-            dismiss()
+            closeReader()
         }
-        .onChange(of: appState.runtimeGeneration) { _, updatedGeneration in
-            guard updatedGeneration != runtimeGeneration else { return }
-            activeImageSession.invalidate()
-            dismiss()
-        }
-        .task(id: "\(card.eventIdHex)|\(card.readerBody.hashValue)") {
+        .task(id: "\(card.eventIdHex)|\(card.readerBody.hashValue)|\(parsedDocument == nil ? appState.runtimeGeneration : 0)") {
             await parseBodyIfNeeded()
         }
         .sheet(item: $pendingExternalLink) { link in
@@ -198,6 +260,27 @@ struct NostrEventReaderView: View {
                 fullscreenImage = nil
             }
             .appAppearance()
+        }
+    }
+
+    private func closeReader() {
+        activeTimestampScheduler.cancel()
+        activeImageSession.invalidate()
+        dismiss()
+    }
+
+    private func syncRelativeTimestampSchedule(relativeSeconds: [Int64], isVisible: Bool) {
+        let scheduler = activeTimestampScheduler
+        scheduler.relativeUnixSeconds = { rowID in
+            rowID == "reader" ? relativeSeconds : []
+        }
+        scheduler.refreshRows = { _ in
+            relativeTimestampTick &+= 1
+        }
+        scheduler.setRowVisible("reader", isVisible: isVisible && !relativeSeconds.isEmpty)
+        scheduler.setActive(isVisible && scenePhase == .active && !relativeSeconds.isEmpty)
+        if isVisible && !relativeSeconds.isEmpty {
+            scheduler.reschedule()
         }
     }
 
@@ -232,7 +315,7 @@ struct NostrEventReaderView: View {
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
 
-                Text(card.displayDate, format: .dateTime.year().month(.abbreviated).day().hour().minute())
+                Text(verbatim: Self.formattedReaderDate(card.displayDate, locale: resolvedLocale))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -280,29 +363,56 @@ struct NostrEventReaderView: View {
         _ item: NostrEventReaderItem,
         session: NostrReaderImageSession,
         showsInlineConsentButton: Bool,
-        linkVerdicts: [URL: MarkdownLinkVerdictFfi]
+        linkVerdicts: [URL: MarkdownLinkVerdictFfi],
+        containsTimestamps: Bool
     ) -> some View {
         switch item {
-        case .markdown(_, let blocks):
-            MarkdownMessageView(blocks: blocks, spacing: 10)
+        case .markdown(_, let blocks, let quoteDepth, let listIndentDepth):
+            wrappedReaderContent(quoteDepth: quoteDepth, listIndentDepth: listIndentDepth) {
+                MarkdownMessageView(
+                    blocks: blocks,
+                    spacing: 10,
+                    containsTimestamps: containsTimestamps
+                )
                 .foregroundStyle(.primary)
                 .environment(\.messageTextIsOutgoing, false)
                 .environment(\.copyMessageLink, MessageLinkCopyAction(presenting: appState))
                 .environment(\.openURL, OpenURLAction { url in
                     handleReaderLink(url, verdicts: linkVerdicts)
                 })
+            }
 
         case .image(let imageItem):
-            NostrReaderImageSlotView(
-                item: imageItem,
-                session: session,
-                showsInlineConsentButton: showsInlineConsentButton
-            ) { loadedImage in
-                fullscreenImage = NostrFullscreenImageItem(
-                    id: imageItem.id,
-                    image: loadedImage,
-                    altText: imageItem.altText
-                )
+            let quoteDepth: Int = switch imageItem.container {
+            case .blockQuote(let depth): depth
+            case .none, .listItem: 0
+            }
+            let listIndentDepth: Int = switch imageItem.container {
+            case .listItem(let depth, _): depth
+            case .none, .blockQuote: 0
+            }
+            let listMarker: MarkdownDisplayListItem.Marker? = switch imageItem.container {
+            case .listItem(_, let marker): marker
+            case .none, .blockQuote: nil
+            }
+            wrappedReaderContent(quoteDepth: quoteDepth, listIndentDepth: listIndentDepth) {
+                HStack(alignment: .top, spacing: 6) {
+                    if let listMarker {
+                        listMarkerView(listMarker)
+                            .padding(.top, 2)
+                    }
+                    NostrReaderImageSlotView(
+                        item: imageItem,
+                        session: session,
+                        showsInlineConsentButton: showsInlineConsentButton
+                    ) { loadedImage in
+                        fullscreenImage = NostrFullscreenImageItem(
+                            id: imageItem.id,
+                            image: loadedImage,
+                            altText: imageItem.altText
+                        )
+                    }
+                }
             }
 
         case .plainText(_, let text):
@@ -313,8 +423,49 @@ struct NostrEventReaderView: View {
         }
     }
 
+    @ViewBuilder
+    private func listMarkerView(_ marker: MarkdownDisplayListItem.Marker) -> some View {
+        switch marker {
+        case .bullet:
+            Text(verbatim: "•")
+        case .ordered(let label):
+            Text(label)
+                .monospacedDigit()
+        case .task(let done):
+            Image(systemName: done ? "checkmark.square" : "square")
+                .font(.subheadline)
+                .accessibilityLabel(done ? L10n.string("Completed task") : L10n.string("Open task"))
+        }
+    }
+
+    @ViewBuilder
+    private func wrappedReaderContent<Content: View>(
+        quoteDepth: Int,
+        listIndentDepth: Int,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let clampedQuoteDepth = min(quoteDepth, MarkdownMessageBuilder.maxIndentDepth)
+        let leadingIndent = CGFloat(min(listIndentDepth, MarkdownMessageBuilder.maxIndentDepth)) * 18
+        if clampedQuoteDepth > 0 {
+            HStack(alignment: .top, spacing: 7) {
+                ForEach(0..<clampedQuoteDepth, id: \.self) { _ in
+                    Capsule()
+                        .fill(Color.accentColor)
+                        .frame(width: 3)
+                }
+                content()
+                    .layoutPriority(1)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, leadingIndent)
+        } else {
+            content()
+                .padding(.leading, leadingIndent)
+        }
+    }
+
     private func parseBodyIfNeeded() async {
-        guard preparsedDocument == nil, !card.readerBody.isEmpty else { return }
+        guard preparsedDocument == nil, parsedDocument == nil, !card.readerBody.isEmpty else { return }
         if let parseMarkdownOverride {
             isParsingMarkdown = true
             let doc = await parseMarkdownOverride(card.readerBody)
@@ -341,8 +492,7 @@ struct NostrEventReaderView: View {
                 selectedProfileNpub = npub
                 return .handled
             case .openChat(let groupIdHex):
-                activeImageSession.invalidate()
-                dismiss()
+                closeReader()
                 appState.presentChat(groupIdHex: groupIdHex)
                 return .handled
             case .openExternalDirectly(let target):
@@ -373,8 +523,7 @@ struct NostrEventReaderView: View {
             selectedProfileNpub = npub
             return .handled
         case .openChat(let groupIdHex):
-            activeImageSession.invalidate()
-            dismiss()
+            closeReader()
             appState.presentChat(groupIdHex: groupIdHex)
             return .handled
         case .confirmExternal(let external):

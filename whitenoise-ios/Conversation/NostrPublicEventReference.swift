@@ -419,17 +419,18 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
                     walkBlocks(inner, depth: depth + 1)
                 case .listBlock(_, _, let items):
                     for item in items {
-                        guard canContinue else { return }
+                        guard consumeNode() else { return }
                         walkBlocks(item.blocks, depth: depth + 1)
                     }
                 case .table(_, let header, let rows):
                     for cell in header {
-                        guard canContinue else { return }
+                        guard consumeNode() else { return }
                         walkInlines(cell.inlines, depth: depth + 1)
                     }
                     for row in rows {
+                        guard consumeNode() else { return }
                         for cell in row {
-                            guard canContinue else { return }
+                            guard consumeNode() else { return }
                             walkInlines(cell.inlines, depth: depth + 1)
                         }
                     }
@@ -473,23 +474,35 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
             guard canContinue, !text.isEmpty else { return }
             let nsText = text as NSString
             let fullRange = NSRange(location: 0, length: nsText.length)
-            var explicitRanges: [NSRange] = []
 
-            for match in Self.explicitNostrRegex.matches(in: text, range: fullRange) {
-                guard canContinue else { return }
-                explicitRanges.append(match.range)
-                let candidate = nsText.substring(with: match.range)
-                if let parsed = NostrPublicEventReference.parse(candidate, allowInvalid: true) {
-                    append(parsed)
-                }
+            struct CandidateMatch {
+                let range: NSRange
+                let allowInvalid: Bool
+            }
+
+            let explicitMatches = Self.explicitNostrRegex.matches(in: text, range: fullRange)
+            let explicitRanges = explicitMatches.map(\.range)
+            var candidates: [CandidateMatch] = explicitMatches.map {
+                CandidateMatch(range: $0.range, allowInvalid: true)
             }
 
             for match in Self.bareEventRegex.matches(in: text, range: fullRange) {
-                guard canContinue else { return }
                 let overlapsExplicit = explicitRanges.contains { NSIntersectionRange($0, match.range).length > 0 }
                 guard !overlapsExplicit else { continue }
-                let candidate = nsText.substring(with: match.range)
-                if let parsed = NostrPublicEventReference.parse(candidate, allowInvalid: false) {
+                candidates.append(CandidateMatch(range: match.range, allowInvalid: false))
+            }
+
+            candidates.sort { lhs, rhs in
+                if lhs.range.location != rhs.range.location {
+                    return lhs.range.location < rhs.range.location
+                }
+                return lhs.range.length > rhs.range.length
+            }
+
+            for candidate in candidates {
+                guard canContinue else { return }
+                let raw = nsText.substring(with: candidate.range)
+                if let parsed = NostrPublicEventReference.parse(raw, allowInvalid: candidate.allowInvalid) {
                     append(parsed)
                 }
             }
