@@ -383,7 +383,7 @@ final class ConversationViewModel {
     @ObservationIgnored private let groupCalls: ConversationGroupCalls
     @ObservationIgnored private let agentRequestCalls: AgentRequestCalls
     @ObservationIgnored private let readMarkerSleep: @Sendable (Duration) async throws -> Void
-    @ObservationIgnored private let readMarkerMarkRead: ConversationReadMarker.MarkReadHandler
+    @ObservationIgnored private let readMarkerMarkRead: ConversationReadMarker.MarkReadHandler?
     @ObservationIgnored let advisoryPrompter = GroupChangeAdvisoryPrompter()
     /// Sends NIP-30 custom emoji drawn from `customEmojiCatalog`; holds the
     /// uploaded references retries reuse.
@@ -1403,7 +1403,7 @@ final class ConversationViewModel {
         groupCalls: ConversationGroupCalls = .live,
         agentRequestCalls: AgentRequestCalls = .live,
         readMarkerSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-        readMarkerMarkRead: @escaping ConversationReadMarker.MarkReadHandler = ConversationReadMarker.defaultMarkRead
+        readMarkerMarkRead: ConversationReadMarker.MarkReadHandler? = nil
     ) {
         self.appState = appState
         self.openedAccountRef = appState.activeAccountRef

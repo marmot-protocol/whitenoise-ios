@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import MarmotKit
 @testable import whitenoise_ios
@@ -66,6 +67,133 @@ struct AccountAttentionTests {
         let replaced = cursor.accept(generation: "replaced", sequence: 100)
         #expect(newer && !duplicate && !older && !replaced)
         #expect(cursor.sequence == 6)
+    }
+
+    @Test func unavailableAccountReusesPersistedTotalAcrossRelaunchSoReadyProfileUpdatesBadge() throws {
+        let suiteName = "AccountAttentionTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let accounts = [account("a"), account("b")]
+        let initialStore = AccountUnreadStore(defaults: defaults)
+        initialStore.applyAttention(snapshot([
+            entry("a", .ready(total: total(4))),
+            entry("b", .ready(total: total(2))),
+        ]), accounts: accounts)
+        #expect(initialStore.applicationBadgeCount() == 6)
+
+        // Simulate cold relaunch: profile A was read down to 0 while profile B
+        // is unavailable since startup. B reuses its last-known persisted total
+        // so the app badge lowers from 6 to 2 instead of stalling at nil.
+        let relaunched = AccountUnreadStore(defaults: defaults)
+        relaunched.applyAttention(snapshot([
+            entry("a", .ready(total: total(0))),
+            entry("b", .unavailable(reason: .readFailed)),
+        ]), accounts: accounts)
+        #expect(relaunched.applicationBadgeCount() == 2)
+        #expect(relaunched.unavailableAccountIds == ["b"])
+        #expect(relaunched.badgeCount(forAccountIdHex: "b") == nil)
+
+        // Linked-device read sync later reports B ready at 0 -> badge clears.
+        relaunched.applyAttention(snapshot([
+            entry("a", .ready(total: total(0))),
+            entry("b", .ready(total: total(0))),
+        ]), accounts: accounts)
+        #expect(relaunched.applicationBadgeCount() == 0)
+        #expect(relaunched.unavailableAccountIds.isEmpty)
+    }
+
+    @Test func unavailableAccountWithoutPersistedTotalStillSuppressesBadgeClear() throws {
+        let suiteName = "AccountAttentionTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let accounts = [account("a"), account("b")]
+        let store = AccountUnreadStore(defaults: defaults)
+        store.applyAttention(snapshot([
+            entry("a", .ready(total: total(0))),
+            entry("b", .unavailable(reason: .preparing)),
+        ]), accounts: accounts)
+        #expect(store.summary(forAccountIdHex: "b") == nil)
+        #expect(store.applicationBadgeCount() == nil)
+
+        store.applyAttention(snapshot([
+            entry("a", .ready(total: total(0))),
+            entry("b", .ready(total: total(3))),
+        ]), accounts: accounts)
+        #expect(store.applicationBadgeCount() == 3)
+    }
+
+    @Test func finiteRefreshOmittedSignedInAccountPreservesUnavailabilityAndLastKnownTotal() throws {
+        let suiteName = "AccountAttentionTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let accounts = [account("a"), account("b")]
+        let initialStore = AccountUnreadStore(defaults: defaults)
+        initialStore.refreshed(from: [
+            AccountUnreadFfi(
+                accountIdHex: "a",
+                unreadCount: 3,
+                unreadConversations: 1,
+                attentionOnlyConversations: 0,
+                hasUnread: true
+            ),
+            AccountUnreadFfi(
+                accountIdHex: "b",
+                unreadCount: 2,
+                unreadConversations: 1,
+                attentionOnlyConversations: 0,
+                hasUnread: true
+            ),
+        ], accounts: accounts)
+        #expect(initialStore.applicationBadgeCount() == 5)
+
+        // Relaunch where MDK's legacy summary omits unreadable profile B:
+        // B stays unavailable using its persisted 2 instead of inventing 0.
+        let relaunched = AccountUnreadStore(defaults: defaults)
+        relaunched.refreshed(from: [
+            AccountUnreadFfi(
+                accountIdHex: "a",
+                unreadCount: 0,
+                unreadConversations: 0,
+                attentionOnlyConversations: 0,
+                hasUnread: false
+            ),
+        ], accounts: accounts)
+        #expect(relaunched.unavailableAccountIds == ["b"])
+        #expect(relaunched.applicationBadgeCount() == 2)
+
+        // Omitting a never-known signed-in account suppresses badge clear.
+        relaunched.refreshed(from: [
+            AccountUnreadFfi(
+                accountIdHex: "a",
+                unreadCount: 0,
+                unreadConversations: 0,
+                attentionOnlyConversations: 0,
+                hasUnread: false
+            ),
+        ], accounts: [account("a"), account("c")])
+        #expect(relaunched.unavailableAccountIds == ["c"])
+        #expect(relaunched.applicationBadgeCount() == nil)
+
+        // Signing out B drops its persisted total so a relaunch clears cleanly.
+        relaunched.refreshed(from: [
+            AccountUnreadFfi(
+                accountIdHex: "a",
+                unreadCount: 0,
+                unreadConversations: 0,
+                attentionOnlyConversations: 0,
+                hasUnread: false
+            ),
+        ], accounts: [account("a"), account("b", signedOut: true)])
+        #expect(relaunched.applicationBadgeCount() == 0)
+        let afterSignOut = AccountUnreadStore(defaults: defaults)
+        afterSignOut.applyAttention(snapshot([
+            entry("a", .ready(total: total(0))),
+            entry("b", .unavailable(reason: .readFailed)),
+        ]), accounts: [account("a"), account("b")])
+        #expect(afterSignOut.applicationBadgeCount() == nil)
     }
 
     private func account(_ id: String, signedOut: Bool = false) -> AccountSummaryFfi {

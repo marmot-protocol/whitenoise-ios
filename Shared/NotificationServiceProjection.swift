@@ -126,8 +126,10 @@ nonisolated enum NotificationServiceSettingsReadPolicy {
 nonisolated enum NotificationServiceStorageReader {
     static func applicationBadgeCount(marmot: Marmot) async -> Int? {
         await offMain {
-            guard let summaries = try? marmot.accountUnreadSummary() else { return nil }
-            return ApplicationBadgeCountProjection.count(for: summaries)
+            guard let accounts = try? marmot.listAccounts(),
+                  let summaries = try? marmot.accountUnreadSummary()
+            else { return nil }
+            return ApplicationBadgeCountProjection.count(for: summaries, accounts: accounts)
         }
     }
 

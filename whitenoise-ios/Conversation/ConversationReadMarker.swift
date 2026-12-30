@@ -77,9 +77,11 @@ final class ConversationReadMarker {
     private let onReadBoundaryChanged: (() -> Void)?
     private let sleep: @Sendable (Duration) async throws -> Void
     private let markRead: MarkReadHandler
+    private let usesDefaultMarkRead: Bool
 
     private var pendingWatermark: Watermark?
     private var inFlightFlush: (taskID: UUID, watermark: Watermark)?
+    private var isSuspensionFlushInProgress = false
     private var pendingAccountRef: String?
     private var flushedWatermark: Watermark?
     private var lastNotifiedReadBoundary: ReadBoundary = .none
@@ -127,7 +129,7 @@ final class ConversationReadMarker {
         onChatListRowUpdated: ((ChatListRowFfi) -> Void)?,
         onReadBoundaryChanged: (() -> Void)? = nil,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-        markRead: @escaping MarkReadHandler = ConversationReadMarker.defaultMarkRead
+        markRead: MarkReadHandler? = nil
     ) {
         self.groupIdHex = groupIdHex
         self.appState = appState
@@ -135,7 +137,9 @@ final class ConversationReadMarker {
         self.onChatListRowUpdated = onChatListRowUpdated
         self.onReadBoundaryChanged = onReadBoundaryChanged
         self.sleep = sleep
-        self.markRead = markRead
+        self.markRead = markRead ?? ConversationReadMarker.defaultMarkRead
+        self.usesDefaultMarkRead = markRead == nil
+        appState?.registerReadMarker(self)
     }
 
     func advanceWatermark(to record: AppMessageRecordFfi, isDeleted: Bool) {
@@ -666,31 +670,155 @@ final class ConversationReadMarker {
         return canUseRuntime ? .flush : .retryWhenRuntimeReturns
     }
 
+    /// Persists any pending read watermark immediately before background
+    /// suspension using the caller's leased runtime client, bypassing the
+    /// coalescing delay. Returns `true` when MDK confirmed a read-marker write.
+    /// Failures or timeouts preserve the pending watermark for foreground retry.
+    func flushPendingReadMarksForSuspension(using client: MarmotClient) async -> Bool {
+        defer { notifyReadBoundaryChangedIfNeeded() }
+        guard let appState, !isSuspensionFlushInProgress else { return false }
+        promoteUnplacedSavedMarkerIfPossible()
+        pruneSupersededPendingWatermark()
+
+        // Take over any coalescing or in-flight foreground read task so the
+        // suspension flush executes once under the leased client.
+        if let interrupted = inFlightFlush?.watermark, let accountRef = pendingAccountRef {
+            preservePendingWatermarkForRetry(interrupted, accountRef: accountRef)
+            inFlightFlush = nil
+        }
+        if let scheduled = readMarkTask {
+            scheduled.cancel()
+            readMarkTask = nil
+            readMarkTaskID = nil
+        }
+
+        guard let accountRef = pendingAccountRef,
+              appState.activeAccountRef == accountRef,
+              let rawWatermark = pendingWatermark
+        else { return false }
+
+        let watermark = Watermark(
+            messageIdHex: rawWatermark.messageIdHex,
+            orderKey: resolvedOrderKey(for: rawWatermark)
+        )
+        let flushID = UUID()
+        let startedRuntimeGeneration = appState.runtimeGeneration
+        let savedMarkerGenerationBeforeAwait = unplacedSavedMarkerGeneration
+        pendingWatermark = nil
+        inFlightFlush = (taskID: flushID, watermark: watermark)
+        isSuspensionFlushInProgress = true
+        defer {
+            isSuspensionFlushInProgress = false
+            if inFlightFlush?.taskID == flushID {
+                inFlightFlush = nil
+            }
+            notifyReadBoundaryChangedIfNeeded()
+        }
+
+        let signpost = Self.performanceSignposter.beginInterval("ConversationReadMarker.flushPendingReadMarksForSuspension")
+        defer { Self.performanceSignposter.endInterval("ConversationReadMarker.flushPendingReadMarksForSuspension", signpost) }
+
+        do {
+            let results: [TimelineReadMarkResult]
+            if usesDefaultMarkRead {
+                results = await client.markTimelineMessagesRead(
+                    accountRef: accountRef,
+                    groupIdHex: groupIdHex,
+                    messageIdHexes: [watermark.messageIdHex]
+                )
+            } else {
+                results = try await markRead(appState, accountRef, groupIdHex, [watermark.messageIdHex])
+            }
+            lastFlushFailureCategory = results.compactMap(\.failureCategory).last
+            let latestRow = results.compactMap(\.row).last
+            if let latestRow, appState.runtimeGeneration == startedRuntimeGeneration {
+                onChatListRowUpdated?(latestRow)
+            }
+            if results.contains(where: \.succeeded) {
+                settleSuccessfulFlush(
+                    watermark: watermark,
+                    latestRow: latestRow,
+                    savedMarkerGenerationBeforeAwait: savedMarkerGenerationBeforeAwait
+                )
+                failedFlushAttempts = 0
+                if pendingWatermark == nil {
+                    pendingAccountRef = nil
+                }
+                notifyReadBoundaryChangedIfNeeded()
+                let notifications = appState.notifications
+                let groupIdHex = groupIdHex
+                let messageIdHex = watermark.messageIdHex
+                let stillHasUnread = latestRow?.hasUnread
+                // Reconcile Notification Center asynchronously so a slow
+                // listing never delays terminal SQLCipher closure.
+                Task { @MainActor [weak appState] in
+                    guard let appState, !appState.blocksAccountWork else { return }
+                    await notifications.reconcileDeliveredNotificationsAfterRead(
+                        accountRef: accountRef,
+                        groupIdHex: groupIdHex,
+                        readMessageIdHexes: [messageIdHex],
+                        conversationStillHasUnread: stillHasUnread
+                    )
+                }
+                return true
+            }
+        } catch {
+            lastFlushFailureCategory = MarmotClient.readMarkFailureCategory(for: error)
+        }
+
+        preservePendingWatermarkForRetry(watermark, accountRef: accountRef)
+        return false
+    }
+
+    private func preservePendingWatermarkForRetry(_ failedWatermark: Watermark, accountRef: String) {
+        let liveFailed = Watermark(
+            messageIdHex: failedWatermark.messageIdHex,
+            orderKey: resolvedOrderKey(for: failedWatermark)
+        )
+        let livePendingKey = pendingWatermark.map(resolvedOrderKey(for:))
+        let keepFailed = !liveFailed.orderKey.isUnresolvedOptimistic && (
+            livePendingKey == nil || Self.nextWatermark(
+                candidateKey: liveFailed.orderKey,
+                pendingKey: livePendingKey,
+                flushedKey: nil,
+                kind: MessageSemantics.kindChat,
+                tags: [],
+                isDeleted: false
+            ) != nil
+        )
+        if keepFailed {
+            pendingWatermark = liveFailed
+            pendingAccountRef = accountRef
+        }
+    }
+
     /// Cancels any scheduled flush task without dropping the parked watermark,
     /// so a foreground resume can flush it through `flushIfNeeded()`.
     func suspendPendingReadMarks() {
         defer { notifyReadBoundaryChangedIfNeeded() }
-        if let interrupted = inFlightFlush?.watermark {
-            let liveInterrupted = Watermark(
-                messageIdHex: interrupted.messageIdHex,
-                orderKey: resolvedOrderKey(for: interrupted)
-            )
-            let livePendingKey = pendingWatermark.map(resolvedOrderKey(for:))
-            let keepInterrupted = !liveInterrupted.orderKey.isUnresolvedOptimistic && (
-                livePendingKey == nil || Self.nextWatermark(
-                    candidateKey: liveInterrupted.orderKey,
-                    pendingKey: livePendingKey,
-                    flushedKey: nil,
-                    kind: MessageSemantics.kindChat,
-                    tags: [],
-                    isDeleted: false
-                ) != nil
-            )
-            if keepInterrupted {
-                pendingWatermark = liveInterrupted
+        if !isSuspensionFlushInProgress {
+            if let interrupted = inFlightFlush?.watermark {
+                let liveInterrupted = Watermark(
+                    messageIdHex: interrupted.messageIdHex,
+                    orderKey: resolvedOrderKey(for: interrupted)
+                )
+                let livePendingKey = pendingWatermark.map(resolvedOrderKey(for:))
+                let keepInterrupted = !liveInterrupted.orderKey.isUnresolvedOptimistic && (
+                    livePendingKey == nil || Self.nextWatermark(
+                        candidateKey: liveInterrupted.orderKey,
+                        pendingKey: livePendingKey,
+                        flushedKey: nil,
+                        kind: MessageSemantics.kindChat,
+                        tags: [],
+                        isDeleted: false
+                    ) != nil
+                )
+                if keepInterrupted {
+                    pendingWatermark = liveInterrupted
+                }
             }
+            inFlightFlush = nil
         }
-        inFlightFlush = nil
         readMarkTask?.cancel()
         readMarkTask = nil
         readMarkTaskID = nil

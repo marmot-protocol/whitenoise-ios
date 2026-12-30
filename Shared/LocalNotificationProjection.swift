@@ -70,6 +70,16 @@ nonisolated enum ApplicationBadgeCountProjection {
         return Int(min(total, UInt64(Int.max)))
     }
 
+    static func count<S: Sequence>(
+        for summaries: S,
+        accounts: [AccountSummaryFfi]
+    ) -> Int where S.Element == AccountUnreadFfi {
+        let eligibleAccountIds = Set(
+            accounts.filter { !$0.signedOut && !$0.unlinked }.map(\.accountIdHex)
+        )
+        return count(for: summaries.filter { eligibleAccountIds.contains($0.accountIdHex) })
+    }
+
     static func contribution(for summary: AccountUnreadFfi) -> UInt64 {
         let (count, overflow) = summary.unreadCount.addingReportingOverflow(
             summary.attentionOnlyConversations
