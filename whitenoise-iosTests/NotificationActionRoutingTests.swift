@@ -778,6 +778,422 @@ struct NotificationActionRoutingTests {
             _ = try await cancelledLookupTask.value
         }
     }
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func stalledDeliveredListingDoesNotBlockRuntimeReleaseOrTriggerReconnectAcrossActions() async throws {
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Stalled listing notification action test hung", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"],
+                bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            let groupIdHex = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label,
+                name: "Stalled Listing Chat",
+                memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated().groupIdHex
+            let firstSent = try await client.sendText(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                text: "Target message"
+            )
+            let targetMessageId = try #require(firstSent.messageIds.first)
+
+            let listingEntered = TestLatch()
+            let releaseListing = TestLatch()
+            defer { releaseListing.signal() }
+            let pauseNextListing = Mutex(true)
+            let removedDelivered = Mutex<[String]>([])
+            let scheduledFailures = Mutex<[UNNotificationRequest]>([])
+            let staleDeliveredDescriptor = DeliveredNotificationDescriptor(
+                identifier: "delivered-msg-1",
+                route: LocalNotificationRoute(
+                    accountRef: account.label,
+                    groupIdHex: groupIdHex,
+                    notificationKey: "delivered-msg-1",
+                    messageIdHex: targetMessageId
+                ),
+                isMessageNotification: true,
+                isActionFailure: false,
+                accountIdHex: account.accountIdHex
+            )
+
+            let notifications = AppNotifications.test(
+                deliveredNotificationDescriptorsProvider: {
+                    let shouldPause = pauseNextListing.withLock { armed -> Bool in
+                        guard armed else { return false }
+                        armed = false
+                        return true
+                    }
+                    if shouldPause {
+                        listingEntered.signal()
+                        await releaseListing.hold()
+                    }
+                    return [staleDeliveredDescriptor]
+                },
+                deliveredNotificationIdentifiersRemover: { ids in
+                    removedDelivered.withLock { $0.append(contentsOf: ids) }
+                },
+                notificationRequestScheduler: { request in
+                    scheduledFailures.withLock { $0.append(request) }
+                }
+            )
+            let appState = AppState.test(
+                client: client,
+                notifications: notifications
+            )
+            notifications.configure(appState: appState)
+            appState.setPhase(.ready)
+            appState.setAppSceneActive(true)
+            appState.accountStore.accounts = [account]
+            appState.activeAccountRef = account.label
+            let initialGeneration = appState.runtimeGeneration
+
+            let route = LocalNotificationRoute(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                notificationKey: "notif-react-stalled",
+                messageIdHex: targetMessageId
+            )
+
+            // 1. Reaction succeeds and releases runtime while delivered listing is stalled.
+            await appState.performNotificationAction(
+                .react(route, accountIdHex: account.accountIdHex, messageIdHex: targetMessageId, emoji: "🔥"),
+                notificationPreviewMode: { .senderAndMessage }
+            )
+            #expect(appState.client === client)
+            #expect(appState.runtimeGeneration == initialGeneration)
+            #expect(!client.marmot.storageIsClosed())
+            #expect(scheduledFailures.withLock { $0.isEmpty })
+            #expect(appState.toastState.activeToast == nil)
+
+            try await listingEntered.wait()
+            releaseListing.signal()
+            try await eventually {
+                removedDelivered.withLock { $0.contains("delivered-msg-1") }
+            }
+            let reactionsAfterLateCallback = try await client.messageReactions(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                messageIdHex: targetMessageId
+            )
+            #expect(reactionsAfterLateCallback.count == 1)
+            #expect(appState.runtimeGeneration == initialGeneration)
+
+            // 2. Spot-check Reply under a stalled listing: completes without reconnect,
+            //    and if the chat is deleted before the late listing resolves, stale cleanup is skipped.
+            let replyListingEntered = TestLatch()
+            let releaseReplyListing = TestLatch()
+            defer { releaseReplyListing.signal() }
+            let replyNotifications = AppNotifications.test(
+                deliveredNotificationDescriptorsProvider: {
+                    replyListingEntered.signal()
+                    await releaseReplyListing.hold()
+                    return [staleDeliveredDescriptor]
+                },
+                deliveredNotificationIdentifiersRemover: { ids in
+                    removedDelivered.withLock { $0.append(contentsOf: ids) }
+                },
+                notificationRequestScheduler: { request in
+                    scheduledFailures.withLock { $0.append(request) }
+                }
+            )
+            let replyState = AppState.test(client: client, notifications: replyNotifications)
+            replyNotifications.configure(appState: replyState)
+            replyState.setPhase(.ready)
+            replyState.setAppSceneActive(true)
+            replyState.accountStore.accounts = [account]
+            replyState.activeAccountRef = account.label
+            let replyGeneration = replyState.runtimeGeneration
+
+            let replyRoute = LocalNotificationRoute(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                notificationKey: "notif-reply-stalled",
+                messageIdHex: targetMessageId
+            )
+            removedDelivered.withLock { $0.removeAll() }
+            await replyState.performNotificationAction(.reply(replyRoute, text: "Quick reply"))
+            #expect(replyState.client === client)
+            #expect(replyState.runtimeGeneration == replyGeneration)
+            #expect(!client.marmot.storageIsClosed())
+            #expect(scheduledFailures.withLock { $0.isEmpty })
+
+            try await replyListingEntered.wait()
+            // Simulate conversation deletion before the stalled listing finishes.
+            _ = replyNotifications.beginConversationCleanup(
+                forGroupIdHex: groupIdHex,
+                accountRef: account.label,
+                accountIdHex: account.accountIdHex
+            )
+            releaseReplyListing.signal()
+            await replyNotifications.drainNotificationCenterMutations()
+            #expect(!removedDelivered.withLock { $0.contains("delivered-msg-1") })
+
+            // 3. Spot-check Mark Read under a stalled listing: completes without reconnect.
+            let markReadListingEntered = TestLatch()
+            let releaseMarkReadListing = TestLatch()
+            defer { releaseMarkReadListing.signal() }
+            let markReadNotifications = AppNotifications.test(
+                deliveredNotificationDescriptorsProvider: {
+                    markReadListingEntered.signal()
+                    await releaseMarkReadListing.hold()
+                    return [staleDeliveredDescriptor]
+                },
+                deliveredNotificationIdentifiersRemover: { ids in
+                    removedDelivered.withLock { $0.append(contentsOf: ids) }
+                }
+            )
+            let markReadState = AppState.test(client: client, notifications: markReadNotifications)
+            markReadNotifications.configure(appState: markReadState)
+            markReadState.setPhase(.ready)
+            markReadState.setAppSceneActive(true)
+            markReadState.accountStore.accounts = [account]
+            markReadState.activeAccountRef = account.label
+            let markReadGeneration = markReadState.runtimeGeneration
+
+            removedDelivered.withLock { $0.removeAll() }
+            await markReadState.performNotificationAction(
+                .markRead(
+                    LocalNotificationRoute(
+                        accountRef: account.label,
+                        groupIdHex: groupIdHex,
+                        notificationKey: "notif-mark-read-stalled",
+                        messageIdHex: targetMessageId
+                    ),
+                    messageIdHex: targetMessageId
+                )
+            )
+            #expect(markReadState.client === client)
+            #expect(markReadState.runtimeGeneration == markReadGeneration)
+            #expect(!client.marmot.storageIsClosed())
+            try await markReadListingEntered.wait()
+            releaseMarkReadListing.signal()
+            try await eventually {
+                removedDelivered.withLock { $0.contains("delivered-msg-1") }
+            }
+            #expect(markReadState.runtimeGeneration == markReadGeneration)
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func stalledBadgeUpdateDoesNotBlockRuntimeReleaseOrTriggerReconnect() async throws {
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Stalled badge notification action test hung", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"],
+                bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+            let groupIdHex = try await client.createGroupWithOptionsDetailed(
+                accountRef: account.label,
+                name: "Stalled Badge Chat",
+                memberRefs: [],
+                options: CreateGroupOptionsFfi(description: nil, initialImage: nil, disappearingMessageSecs: 0)
+            ).requireCreated().groupIdHex
+            let sent = try await client.sendText(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                text: "Badge target"
+            )
+            let targetMessageId = try #require(sent.messageIds.first)
+
+            let badgeEntered = TestLatch()
+            let releaseBadge = TestLatch()
+            defer { releaseBadge.signal() }
+            let completedBadgeCounts = Mutex<[Int]>([])
+            let notifications = AppNotifications.test(
+                applicationBadgeCountSetter: { count in
+                    badgeEntered.signal()
+                    await releaseBadge.hold()
+                    completedBadgeCounts.withLock { $0.append(count) }
+                }
+            )
+            let appState = AppState.test(client: client, notifications: notifications)
+            notifications.configure(appState: appState)
+            appState.setPhase(.ready)
+            appState.setAppSceneActive(true)
+            appState.accountStore.accounts = [account]
+            appState.activeAccountRef = account.label
+            let initialGeneration = appState.runtimeGeneration
+
+            let route = LocalNotificationRoute(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                notificationKey: "notif-badge-stalled",
+                messageIdHex: targetMessageId
+            )
+
+            await appState.performNotificationAction(
+                .react(route, accountIdHex: account.accountIdHex, messageIdHex: targetMessageId, emoji: "🔥"),
+                notificationPreviewMode: { .senderAndMessage }
+            )
+            // Action finished and released runtime even though badge write has not resolved yet.
+            #expect(appState.client === client)
+            #expect(appState.runtimeGeneration == initialGeneration)
+            #expect(!client.marmot.storageIsClosed())
+            #expect(appState.toastState.activeToast == nil)
+
+            try await badgeEntered.wait()
+            #expect(completedBadgeCounts.withLock { $0.isEmpty })
+            releaseBadge.signal()
+            await notifications.drainApplicationBadgeUpdates()
+
+            #expect(!completedBadgeCounts.withLock { $0.isEmpty })
+            let reactions = try await client.messageReactions(
+                accountRef: account.label,
+                groupIdHex: groupIdHex,
+                messageIdHex: targetMessageId
+            )
+            #expect(reactions.count == 1)
+            #expect(appState.runtimeGeneration == initialGeneration)
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func stalledCleanupForIneligibleAccountKeepsReactionRejectionSilentWithoutReconnect() async throws {
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Stalled ineligible cleanup test hung", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: ["wss://relay.invalid.test"],
+                bootstrapRelays: ["wss://relay.invalid.test"]
+            ).account
+
+            let listingEntered = TestLatch()
+            let releaseListing = TestLatch()
+            defer { releaseListing.signal() }
+            let removedDelivered = Mutex<[String]>([])
+            let scheduledFailures = Mutex<[UNNotificationRequest]>([])
+            let missingAccountRef = "missing-account-ref"
+            let missingAccountIdHex = String(repeating: "e", count: 64)
+            let staleAccountDescriptor = DeliveredNotificationDescriptor(
+                identifier: "stale-ineligible-notif",
+                route: LocalNotificationRoute(
+                    accountRef: missingAccountRef,
+                    groupIdHex: "group-missing",
+                    notificationKey: "stale-ineligible-notif",
+                    messageIdHex: "msg-missing"
+                ),
+                isMessageNotification: true,
+                isActionFailure: false,
+                accountIdHex: missingAccountIdHex
+            )
+
+            let notifications = AppNotifications.test(
+                pendingNotificationDescriptorsProvider: {
+                    listingEntered.signal()
+                    await releaseListing.hold()
+                    return []
+                },
+                deliveredNotificationDescriptorsProvider: { [staleAccountDescriptor] },
+                deliveredNotificationIdentifiersRemover: { ids in
+                    removedDelivered.withLock { $0.append(contentsOf: ids) }
+                },
+                notificationRequestScheduler: { request in
+                    scheduledFailures.withLock { $0.append(request) }
+                }
+            )
+            let appState = AppState.test(client: client, notifications: notifications)
+            notifications.configure(appState: appState)
+            appState.setPhase(.ready)
+            appState.setAppSceneActive(true)
+            appState.accountStore.accounts = [account]
+            appState.activeAccountRef = account.label
+            let initialGeneration = appState.runtimeGeneration
+
+            let route = LocalNotificationRoute(
+                accountRef: missingAccountRef,
+                groupIdHex: "group-missing",
+                notificationKey: "acted-missing-notif",
+                messageIdHex: "msg-missing"
+            )
+
+            await appState.performNotificationAction(
+                .react(route, accountIdHex: missingAccountIdHex, messageIdHex: "msg-missing", emoji: "🔥"),
+                notificationPreviewMode: { .senderAndMessage }
+            )
+            #expect(appState.client === client)
+            #expect(appState.runtimeGeneration == initialGeneration)
+            #expect(!client.marmot.storageIsClosed())
+            #expect(scheduledFailures.withLock { $0.isEmpty })
+            #expect(appState.toastState.activeToast == nil)
+
+            try await listingEntered.wait()
+            releaseListing.signal()
+            try await eventually {
+                removedDelivered.withLock { $0.contains("stale-ineligible-notif") }
+            }
+            #expect(scheduledFailures.withLock { $0.isEmpty })
+            #expect(appState.toastState.activeToast == nil)
+            #expect(appState.runtimeGeneration == initialGeneration)
+
+            // Guard: if a rejected account becomes eligible again before its late
+            // cleanup listing resolves, the stale removal must be dropped.
+            let reactivatedListingEntered = TestLatch()
+            let releaseReactivatedListing = TestLatch()
+            defer { releaseReactivatedListing.signal() }
+            let reactivatedRemoved = Mutex<[String]>([])
+            let reactivatedDescriptor = DeliveredNotificationDescriptor(
+                identifier: "freshly-reactivated-notif",
+                route: LocalNotificationRoute(
+                    accountRef: account.label,
+                    groupIdHex: "group-reactivated",
+                    notificationKey: "freshly-reactivated-notif",
+                    messageIdHex: "msg-reactivated"
+                ),
+                isMessageNotification: true,
+                isActionFailure: false,
+                accountIdHex: account.accountIdHex
+            )
+            let reactivatedNotifications = AppNotifications.test(
+                pendingNotificationDescriptorsProvider: {
+                    reactivatedListingEntered.signal()
+                    await releaseReactivatedListing.hold()
+                    return []
+                },
+                deliveredNotificationDescriptorsProvider: { [reactivatedDescriptor] },
+                deliveredNotificationIdentifiersRemover: { ids in
+                    reactivatedRemoved.withLock { $0.append(contentsOf: ids) }
+                }
+            )
+            let reactivatedState = AppState.test(client: client, notifications: reactivatedNotifications)
+            reactivatedNotifications.configure(appState: reactivatedState)
+            reactivatedState.setPhase(.ready)
+            reactivatedState.setAppSceneActive(true)
+            // Sign out the account in MDK so `.react` silently rejects it.
+            _ = try await client.signOut(accountRef: account.label, deleteKeyPackages: false)
+            reactivatedState.accountStore.accounts = try await client.listAccounts()
+
+            await reactivatedState.performNotificationAction(
+                .react(
+                    LocalNotificationRoute(
+                        accountRef: account.label,
+                        groupIdHex: "group-reactivated",
+                        notificationKey: "acted-signed-out-notif",
+                        messageIdHex: "msg-reactivated"
+                    ),
+                    accountIdHex: account.accountIdHex,
+                    messageIdHex: "msg-reactivated",
+                    emoji: "🔥"
+                ),
+                notificationPreviewMode: { .senderAndMessage }
+            )
+            try await reactivatedListingEntered.wait()
+
+            // Sign the account back in before the stalled listing finishes.
+            _ = try await client.signInAccount(accountRef: account.label)
+            reactivatedState.accountStore.accounts = try await client.listAccounts()
+            releaseReactivatedListing.signal()
+            await reactivatedNotifications.drainNotificationCenterMutations()
+            #expect(!reactivatedRemoved.withLock { $0.contains("freshly-reactivated-notif") })
+        }
+    }
+
 }
 
 @MainActor
@@ -1173,6 +1589,7 @@ struct NotificationActionCategoryTests {
         )
         #expect(boundedLive.count == NotificationQuickReactionStore.maxLiveNotificationEmojis)
     }
+
 }
 
 private func actionTestUpdate(

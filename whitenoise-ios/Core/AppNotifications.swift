@@ -1111,7 +1111,8 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     /// given accounts.
     func removeNotifications(
         forAccountIdHexes accountIdHexes: Set<String>,
-        accountRefs: Set<String> = []
+        accountRefs: Set<String> = [],
+        shouldRemoveNotifications: @MainActor () -> Bool = { true }
     ) async {
         for accountRef in accountRefs {
             cancelForegroundBatches(accountRef: accountRef)
@@ -1120,7 +1121,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         // two reads is still caught by the second read.
         let pending = await pendingNotificationDescriptors()
         let delivered = await deliveredNotificationDescriptors()
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, shouldRemoveNotifications() else { return }
         let identifiers = AccountNotificationCleanupPolicy.identifiersToRemove(
             from: pending + delivered,
             matchingAccountIdHexes: accountIdHexes,

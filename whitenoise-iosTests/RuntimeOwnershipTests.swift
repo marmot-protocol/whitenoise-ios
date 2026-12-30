@@ -1680,6 +1680,83 @@ struct RuntimeOwnershipTests {
         await followUpPaused.release()
     }
 
+    @Test func genuineNativeOperationTimeoutStillClosesRuntimeAndReportsFailure() async throws {
+        var initialClient: MarmotClient? = try TestRuntimeScope.own(
+            MarmotClient.testClient(), ownsRoot: true, retainingClient: false)
+        let rootPath = try #require(initialClient?.rootPath)
+        let relayUrls = try #require(initialClient?.relayUrls)
+        var leasedEphemeral: MarmotClient?
+        let scheduledFailures = Mutex<[UNNotificationRequest]>([])
+        let notifications = AppNotifications.test(
+            notificationRequestScheduler: { request in
+                scheduledFailures.withLock { $0.append(request) }
+            }
+        )
+        let appState = AppState.test(
+            client: initialClient,
+            notifications: notifications,
+            runtimeClientFactory: { _, _, cursorPersistence, telemetryConfig in
+                let built = try TestRuntimeScope.own(
+                    MarmotClient(
+                        rootPath: rootPath,
+                        relayUrls: relayUrls,
+                        cursorPersistence: cursorPersistence,
+                        telemetryConfig: telemetryConfig
+                    ),
+                    ownsRoot: false,
+                    retainingClient: false
+                )
+                leasedEphemeral = built
+                return built
+            }
+        )
+        initialClient = nil
+        notifications.configure(appState: appState)
+        appState.setAppSceneActive(true)
+        await appState.bootstrap()
+        await appState.startRuntimeSuspension().value
+
+        let nativePaused = AsyncTestCheckpoint()
+        let triggerDeadline = TestLatch()
+        defer { triggerDeadline.signal() }
+        let route = LocalNotificationRoute(
+            accountRef: "test-account",
+            groupIdHex: "native-timeout-group",
+            notificationKey: "native-timeout-key",
+            messageIdHex: "native-timeout-msg"
+        )
+
+        let actionTask = Task { @MainActor in
+            await appState.runNotificationAction(
+                route: route,
+                failureTitle: L10n.string("Reply not sent"),
+                deadline: .seconds(20),
+                deadlineSleeper: { _ in try await triggerDeadline.wait() },
+                backgroundTimeRemaining: { 30 },
+                makeBackgroundTask: { name, onExpiration in
+                    BackgroundRuntimeSuspensionTask(
+                        name: name,
+                        onExpiration: onExpiration,
+                        beginBackgroundTask: { _, _ in UIBackgroundTaskIdentifier(rawValue: 112) },
+                        endBackgroundTask: { _ in }
+                    )
+                }
+            ) { _, _ in
+                await nativePaused.pause()
+                try Task.checkCancellation()
+            }
+        }
+        await nativePaused.waitUntilPaused()
+        triggerDeadline.signal()
+        await actionTask.value
+        await nativePaused.release()
+
+        let ephemeral = try #require(leasedEphemeral)
+        #expect(ephemeral.marmot.storageIsClosed())
+        #expect(scheduledFailures.withLock { $0.map(\.content.title) } == [L10n.string("Reply not sent")])
+        #expect(appState.toastState.activeToast == nil)
+    }
+
     @Test func foregroundActionBackgroundedHoldsAssertionUntilSceneSuspensionClosesStorage() async throws {
         var initialClient: MarmotClient? = try TestRuntimeScope.own(
             MarmotClient.testClient(), ownsRoot: true, retainingClient: false)

@@ -145,6 +145,9 @@ extension AppState {
         expectedConversationCleanupGeneration: UInt64? = nil,
         backgroundBatchCutoff: ContinuousClock.Instant? = nil,
         now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
+        deadlineSleeper: @escaping @Sendable (Duration) async throws -> Void = {
+            try await Task.sleep(for: $0)
+        },
         notificationPreviewMode: @escaping @MainActor () -> NotificationPreviewMode = {
             NotificationPreviewStore.mode()
         },
@@ -159,6 +162,7 @@ extension AppState {
             expectedConversationCleanupGeneration: expectedConversationCleanupGeneration,
             backgroundBatchCutoff: backgroundBatchCutoff,
             now: now,
+            deadlineSleeper: deadlineSleeper,
             notificationPreviewMode: notificationPreviewMode,
             wallClockSeconds: wallClockSeconds
         )
@@ -178,6 +182,87 @@ extension AppState {
         }
     }
 
+    private struct NotificationActionReadCleanup {
+        let messageIdHex: String
+        let conversationStillHasUnread: Bool?
+    }
+
+    private enum NotificationReactionPostAction {
+        case silentReject(accountIdHexes: Set<String>, accountRefs: Set<String>)
+        case previewBlocked
+        case published(readCleanup: NotificationActionReadCleanup?)
+    }
+
+    @MainActor
+    private func scheduleNotificationActionReadCleanup(
+        route: LocalNotificationRoute,
+        accountIdHex: String? = nil,
+        expectedConversationCleanupGeneration: UInt64,
+        readCleanup: NotificationActionReadCleanup?
+    ) {
+        // Exact-action fallback runs synchronously on `centerMutationQueue`
+        // without blocking on Notification Center's async listing callback.
+        notifications.removeDeliveredNotification(identifier: route.notificationKey)
+        guard let readCleanup else { return }
+        let notifications = notifications
+        Task { @MainActor [weak self] in
+            guard let self, !self.blocksAccountWork else { return }
+            await notifications.reconcileDeliveredNotificationsAfterRead(
+                accountRef: route.accountRef,
+                groupIdHex: route.groupIdHex,
+                readMessageIdHexes: [readCleanup.messageIdHex],
+                conversationStillHasUnread: readCleanup.conversationStillHasUnread,
+                shouldRemoveDeliveredNotifications: { [weak self] in
+                    guard let self, !self.blocksAccountWork else { return false }
+                    let resolvedAccountIdHex = accountIdHex
+                        ?? self.accounts.first(where: { $0.label == route.accountRef })?.accountIdHex
+                    guard !self.isAccountUnlinked(
+                        accountIdHex: resolvedAccountIdHex,
+                        accountRef: route.accountRef
+                    ) else { return false }
+                    return self.notifications.conversationCleanupGeneration(
+                        accountIdHex: resolvedAccountIdHex,
+                        accountRef: route.accountRef,
+                        groupIdHex: route.groupIdHex
+                    ) == expectedConversationCleanupGeneration
+                }
+            )
+        }
+    }
+
+    @MainActor
+    private func scheduleNotificationActionRejectedAccountCleanup(
+        route: LocalNotificationRoute,
+        accountIdHexes: Set<String>,
+        accountRefs: Set<String>
+    ) {
+        notifications.removeDeliveredNotification(identifier: route.notificationKey)
+        let notifications = notifications
+        Task { @MainActor [weak self] in
+            guard let self, !self.blocksAccountWork else { return }
+            await notifications.removeNotifications(
+                forAccountIdHexes: accountIdHexes,
+                accountRefs: accountRefs,
+                shouldRemoveNotifications: { [weak self] in
+                    guard let self, !self.blocksAccountWork else { return false }
+                    // A late stalled listing must not wipe notifications if one
+                    // of the rejected profiles has since become eligible again.
+                    let anyTargetNowEligible = self.accounts.contains { account in
+                        guard NotificationReactionEligibility.isAccountEligible(account),
+                              !self.isAccountUnlinked(
+                                  accountIdHex: account.accountIdHex,
+                                  accountRef: account.label
+                              )
+                        else { return false }
+                        return accountIdHexes.contains(account.accountIdHex.lowercased())
+                            || accountRefs.contains(account.label)
+                    }
+                    return !anyTargetNowEligible
+                }
+            )
+        }
+    }
+
     @MainActor
     private func perform(
         _ operation: NotificationActionOperation,
@@ -185,6 +270,7 @@ extension AppState {
         expectedConversationCleanupGeneration: UInt64?,
         backgroundBatchCutoff: ContinuousClock.Instant?,
         now: @escaping @MainActor () -> ContinuousClock.Instant,
+        deadlineSleeper: @escaping @Sendable (Duration) async throws -> Void,
         notificationPreviewMode: @escaping @MainActor () -> NotificationPreviewMode,
         wallClockSeconds: @escaping @MainActor () -> UInt64
     ) async {
@@ -196,13 +282,16 @@ extension AppState {
             presentNotification(route: route)
         case .reply(let route, let text):
             guard let reply else { return }
+            var replyCommitted = false
+            var readCleanup: NotificationActionReadCleanup?
             await runNotificationAction(
                 route: route,
                 failureTitle: L10n.string("Reply not sent"),
                 expectedConversationCleanupGeneration: cleanupGeneration,
                 backgroundBatchCutoff: backgroundBatchCutoff,
-                now: now
-            ) { [notifications, conversationDraftStore] client, markSucceeded in
+                now: now,
+                deadlineSleeper: deadlineSleeper
+            ) { [conversationDraftStore] client, markSucceeded in
                 do {
                     _ = try await client.sendTextWithClientToken(
                         accountRef: route.accountRef,
@@ -218,6 +307,7 @@ extension AppState {
                 try await client.waitForSendAttempt(
                     accountRef: route.accountRef, groupIdHex: route.groupIdHex, clientToken: reply.clientToken)
                 markSucceeded()
+                replyCommitted = true
                 // Replying implies the notified message was read. Best-effort:
                 // a failed or timed-out follow-up must not report the delivered
                 // reply as failed.
@@ -234,18 +324,20 @@ extension AppState {
                         messageIdHexes: [messageIdHex]
                     )
                     if results.contains(where: \.succeeded) {
-                        await notifications.reconcileDeliveredNotificationsAfterRead(
-                            accountRef: route.accountRef,
-                            groupIdHex: route.groupIdHex,
-                            readMessageIdHexes: [messageIdHex],
+                        readCleanup = NotificationActionReadCleanup(
+                            messageIdHex: messageIdHex,
                             conversationStillHasUnread: results.compactMap(\.row).last?.hasUnread
                         )
                     }
                 }
-                // Preserve the exact-action fallback for older deliveries that
-                // lack enough metadata for conversation-level reconciliation.
-                notifications.removeDeliveredNotification(identifier: route.notificationKey)
-                await self.refreshAccountUnreadSummaries(using: client)
+                await self.refreshAccountUnreadSummaries(using: client, awaitBadgeWrite: false)
+            }
+            if replyCommitted, !blocksAccountWork {
+                scheduleNotificationActionReadCleanup(
+                    route: route,
+                    expectedConversationCleanupGeneration: cleanupGeneration,
+                    readCleanup: readCleanup
+                )
             }
         case .rejectedReply(let route, _):
             let notice = ConversationSendRecovery.notice(for: .text, restored: true)
@@ -273,33 +365,30 @@ extension AppState {
                 )
                 return
             }
+            var postAction: NotificationReactionPostAction?
             await runNotificationAction(
                 route: route,
                 accountIdHex: expectedAccountIdHex,
                 failureTitle: L10n.string("Couldn't react"),
                 expectedConversationCleanupGeneration: cleanupGeneration,
                 backgroundBatchCutoff: backgroundBatchCutoff,
-                now: now
-            ) { [notifications] client, markSucceeded in
+                now: now,
+                deadlineSleeper: deadlineSleeper
+            ) { client, markSucceeded in
                 let accounts = try await client.listAccounts()
                 guard let account = accounts.first(where: { $0.label == route.accountRef }) else {
-                    notifications.removeDeliveredNotification(identifier: route.notificationKey)
                     let missingIds: Set<String> = expectedAccountIdHex.flatMap {
                         $0.isEmpty ? nil : [$0.lowercased()]
                     } ?? []
-                    await notifications.removeNotifications(
-                        forAccountIdHexes: missingIds,
-                        accountRefs: [route.accountRef]
-                    )
+                    postAction = .silentReject(accountIdHexes: missingIds, accountRefs: [route.accountRef])
                     markSucceeded()
                     return
                 }
                 if let expectedAccountIdHex,
                    !expectedAccountIdHex.isEmpty,
                    account.accountIdHex.caseInsensitiveCompare(expectedAccountIdHex) != .orderedSame {
-                    notifications.removeDeliveredNotification(identifier: route.notificationKey)
-                    await notifications.removeNotifications(
-                        forAccountIdHexes: [expectedAccountIdHex.lowercased()],
+                    postAction = .silentReject(
+                        accountIdHexes: [expectedAccountIdHex.lowercased()],
                         accountRefs: []
                     )
                     markSucceeded()
@@ -311,9 +400,8 @@ extension AppState {
                           accountRef: route.accountRef
                       )
                 else {
-                    notifications.removeDeliveredNotification(identifier: route.notificationKey)
-                    await notifications.removeNotifications(
-                        forAccountIdHexes: [account.accountIdHex.lowercased()],
+                    postAction = .silentReject(
+                        accountIdHexes: [account.accountIdHex.lowercased()],
                         accountRefs: [route.accountRef]
                     )
                     markSucceeded()
@@ -357,19 +445,12 @@ extension AppState {
                     }
                 )
                 if outcome == .previewBlocked {
+                    postAction = .previewBlocked
                     markSucceeded()
-                    if !self.blocksAccountWork {
-                        await notifications.presentNotificationActionFailure(
-                            title: L10n.string("Couldn't react"),
-                            body: L10n.string("Open the chat to react."),
-                            route: route,
-                            accountIdHex: expectedAccountIdHex,
-                            expectedConversationCleanupGeneration: cleanupGeneration
-                        )
-                    }
                     return
                 }
                 markSucceeded()
+                postAction = .published(readCleanup: nil)
                 // Acknowledging a message with a reaction implies it was read.
                 // Best-effort follow-up so a delivered reaction is never reported failed.
                 _ = try? await client.initializeChatReadState(
@@ -382,24 +463,49 @@ extension AppState {
                     messageIdHexes: [messageIdHex]
                 )
                 if results.contains(where: \.succeeded) {
-                    await notifications.reconcileDeliveredNotificationsAfterRead(
-                        accountRef: route.accountRef,
-                        groupIdHex: route.groupIdHex,
-                        readMessageIdHexes: [messageIdHex],
-                        conversationStillHasUnread: results.compactMap(\.row).last?.hasUnread
+                    postAction = .published(
+                        readCleanup: NotificationActionReadCleanup(
+                            messageIdHex: messageIdHex,
+                            conversationStillHasUnread: results.compactMap(\.row).last?.hasUnread
+                        )
                     )
                 }
-                notifications.removeDeliveredNotification(identifier: route.notificationKey)
-                await self.refreshAccountUnreadSummaries(using: client)
+                await self.refreshAccountUnreadSummaries(using: client, awaitBadgeWrite: false)
+            }
+            guard !blocksAccountWork, let postAction else { return }
+            switch postAction {
+            case .silentReject(let accountIdHexes, let accountRefs):
+                scheduleNotificationActionRejectedAccountCleanup(
+                    route: route,
+                    accountIdHexes: accountIdHexes,
+                    accountRefs: accountRefs
+                )
+            case .previewBlocked:
+                await notifications.presentNotificationActionFailure(
+                    title: L10n.string("Couldn't react"),
+                    body: L10n.string("Open the chat to react."),
+                    route: route,
+                    accountIdHex: expectedAccountIdHex,
+                    expectedConversationCleanupGeneration: cleanupGeneration
+                )
+            case .published(let readCleanup):
+                scheduleNotificationActionReadCleanup(
+                    route: route,
+                    accountIdHex: expectedAccountIdHex,
+                    expectedConversationCleanupGeneration: cleanupGeneration,
+                    readCleanup: readCleanup
+                )
             }
         case .markRead(let route, let messageIdHex):
+            var readCleanup: NotificationActionReadCleanup?
             await runNotificationAction(
                 route: route,
                 failureTitle: L10n.string("Couldn't mark as read"),
                 expectedConversationCleanupGeneration: cleanupGeneration,
                 backgroundBatchCutoff: backgroundBatchCutoff,
-                now: now
-            ) { [notifications] client, markSucceeded in
+                now: now,
+                deadlineSleeper: deadlineSleeper
+            ) { client, markSucceeded in
                 // The read cursor only advances for an initialized chat — the
                 // conversation screen normally does this on open.
                 _ = try? await client.initializeChatReadState(
@@ -415,14 +521,18 @@ extension AppState {
                     throw NotificationActionError.markReadFailed
                 }
                 markSucceeded()
-                await notifications.reconcileDeliveredNotificationsAfterRead(
-                    accountRef: route.accountRef,
-                    groupIdHex: route.groupIdHex,
-                    readMessageIdHexes: [messageIdHex],
+                readCleanup = NotificationActionReadCleanup(
+                    messageIdHex: messageIdHex,
                     conversationStillHasUnread: results.compactMap(\.row).last?.hasUnread
                 )
-                notifications.removeDeliveredNotification(identifier: route.notificationKey)
-                await self.refreshAccountUnreadSummaries(using: client)
+                await self.refreshAccountUnreadSummaries(using: client, awaitBadgeWrite: false)
+            }
+            if let readCleanup, !blocksAccountWork {
+                scheduleNotificationActionReadCleanup(
+                    route: route,
+                    expectedConversationCleanupGeneration: cleanupGeneration,
+                    readCleanup: readCleanup
+                )
             }
         }
     }
