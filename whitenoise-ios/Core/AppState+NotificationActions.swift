@@ -145,9 +145,6 @@ extension AppState {
         expectedConversationCleanupGeneration: UInt64? = nil,
         backgroundBatchCutoff: ContinuousClock.Instant? = nil,
         now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
-        deadlineSleeper: @escaping @Sendable (Duration) async throws -> Void = {
-            try await Task.sleep(for: $0)
-        },
         notificationPreviewMode: @escaping @MainActor () -> NotificationPreviewMode = {
             NotificationPreviewStore.mode()
         },
@@ -162,7 +159,6 @@ extension AppState {
             expectedConversationCleanupGeneration: expectedConversationCleanupGeneration,
             backgroundBatchCutoff: backgroundBatchCutoff,
             now: now,
-            deadlineSleeper: deadlineSleeper,
             notificationPreviewMode: notificationPreviewMode,
             wallClockSeconds: wallClockSeconds
         )
@@ -281,7 +277,6 @@ extension AppState {
         expectedConversationCleanupGeneration: UInt64?,
         backgroundBatchCutoff: ContinuousClock.Instant?,
         now: @escaping @MainActor () -> ContinuousClock.Instant,
-        deadlineSleeper: @escaping @Sendable (Duration) async throws -> Void,
         notificationPreviewMode: @escaping @MainActor () -> NotificationPreviewMode,
         wallClockSeconds: @escaping @MainActor () -> UInt64
     ) async {
@@ -300,8 +295,7 @@ extension AppState {
                 failureTitle: L10n.string("Reply not sent"),
                 expectedConversationCleanupGeneration: cleanupGeneration,
                 backgroundBatchCutoff: backgroundBatchCutoff,
-                now: now,
-                deadlineSleeper: deadlineSleeper
+                now: now
             ) { [conversationDraftStore] client, markSucceeded in
                 do {
                     _ = try await client.sendTextWithClientToken(
@@ -388,8 +382,7 @@ extension AppState {
                 failureTitle: L10n.string("Couldn't react"),
                 expectedConversationCleanupGeneration: cleanupGeneration,
                 backgroundBatchCutoff: backgroundBatchCutoff,
-                now: now,
-                deadlineSleeper: deadlineSleeper
+                now: now
             ) { client, markSucceeded in
                 let accounts = try await client.listAccounts()
                 guard let account = accounts.first(where: { $0.label == route.accountRef }) else {
@@ -524,8 +517,7 @@ extension AppState {
                 failureTitle: L10n.string("Couldn't mark as read"),
                 expectedConversationCleanupGeneration: cleanupGeneration,
                 backgroundBatchCutoff: backgroundBatchCutoff,
-                now: now,
-                deadlineSleeper: deadlineSleeper
+                now: now
             ) { client, markSucceeded in
                 // The read cursor only advances for an initialized chat — the
                 // conversation screen normally does this on open.
