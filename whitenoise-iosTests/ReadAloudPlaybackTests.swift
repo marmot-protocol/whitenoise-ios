@@ -94,6 +94,7 @@ struct ReadAloudPlaybackTests {
             acquireAudioSession: { nil },
             releaseAudioSession: { _ in releasedLease = true },
             requiresUnlockForExternalResume: { false },
+            isMicrophoneActive: { false },
             notificationCenter: NotificationCenter()
         )
 
@@ -102,10 +103,7 @@ struct ReadAloudPlaybackTests {
             Issue.record("Expected spoken text")
         }
 
-        // Wait for async markdown preparation
-        for _ in 0..<50 where speech.readingState != .playing {
-            await Task.yield()
-        }
+        try await eventually { speech.readingState == .playing }
         #expect(speech.readingState == .playing)
         #expect(synth.spokenChunks.count == 1)
         #expect(synth.spokenChunks[0].text == "Secret meeting at 9pm.")
@@ -367,7 +365,7 @@ struct ReadAloudPlaybackTests {
         #expect(speech.readingState == .playing)
     }
 
-    @Test func microphoneExclusionBlocksStartAndResumeWhileActive() async {
+    @Test func microphoneExclusionBlocksStartAndResumeWhileActive() async throws {
         let synth = FakeReadAloudSynthesizer()
         let remote = FakeReadAloudRemoteControls()
         var micActive = true
@@ -389,27 +387,22 @@ struct ReadAloudPlaybackTests {
         // Start when mic is free, then mic takes over and pauses Read Aloud
         micActive = false
         speech.read(markdown: "Allowed.", id: "msg-2", groupID: "chat-1", accountRef: "acct-1", sourceText: "Allowed.") {}
-        for _ in 0..<50 where speech.readingState != .playing {
-            await Task.yield()
-        }
+        try await eventually { speech.readingState == .playing }
         #expect(speech.readingState == .playing)
 
-        let token = ReadAloudAudioExclusion.beginMicrophoneUse(notificationCenter: center)
         micActive = true
-        for _ in 0..<50 where speech.readingState != .paused {
-            await Task.yield()
-        }
+        center.post(name: .voiceAudioWillBeginActiveUse, object: nil)
+        try await eventually { speech.readingState == .paused }
         #expect(speech.readingState == .paused)
         #expect(!speech.resumeReading())
         #expect(!speech.resumeReading(isExternal: true))
 
-        ReadAloudAudioExclusion.endMicrophoneUse(token)
         micActive = false
         #expect(speech.resumeReading())
         #expect(speech.readingState == .playing)
     }
 
-    @Test func voiceAudioHandoffClearsPendingVoiceLoadWhenReadAloudStarts() async {
+    @Test func voiceAudioHandoffClearsPendingVoiceLoadWhenReadAloudStarts() async throws {
         let center = NotificationCenter()
         let coordinator = ConversationVoicePlaybackCoordinator(
             preparePlayer: { _ in throw CancellationError() },
@@ -427,9 +420,7 @@ struct ReadAloudPlaybackTests {
         #expect(coordinator.isLoading(key))
 
         center.post(name: .readAloudWillBeginPlayback, object: nil)
-        for _ in 0..<50 where coordinator.isLoading(key) {
-            await Task.yield()
-        }
+        try await eventually { !coordinator.isLoading(key) }
         #expect(!coordinator.isLoading(key))
     }
 
@@ -477,6 +468,7 @@ struct ReadAloudPlaybackTests {
     @Test func pauseReleasesAudioSessionLeaseAndResumeReacquiresAfterInterruption() async throws {
         let synth = FakeReadAloudSynthesizer()
         let remote = FakeReadAloudRemoteControls()
+        let sessionSpy = AudioSessionSpy()
         var acquireCount = 0
         var releaseCount = 0
         let speech = ConversationSpeech(
@@ -484,30 +476,39 @@ struct ReadAloudPlaybackTests {
             remoteControls: remote,
             acquireAudioSession: {
                 acquireCount += 1
-                return nil
+                return try VoiceAudioSession.configureForPlayback(sessionSpy)
             },
-            releaseAudioSession: { _ in
+            releaseAudioSession: { lease in
+                guard let lease else { return }
                 releaseCount += 1
+                VoiceAudioSession.deactivate(lease)
             },
             requiresUnlockForExternalResume: { false },
             isMicrophoneActive: { false },
             notificationCenter: NotificationCenter()
         )
+        defer { speech.stopReading() }
 
         speech.read(markdown: "First. Second.", id: "msg-1", groupID: "chat-1", accountRef: "acct-1", sourceText: "First. Second.") {}
         try await eventually { speech.readingState == .playing }
         #expect(acquireCount == 1)
+        #expect(releaseCount == 0)
+        #expect(sessionSpy.activeCalls.map(\.active) == [true])
 
         speech.handleAudioInterruption(type: .began)
         #expect(speech.readingState == .paused)
-        #expect(releaseCount >= 1)
+        #expect(releaseCount == 1)
+        #expect(sessionSpy.activeCalls.map(\.active) == [true, false])
+        #expect(sessionSpy.activeCalls.last?.options == [.notifyOthersOnDeactivation])
 
         speech.handleAudioInterruption(type: .ended)
         #expect(speech.readingState == .paused)
+        #expect(releaseCount == 1)
 
         #expect(speech.resumeReading())
         #expect(speech.readingState == .playing)
         #expect(acquireCount == 2)
+        #expect(sessionSpy.activeCalls.map(\.active) == [true, false, true])
     }
 
     @Test func routeDisconnectionDuringPreparingPausesBeforeSpeechStarts() async throws {
