@@ -43239,11 +43239,11 @@ public struct OnboardingOptionsFfi {
      */
     public var passDeviceNoticeWhenNoneFound: Bool
     /**
-     * Keep the account off the deployment's public indexers, now and until
-     * `set_account_selected_relays_only` changes it. Onboarding then asks
-     * only `discovery_relays` and relays the account declares, and never
-     * creates an inbox list without approval. `false` does not lift a saved
-     * restriction.
+     * Omit the deployment's public indexers from saved `discovery_relays`
+     * for lookups and repairs, using `default_relays` if none remain.
+     * Relays the account declares or the host explicitly chooses with
+     * `set_onboarding_discovery_relays` stay in use. Inbox creation requires
+     * approval. Only `set_account_selected_relays_only` lifts this restriction.
      */
     public var selectedRelaysOnly: Bool
 
@@ -43262,11 +43262,11 @@ public struct OnboardingOptionsFfi {
          * `NoneFound`, while keeping `single_device_notice` in the snapshot.
          */passDeviceNoticeWhenNoneFound: Bool = false,
         /**
-         * Keep the account off the deployment's public indexers, now and until
-         * `set_account_selected_relays_only` changes it. Onboarding then asks
-         * only `discovery_relays` and relays the account declares, and never
-         * creates an inbox list without approval. `false` does not lift a saved
-         * restriction.
+         * Omit the deployment's public indexers from saved `discovery_relays`
+         * for lookups and repairs, using `default_relays` if none remain.
+         * Relays the account declares or the host explicitly chooses with
+         * `set_onboarding_discovery_relays` stay in use. Inbox creation requires
+         * approval. Only `set_account_selected_relays_only` lifts this restriction.
          */selectedRelaysOnly: Bool = false) {
         self.defaultRelays = defaultRelays
         self.discoveryRelays = discoveryRelays
@@ -54186,10 +54186,10 @@ public enum AppGroupHydrationQuarantineReasonFfi {
      */
     case pendingCommitRecoveryFailed
     /**
-     * A read of past group state could not restore the live group, which
-     * sits on that past state, in session or at account open. A retry or
-     * re-join cannot clear it, and the next account open restores the live
-     * state.
+     * An older version was interrupted while it read past group state, the
+     * stored group may sit on that state, and opening the account could not
+     * restore it. A retry or re-join cannot clear it; the next account open
+     * tries again.
      */
     case rewindRestoreFailed
     /**
