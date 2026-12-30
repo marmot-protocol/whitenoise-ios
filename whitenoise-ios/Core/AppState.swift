@@ -483,6 +483,10 @@ final class AppState {
     private var isSigningOut = false
     private var exitingAccountRef: String?
     private var exitingAccountIdHex: String?
+    /// Monotonic counter bumped whenever an account sign-in, sign-out, wipe,
+    /// or unlink commits so an overlapping `refreshAccounts()` started before
+    /// that transition cannot overwrite the newer account list with stale rows.
+    @ObservationIgnored private var accountMembershipRevision: UInt64 = 0
     @ObservationIgnored private var accountExitWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     @ObservationIgnored private var isCreatingIdentity = false
     /// Account refs with an activation already running. Set before signed-out
@@ -563,6 +567,14 @@ final class AppState {
     let avatarManualReveals = AvatarManualRevealStore()
     /// Profiles whose notifications must not appear any more: unlinked by
     /// another device, or removed from this one.
+    typealias GroupLocalDeleter = @MainActor (
+        _ client: MarmotClient,
+        _ accountRef: String,
+        _ groupIdHex: String,
+        _ onDeleted: @escaping @MainActor () -> Void
+    ) async throws -> Bool
+
+    @ObservationIgnored private let groupLocalDeleter: GroupLocalDeleter
     @ObservationIgnored private var unlinkedNotificationAccountIds: Set<String> = []
     @ObservationIgnored private var unlinkedNotificationAccountRefsById: [String: Set<String>] = [:]
     @ObservationIgnored private var unlinkedNotificationSweepTasks: [String: Task<Void, Never>] = [:]
@@ -655,20 +667,30 @@ final class AppState {
         },
         notificationCatchUpCalls: NotificationCatchUpCalls = .live,
         notificationMentionNameRead: NotificationMentionNameRead = .live,
+        notificationConversationExistenceRead: NotificationConversationExistenceRead = .live,
         hostPerformanceRecorder: @escaping RuntimeLifecycle.HostPerformanceRecorder =
             RuntimeLifecycle.recordHostPerformanceOnClient,
         moderationReportingAvailability: @escaping @MainActor (MarmotClient?) -> Bool = AppState.moderationReportingAvailable(on:),
         retentionSweeper: MessageRetentionSweeper? = nil,
         accountRefreshReads: AccountRefreshReads = .live,
-        nativePushRestoreOperations: NativePushRestoreOperations = .live
+        nativePushRestoreOperations: NativePushRestoreOperations = .live,
+        groupLocalDeleter: @escaping GroupLocalDeleter = { client, accountRef, groupIdHex, onDeleted in
+            try await client.deleteGroupLocal(
+                accountRef: accountRef,
+                groupIdHex: groupIdHex,
+                onDeleted: onDeleted
+            )
+        }
     ) {
         self.moderationReportingAvailability = moderationReportingAvailability
         self.accountRefreshReads = accountRefreshReads
         self.nativePushRestoreOperations = nativePushRestoreOperations
+        self.groupLocalDeleter = groupLocalDeleter
         self.retentionSweeper = retentionSweeper ?? MessageRetentionSweeper()
         self.notificationCoordinator = NotificationCoordinator(
             catchUpCalls: notificationCatchUpCalls,
-            mentionNameRead: notificationMentionNameRead
+            mentionNameRead: notificationMentionNameRead,
+            conversationExistenceRead: notificationConversationExistenceRead
         )
         self.runtimeLifecycle = RuntimeLifecycle(
             client: client,
@@ -970,6 +992,7 @@ final class AppState {
             do {
                 let activationClient = try currentMarmotClient()
                 _ = try await activationClient.signInAccount(accountRef: accountRef)
+                accountMembershipRevision &+= 1
                 try await refreshAccounts()
             } catch {
                 recordSwitch(error is CancellationError ? .cancelled : .failure)
@@ -1191,6 +1214,7 @@ final class AppState {
                 unlinked: existing.unlinked
             )
         }
+        accountMembershipRevision &+= 1
 
         do {
             try await refreshAccounts()
@@ -1286,6 +1310,34 @@ final class AppState {
         }
         await notifications.removeNotifications(forAccountIdHexes: notifiedAs.ids, accountRefs: notifiedAs.refs)
         return draftsRemoved
+    }
+
+    /// Deletes a chat's local copy and withdraws every pending and delivered
+    /// notification belonging to that chat in the owning profile.
+    @MainActor
+    @discardableResult
+    func deleteGroupLocal(
+        accountRef: String,
+        groupIdHex: String
+    ) async throws -> Bool {
+        let client = try currentMarmotClient()
+        let accountIdHex = accounts.first(where: { $0.label == accountRef })?.accountIdHex
+        var preparedStamp: ConversationCleanupStamp?
+        let deleted = try await groupLocalDeleter(client, accountRef, groupIdHex) {
+            preparedStamp = self.notifications.beginConversationCleanup(
+                forGroupIdHex: groupIdHex,
+                accountRef: accountRef,
+                accountIdHex: accountIdHex
+            )
+        }
+        await notifications.removeNotifications(
+            forGroupIdHex: groupIdHex,
+            accountRef: accountRef,
+            accountIdHex: accountIdHex,
+            preparedStamp: preparedStamp
+        )
+        attachmentPolicyBridge.refreshContactsIfChanged()
+        return deleted
     }
 
     /// Destructive "Sign Out & Wipe" of the active account. Drives the engine's
@@ -1975,6 +2027,7 @@ final class AppState {
     @MainActor
     func leaveUnlinkedAccount(accountIdHex: String) async {
         guard !blocksAccountWork else { return }
+        accountMembershipRevision &+= 1
         do {
             try await refreshAccounts()
         } catch {
@@ -1999,6 +2052,7 @@ final class AppState {
     func refreshAccounts(refreshUnreadSummaries: Bool = true) async throws {
         let setupAtReadStart = pendingAccountSetup
         let attemptRevision = signInAttempts.revision
+        let membershipRevisionAtReadStart = accountMembershipRevision
         let client = try runtimeClient()
         let localAccounts = try await accountRefreshReads.listAccounts(client)
         conversationDraftStore.removeReplies(exceptOf: localAccounts.map(\.label))
@@ -2039,15 +2093,19 @@ final class AppState {
             if !Task.isCancelled,
                self.client === client,
                pendingAccountSetup === setupAtReadStart,
-               signInAttempts.revision == attemptRevision {
+               signInAttempts.revision == attemptRevision,
+               accountMembershipRevision == membershipRevisionAtReadStart {
                 sweepUnlinkedNotifications(in: localAccounts)
             }
             throw error
         }
         try Task.checkCancellation()
         guard self.client === client else { throw CancellationError() }
-        // An older account read must not discard a sign-in begun while it awaited storage.
-        guard pendingAccountSetup === setupAtReadStart, signInAttempts.revision == attemptRevision else { return }
+        // An older account read must not discard a sign-in, sign-out, wipe, or
+        // unlink committed while it awaited storage.
+        guard pendingAccountSetup === setupAtReadStart,
+              signInAttempts.revision == attemptRevision,
+              accountMembershipRevision == membershipRevisionAtReadStart else { return }
         // Stage the usable accounts; neither guess readiness nor synthesize missing checkpoints.
         readyAccounts.removeAll { isUnfinishedSignUpAccount($0.accountIdHex) }
         if accountStore.accounts != readyAccounts {

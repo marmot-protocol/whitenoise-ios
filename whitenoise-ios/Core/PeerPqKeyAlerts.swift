@@ -88,23 +88,21 @@ nonisolated enum PeerPqKeyAlertPresentation {
         return all.filter { $0.accountIdHex.lowercased() == normalized }
     }
 
-    /// Alerts relevant to a conversation: alerts explicitly tied to `groupIdHex`
-    /// plus any `keyPackage` alerts for members in the chat.
+    /// Alerts relevant to a conversation: alerts explicitly tied to `groupIdHex`.
+    /// Invite-only `.keyPackage` alerts belong on the contact's profile and
+    /// invite refusal flows, not inside working chats.
     static func alerts(
         in all: [PeerPqKeyAlertFfi],
-        forGroupIdHex groupIdHex: String,
-        memberAccountIds: Set<String> = []
+        forGroupIdHex groupIdHex: String
     ) -> [PeerPqKeyAlertFfi] {
         let normalizedGroup = groupIdHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let normalizedMembers = Set(memberAccountIds.map { $0.lowercased() })
+        guard !normalizedGroup.isEmpty else { return [] }
         return all.filter { alert in
-            if let alertGroup = alert.groupIdHex?.lowercased(), alertGroup == normalizedGroup {
-                return true
-            }
-            if alert.source == .keyPackage, normalizedMembers.contains(alert.accountIdHex.lowercased()) {
-                return true
-            }
-            return false
+            guard alert.source != .keyPackage,
+                  let alertGroup = alert.groupIdHex?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  !alertGroup.isEmpty
+            else { return false }
+            return alertGroup == normalizedGroup
         }
     }
 }
@@ -128,11 +126,10 @@ final class PeerPqKeyAlertStore {
         PeerPqKeyAlertPresentation.alerts(in: alerts, forPeerAccountIdHex: peerAccountIdHex)
     }
 
-    func alerts(forGroupIdHex groupIdHex: String, memberAccountIds: Set<String> = []) -> [PeerPqKeyAlertFfi] {
+    func alerts(forGroupIdHex groupIdHex: String) -> [PeerPqKeyAlertFfi] {
         PeerPqKeyAlertPresentation.alerts(
             in: alerts,
-            forGroupIdHex: groupIdHex,
-            memberAccountIds: memberAccountIds
+            forGroupIdHex: groupIdHex
         )
     }
 

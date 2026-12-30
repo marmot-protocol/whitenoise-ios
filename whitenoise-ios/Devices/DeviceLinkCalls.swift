@@ -31,6 +31,9 @@ nonisolated struct DeviceLinkCalls {
     var startLink: @MainActor (Marmot, String) async throws -> DeviceLinkSnapshotFfi = {
         try await $0.startDeviceLink(accountRef: $1)
     }
+    var cancelLink: @MainActor (Marmot, String) async throws -> DeviceLinkSnapshotFfi = {
+        try await $0.cancelDeviceLink(accountRef: $1)
+    }
     var rotateKeyPackage: @MainActor (Marmot, String) async throws -> Void = {
         _ = try await $0.rotateKeyPackage(accountRef: $1)
     }

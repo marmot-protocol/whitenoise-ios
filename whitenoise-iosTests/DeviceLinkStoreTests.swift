@@ -189,11 +189,11 @@ struct DeviceLinkStoreTests {
             f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("next", .preparing)])
             await store.refresh(using: f.appState)
             // Once MDK stops listing "first", the sheet closes instead of advancing to "next",
-            // and repeated requests escalate in the banner while "next" is waiting.
+            // and a timed-out request keeps the normal link banner while "next" is waiting.
             #expect(store.sheet == nil)
             #expect(
                 store.attentionBanner(using: f.appState, hasVisibleChats: false)
-                    == .repeatedLinkRequests
+                    == .linkRequest(promptID: "next")
             )
             store.present(.linkThisDevice)
             f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("latest", .preparing)])
@@ -203,28 +203,87 @@ struct DeviceLinkStoreTests {
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
-    func repeatedRequestWarningIsIsolatedPerAccountAndSurvivesExpiry() async throws {
+    func repeatedRequestWarningRequiresRefusalExcludesRetriesAndIsolatesAccounts() async throws {
         try await withTestClient { client in
             let f = DeviceLinkStoreFixture(client: client)
             let store = f.makeStore()
 
-            // First unanswered request arrives on primary, then expires.
-            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("req-1", .comparing(code: linkCode()))])
-            await store.refresh(using: f.appState)
-            #expect(store.sheet == nil)
-            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: "req-1"))
+            // 1. Ordinary retries (timedOut, cancelledElsewhere, answeredElsewhere, cancelled)
+            //    keep showing the normal "A device wants to link" banner, never the red warning.
+            let nonRefusalEndReasons: [DeviceLinkEndReasonFfi] = [
+                .timedOut, .cancelledElsewhere, .answeredElsewhere, .cancelled,
+            ]
+            for (index, reason) in nonRefusalEndReasons.enumerated() {
+                let firstID = "retry-\(index)-a"
+                let secondID = "retry-\(index)-b"
+                f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                    prompts: [linkPrompt(firstID, .comparing(code: linkCode()))]
+                )
+                await store.refresh(using: f.appState)
+                #expect(store.sheet == nil)
+                #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: firstID))
 
-            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("req-1", .ended(reason: .timedOut))])
+                f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                    prompts: [linkPrompt(firstID, .ended(reason: reason))]
+                )
+                await store.refresh(using: f.appState)
+                #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == nil)
+
+                f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                    prompts: [linkPrompt(secondID, .preparing)]
+                )
+                await store.refresh(using: f.appState)
+                #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: secondID))
+            }
+
+            // 2. A failed decline or refuseLink must NOT count as a refusal.
+            struct RefusalError: Error {}
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("failed-refusal", .comparing(code: linkCode()))]
+            )
             await store.refresh(using: f.appState)
+            f.decline = { _, _ in throw RefusalError() }
+            await #expect(throws: RefusalError.self) {
+                try await store.decline(promptID: "failed-refusal", using: f.appState)
+            }
+            f.answerSignIn = { _, _, _ in throw RefusalError() }
+            await #expect(throws: RefusalError.self) {
+                try await store.refuseLink(promptID: "failed-refusal", reason: .didNotStartThis, using: f.appState)
+            }
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("after-failed-refusal", .preparing)]
+            )
+            await store.refresh(using: f.appState)
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: false)
+                    == .linkRequest(promptID: "after-failed-refusal")
+            )
+
+            // 3. An explicit decline on primary followed by a second waiting request triggers the red warning.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("req-1", .comparing(code: linkCode()))]
+            )
+            await store.refresh(using: f.appState)
+            f.decline = { _, _ in
+                deviceLinkSnapshot(prompts: [linkPrompt("req-1", .ended(reason: .cancelled))])
+            }
+            try await store.decline(promptID: "req-1", using: f.appState)
             #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == nil)
 
-            // A second unanswered request on primary triggers the repeated-request warning.
+            // A stale snapshot still showing req-1 does not duplicate-count it.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("req-1", .comparing(code: linkCode()))]
+            )
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: "req-1"))
+
+            // A distinct waiting request escalates to the warning banner.
             f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("req-2", .preparing)])
             await store.refresh(using: f.appState)
             #expect(store.sheet == nil)
             #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
 
-            // Switching to secondary must neither leak primary's warning nor wipe primary's window.
+            // 4. Switching to secondary must neither leak primary's warning nor wipe primary's window.
             f.appState.activeAccountRef = f.secondary.label
             f.snapshots[f.secondary.label] = deviceLinkSnapshot(prompts: [linkPrompt("sec-1", .preparing)])
             await store.refresh(using: f.appState)
@@ -234,9 +293,9 @@ struct DeviceLinkStoreTests {
             await store.refresh(using: f.appState)
             #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
 
-            // Once primary's waiting request ends, the repeated-request warning clears
-            // instead of lingering and shadowing lower-priority banners (such as other profiles).
-            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("req-2", .ended(reason: .cancelled))])
+            // 5. Once primary's waiting request ends, the repeated-request warning clears
+            //    instead of lingering and shadowing lower-priority banners (such as other profiles).
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("req-2", .ended(reason: .cancelledElsewhere))])
             await store.refresh(using: f.appState)
             #expect(
                 store.attentionBanner(using: f.appState, hasVisibleChats: false)
@@ -252,7 +311,7 @@ struct DeviceLinkStoreTests {
             await store.refresh(using: f.appState)
             #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == nil)
 
-            // A fresh request within the same window re-escalates, and erasure clears every account's history.
+            // 6. A fresh request within the same window re-escalates, and erasure clears every account's history.
             f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("req-3", .preparing)])
             await store.refresh(using: f.appState)
             #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
@@ -260,36 +319,243 @@ struct DeviceLinkStoreTests {
             store.resetForErasure()
             await store.refresh(using: f.appState)
             #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: "req-3"))
+
+            // 7. Emoji mismatch (.codesDiffer), reportEmojiMismatch (even if prompt already ended),
+            //    and explicit refuseLink also count as refusals.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("mismatch-1", .ended(reason: .codesDiffer))]
+            )
+            await store.refresh(using: f.appState)
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("mismatch-2", .preparing)]
+            )
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
+
+            store.resetForErasure()
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("mismatch-ended-1", .comparing(code: linkCode()))]
+            )
+            await store.refresh(using: f.appState)
+            f.decline = { _, _ in throw MarmotKitError.Refused(code: "unknown_prompt") }
+            await store.reportEmojiMismatch(promptID: "mismatch-ended-1", using: f.appState)
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("mismatch-ended-2", .preparing)]
+            )
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
+
+            store.resetForErasure()
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("refused-1", .comparing(code: linkCode()))]
+            )
+            await store.refresh(using: f.appState)
+            f.answerSignIn = { _, _, _ in }
+            f.decline = { _, _ in
+                deviceLinkSnapshot(prompts: [linkPrompt("refused-1", .ended(reason: .rejected))])
+            }
+            try await store.refuseLink(promptID: "refused-1", reason: .someoneAskedMe, using: f.appState)
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("refused-2", .preparing)]
+            )
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
         }
     }
 
     @Test(.marmotRuntimeConcurrencyLimit)
-    func inactiveProfileRequestsContributeToRepeatedRequestWarningAfterSwitch() async throws {
+    func approvingDeviceEmojiMismatchSelectionSurvivesPromptDisappearingBeforeOKAndIsIdempotent() async throws {
+        try await withTestClient { client in
+            let f = DeviceLinkStoreFixture(client: client)
+            let store = f.makeStore()
+
+            // 1. User opens the approval sheet and taps "They Don't Match" (which
+            //    records the refusal synchronously before showing the OK alert).
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("mismatch-vanished-1", .comparing(code: linkCode()))]
+            )
+            await store.refresh(using: f.appState)
+            store.present(.approve(promptID: "mismatch-vanished-1"))
+            #expect(store.sheet == .approve(promptID: "mismatch-vanished-1"))
+
+            store.recordEmojiMismatchRefusal(promptID: "mismatch-vanished-1", using: f.appState)
+            // While the approval sheet is open, no banner is shown (and a single
+            // refused request alone never raises the repeated-request warning).
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == nil)
+
+            // 2. Snapshot omits the prompt before the user taps "OK", closing the sheet
+            //    and discarding the informational alert.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [])
+            await store.refresh(using: f.appState)
+            #expect(store.sheet == nil)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == nil)
+
+            // 3. A subsequent distinct waiting request for the same profile raises the
+            //    repeated-request warning, while another profile stays isolated.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("mismatch-vanished-2", .preparing)]
+            )
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
+
+            f.appState.activeAccountRef = f.secondary.label
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("secondary-req-1", .preparing)]
+            )
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: "secondary-req-1"))
+
+            // 4. Normal path: tapping "They Don't Match" followed by "OK"
+            //    (`reportEmojiMismatch`) declines the prompt without double-counting it.
+            f.appState.activeAccountRef = f.primary.label
+            store.resetForErasure()
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("mismatch-ok-1", .comparing(code: linkCode()))]
+            )
+            await store.refresh(using: f.appState)
+            var declinedIDs: [String] = []
+            f.decline = { _, promptID in
+                declinedIDs.append(promptID)
+                return deviceLinkSnapshot(prompts: [linkPrompt(promptID, .comparing(code: linkCode()))])
+            }
+            store.recordEmojiMismatchRefusal(promptID: "mismatch-ok-1", using: f.appState)
+            await store.reportEmojiMismatch(promptID: "mismatch-ok-1", using: f.appState)
+            #expect(declinedIDs == ["mismatch-ok-1"])
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: "mismatch-ok-1"))
+
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("mismatch-ok-2", .preparing)]
+            )
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func newDeviceEmojiMismatchCountsAsRefusalWhileOrdinaryCancelDoesNot() async throws {
+        try await withTestClient { client in
+            let f = DeviceLinkStoreFixture(client: client)
+            let store = f.makeStore()
+
+            // 1. Ordinary new-device cancel ("Cancel Linking") stays a benign retry.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(newDevice: .comparing(code: linkCode()))
+            await store.refresh(using: f.appState)
+            f.cancelLink = { _, _ in
+                deviceLinkSnapshot(newDevice: .ended(reason: .cancelled))
+            }
+            try await store.cancelLink(using: f.appState)
+
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("after-cancel", .preparing)])
+            await store.refresh(using: f.appState)
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: false)
+                    == .linkRequest(promptID: "after-cancel")
+            )
+
+            // 2. New-device emoji mismatch ("They Don't Match") counts as a refusal for that profile.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(newDevice: .comparing(code: linkCode()))
+            await store.refresh(using: f.appState)
+            try await store.reportNewDeviceEmojiMismatch(using: f.appState)
+
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("after-mismatch", .preparing)])
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
+
+            // 3. Stays isolated from secondary profile.
+            f.appState.activeAccountRef = f.secondary.label
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(prompts: [linkPrompt("sec-waiting", .preparing)])
+            await store.refresh(using: f.appState)
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: false)
+                    == .linkRequest(promptID: "sec-waiting")
+            )
+
+            // 4. Even if MDK reports no_link_in_progress (timed out while reading the emoji),
+            //    reporting mismatch still records the refusal, retrying the same mismatch tap
+            //    reuses the same refusal ID instead of double-counting, and erasure clears it.
+            store.resetForErasure()
+            f.appState.activeAccountRef = f.primary.label
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(newDevice: .comparing(code: linkCode()))
+            await store.refresh(using: f.appState)
+            f.cancelLink = { _, _ in throw MarmotKitError.Refused(code: "no_link_in_progress") }
+            await #expect(throws: MarmotKitError.self) {
+                try await store.reportNewDeviceEmojiMismatch(using: f.appState)
+            }
+            // Retrying the same stuck "They Don't Match" tap must not count as two independent refusals.
+            await #expect(throws: MarmotKitError.self) {
+                try await store.reportNewDeviceEmojiMismatch(using: f.appState)
+            }
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("only-linking", .linking)]
+            )
+            await store.refresh(using: f.appState)
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: false)
+                    == .linkRequest(promptID: "only-linking")
+            )
+
+            // A distinct waiting request still escalates because the single refusal was recorded.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("after-expired-mismatch", .preparing)])
+            await store.refresh(using: f.appState)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .repeatedLinkRequests)
+
+            store.resetForErasure()
+            await store.refresh(using: f.appState)
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: false)
+                    == .linkRequest(promptID: "after-expired-mismatch")
+            )
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func inactiveProfileRefusalsContributeToRepeatedRequestWarningWhileRetriesDoNot() async throws {
         try await withTestClient { client in
             let f = DeviceLinkStoreFixture(client: client)
             let store = f.makeStore()
             await store.refresh(using: f.appState)
 
-            // While primary is active, secondary receives a request that expires before switching.
+            // 1. While primary is active, secondary receives a request that times out or is answered elsewhere.
             f.snapshots[f.secondary.label] = deviceLinkSnapshot(
-                prompts: [linkPrompt("sec-1", .comparing(code: linkCode()))]
+                prompts: [linkPrompt("sec-retry-1", .comparing(code: linkCode()))]
             )
             store.observe(
                 .deviceLinkChanged(accountIdHex: f.secondary.accountIdHex, accountLabel: f.secondary.label),
                 using: f.appState
             )
-            try await eventually { store.otherProfileRequest(using: f.appState)?.promptID == "sec-1" }
-            #expect(
-                store.attentionBanner(using: f.appState, hasVisibleChats: false)
-                    == .otherProfileLinkRequest(OtherProfileLinkRequest(
-                        accountIdHex: f.secondary.accountIdHex,
-                        accountRef: f.secondary.label,
-                        promptID: "sec-1"
-                    ))
-            )
+            try await eventually { store.otherProfileRequest(using: f.appState)?.promptID == "sec-retry-1" }
 
             f.snapshots[f.secondary.label] = deviceLinkSnapshot(
-                prompts: [linkPrompt("sec-1", .ended(reason: .timedOut))]
+                prompts: [linkPrompt("sec-retry-1", .ended(reason: .answeredElsewhere))]
+            )
+            store.observe(
+                .deviceLinkChanged(accountIdHex: f.secondary.accountIdHex, accountLabel: f.secondary.label),
+                using: f.appState
+            )
+            try await eventually { store.otherProfileRequest(using: f.appState) == nil }
+
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("sec-retry-2", .preparing)]
+            )
+            store.observe(
+                .deviceLinkChanged(accountIdHex: f.secondary.accountIdHex, accountLabel: f.secondary.label),
+                using: f.appState
+            )
+            try await eventually { store.otherProfileRequest(using: f.appState)?.promptID == "sec-retry-2" }
+
+            // Switching to secondary shows the normal banner (not the repeated-request warning).
+            f.appState.activeAccountRef = f.secondary.label
+            await store.refresh(using: f.appState)
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: false)
+                    == .linkRequest(promptID: "sec-retry-2")
+            )
+
+            // 2. Now while primary is active, secondary has an explicit refusal (.codesDiffer) followed by a waiting prompt.
+            f.appState.activeAccountRef = f.primary.label
+            await store.refresh(using: f.appState)
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("sec-1", .ended(reason: .codesDiffer))]
             )
             store.observe(
                 .deviceLinkChanged(accountIdHex: f.secondary.accountIdHex, accountLabel: f.secondary.label),
@@ -2357,6 +2623,125 @@ extension DeviceLinkStoreTests {
             let postSignOutSecondary = try #require(appState.navigation.pendingDevicesRoute)
             #expect(postSignOutSecondary.accountIdHex == secondary.accountIdHex)
             #expect(appState.canConsumePendingDevicesRoute(postSignOutSecondary))
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func overlappingAccountRefreshCannotRestoreSignedOutProfileWhileSubsequentSignInRestoresEligibility() async throws {
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Overlapping refresh sign-out test hung", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let relays = ["wss://relay.invalid.test"]
+            let primary = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: relays,
+                bootstrapRelays: relays
+            ).account
+            let secondarySnapshot = try await client.marmot.beginOnboarding(
+                nsec: TestKeys.randomNsec(),
+                options: AccountSetupOptions.importOptions(runtimeRelays: relays)
+            )
+            let secondary = try #require(
+                try await client.listAccounts().first { $0.accountIdHex == secondarySnapshot.accountIdHex }
+            )
+            #expect(primary.accountIdHex != secondary.accountIdHex)
+
+            let staleRefreshPaused = TestLatch()
+            let releaseStaleRefresh = TestLatch()
+            defer { releaseStaleRefresh.signal() }
+            let pauseNextPrimarySnapshot = Mutex(true)
+
+            let notifications = AppNotifications.test(
+                localNotificationsEnabledProvider: { _ in true }
+            )
+            let appState = AppState.test(
+                client: client,
+                notifications: notifications,
+                accountRefreshReads: AccountRefreshReads(
+                    listAccounts: { try await $0.listAccounts() },
+                    onboardingSnapshot: { _, accountIdHex in
+                        if accountIdHex == primary.accountIdHex,
+                           pauseNextPrimarySnapshot.withLock({ armed -> Bool in
+                               guard armed else { return false }
+                               armed = false
+                               return true
+                           }) {
+                            staleRefreshPaused.signal()
+                            await releaseStaleRefresh.hold()
+                        }
+                        return nil
+                    }
+                )
+            )
+            notifications.configure(appState: appState)
+            appState.setAppSceneActive(true)
+            appState.setPhase(.ready)
+            appState.accountStore.accounts = [primary, secondary]
+            appState.activeAccountRef = primary.label
+
+            let primaryActive = LocalNotificationProjection.makeDeviceSecurityPresentation(
+                accountIdHex: primary.accountIdHex,
+                accountRef: primary.label,
+                kind: .compromise,
+                previewMode: .senderAndMessage
+            )
+            let secondaryActive = LocalNotificationProjection.makeDeviceSecurityPresentation(
+                accountIdHex: secondary.accountIdHex,
+                accountRef: secondary.label,
+                kind: .compromise,
+                previewMode: .senderAndMessage
+            )
+            let primaryRoute = LocalDevicesNotificationRoute(
+                accountIdHex: primary.accountIdHex,
+                accountRef: primary.label,
+                kind: .compromise
+            )
+            let secondaryRoute = LocalDevicesNotificationRoute(
+                accountIdHex: secondary.accountIdHex,
+                accountRef: secondary.label,
+                kind: .signIn
+            )
+
+            // 1. Start an independent refresh before sign-out; pause it after it reads
+            //    the pre-sign-out signed-in row for `primary` and awaits onboarding snapshots.
+            let staleRefreshTask = Task { @MainActor in
+                try? await appState.refreshAccounts(refreshUnreadSummaries: false)
+            }
+            try await staleRefreshPaused.wait()
+
+            // 2. Commit ordinary sign-out for `primary` while the earlier refresh is paused.
+            let signedOut = await appState.signOut()
+            #expect(signedOut)
+            #expect(!appState.isAccountExiting(accountIdHex: primary.accountIdHex, accountRef: primary.label))
+            #expect(appState.accounts.first(where: { $0.accountIdHex == primary.accountIdHex })?.signedOut == true)
+
+            // 3. Let the stale pre-sign-out refresh finish: it must NOT overwrite `primary`
+            //    back to signed-in or restore notification / Devices routing eligibility.
+            releaseStaleRefresh.signal()
+            await staleRefreshTask.value
+
+            #expect(appState.accounts.first(where: { $0.accountIdHex == primary.accountIdHex })?.signedOut == true)
+            #expect(await notifications.presentationOptions(for: primaryActive.userInfo) == [])
+            appState.presentDevices(route: primaryRoute)
+            #expect(appState.navigation.pendingDevicesRoute == nil)
+
+            // Unaffected secondary profile remains eligible for notifications and Devices routing.
+            #expect(await notifications.presentationOptions(for: secondaryActive.userInfo) == [.banner, .list, .sound])
+            appState.presentDevices(route: secondaryRoute)
+            let secondaryPending = try #require(appState.navigation.pendingDevicesRoute)
+            #expect(secondaryPending.accountIdHex == secondary.accountIdHex)
+            #expect(appState.canConsumePendingDevicesRoute(secondaryPending))
+            appState.clearPendingDevicesRoute()
+
+            // 4. Legitimate subsequent sign-in restores `primary`'s eligibility cleanly.
+            await appState.activateAccount(primary.label)
+            #expect(appState.activeAccountRef == primary.label)
+            #expect(appState.accounts.first(where: { $0.accountIdHex == primary.accountIdHex })?.signedOut == false)
+            #expect(await notifications.presentationOptions(for: primaryActive.userInfo) == [.banner, .list, .sound])
+            appState.presentDevices(route: primaryRoute)
+            let restoredPrimary = try #require(appState.navigation.pendingDevicesRoute)
+            #expect(restoredPrimary.accountIdHex == primary.accountIdHex)
+            #expect(appState.canConsumePendingDevicesRoute(restoredPrimary))
         }
     }
 }

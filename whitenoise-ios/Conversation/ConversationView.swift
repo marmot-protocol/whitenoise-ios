@@ -1152,8 +1152,7 @@ struct ConversationView: View {
                     if let viewModel {
                         GroupRecoveryView(
                             model: viewModel.recovery,
-                            groupID: viewModel.group.groupIdHex,
-                            memberAccountIds: Set(viewModel.members.map(\.memberIdHex))
+                            groupID: viewModel.group.groupIdHex
                         ) {
                             _ = await viewModel.refreshGroupManagement()
                             await viewModel.refreshTimelineWindowAfterLocalPrune()

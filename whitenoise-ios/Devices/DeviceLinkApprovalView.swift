@@ -77,7 +77,7 @@ struct DeviceLinkApprovalView: View {
                 Button("OK") {
                     Task {
                         // The request may already have ended; either way it isn't linked.
-                        try? await store.decline(promptID: promptID, using: appState)
+                        await store.reportEmojiMismatch(promptID: promptID, using: appState)
                         store.sheetDismissed(promptID: promptID)
                     }
                 }
@@ -179,6 +179,7 @@ struct DeviceLinkApprovalView: View {
                         gateState.markLinkReady(capturedKey: approvalCodeKey, currentKey: currentCodeKey)
                     }
                     WNButton(title: "They Don’t Match", emphasis: .secondary, size: .standard) {
+                        store.recordEmojiMismatchRefusal(promptID: promptID, using: appState)
                         showsMismatchAlert = true
                     }
                 }

@@ -279,7 +279,7 @@ struct NotificationActionRoutingTests {
         let runtimeRequests = Mutex(0)
         let accountIdHex = "1111111111111111111111111111111111111111111111111111111111111111"
         let appState = AppState.test(
-            notifications: AppNotifications(notificationRequestScheduler: { scheduled.append($0) }),
+            notifications: AppNotifications.test(notificationRequestScheduler: { scheduled.append($0) }),
             runtimeClientFactory: { _, _, _, _ in
                 runtimeRequests.withLock { $0 += 1 }
                 throw NotificationActionError.runtimeUnavailable
@@ -306,7 +306,7 @@ struct NotificationActionRoutingTests {
         try await withTestClient { client in
             var scheduledFailures: [UNNotificationRequest] = []
             let removedDelivered = Mutex<[String]>([])
-            let notifications = AppNotifications(
+            let notifications = AppNotifications.test(
                 deliveredNotificationIdentifiersRemover: { ids in
                     removedDelivered.withLock { $0.append(contentsOf: ids) }
                 },

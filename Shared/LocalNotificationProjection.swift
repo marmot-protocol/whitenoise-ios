@@ -30,6 +30,34 @@ nonisolated struct DeviceSecurityNotificationPresentation: Equatable, Sendable {
     let userInfo: [String: String]
 }
 
+/// Session-scoped cleanup generation stamped onto app-scheduled notifications so
+/// current-session recreated chats survive an in-flight deletion sweep without
+/// letting notifications from prior app launches collide with a reset epoch.
+nonisolated struct ConversationCleanupStamp: Equatable, Hashable, Sendable {
+    let sessionID: String
+    let generation: UInt64
+
+    var encoded: String { "\(sessionID):\(generation)" }
+
+    init(sessionID: String, generation: UInt64) {
+        self.sessionID = sessionID
+        self.generation = generation
+    }
+
+    init?(encoded: String) {
+        guard let separator = encoded.lastIndex(of: ":") else { return nil }
+        let session = String(encoded[..<separator])
+        let generationRaw = encoded[encoded.index(after: separator)...]
+        guard !session.isEmpty, let generation = UInt64(generationRaw) else { return nil }
+        self.sessionID = session
+        self.generation = generation
+    }
+
+    func protects(against sweep: ConversationCleanupStamp) -> Bool {
+        sessionID == sweep.sessionID && generation >= sweep.generation
+    }
+}
+
 nonisolated struct LocalNotificationPresentation: Equatable {
     let identifier: String
     let threadIdentifier: String
@@ -82,6 +110,8 @@ nonisolated enum LocalNotificationProjection {
     static let accountIdHexKey = "dm_account_id_hex"
     static let quickReactionEmojiKey = "dm_quick_reaction_emoji"
     static let deliveryDispositionKey = "dm_delivery_disposition"
+    static let aggregateOverflowSummaryKey = "dm_is_aggregate_overflow_summary"
+    static let conversationCleanupGenerationKey = "dm_conversation_cleanup_generation"
     static let quietDisposition = "quiet"
     static let fallbackDisposition = "fallback"
     static let actionFailureDisposition = "action_failure"
@@ -341,6 +371,15 @@ nonisolated enum LocalNotificationProjection {
 
     static func isQuietDeviceSecurityNotification(from userInfo: [AnyHashable: Any]) -> Bool {
         stringValue(userInfo[deviceSecurityQuietKey]) == "1"
+    }
+
+    static func isAggregateOverflowSummary(from userInfo: [AnyHashable: Any]) -> Bool {
+        stringValue(userInfo[aggregateOverflowSummaryKey]) == "1"
+    }
+
+    static func conversationCleanupStamp(from userInfo: [AnyHashable: Any]) -> ConversationCleanupStamp? {
+        guard let raw = stringValue(userInfo[conversationCleanupGenerationKey]) else { return nil }
+        return ConversationCleanupStamp(encoded: raw)
     }
 
     static func route(from userInfo: [AnyHashable: Any]) -> LocalNotificationRoute? {

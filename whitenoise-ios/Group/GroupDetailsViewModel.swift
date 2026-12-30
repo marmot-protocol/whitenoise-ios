@@ -890,6 +890,7 @@ final class GroupDetailsViewModel {
         actionError = nil
         defer { membershipActionInFlight = false }
         let groupId = conversation.group.groupIdHex
+        let accountIdHex = appState.accounts.first(where: { $0.label == accountRef })?.accountIdHex
         let runtimeGeneration = appState.runtimeGeneration
         do {
             let lease = try appState.runtimeLifecycle.beginForegroundRuntimeMutation()
@@ -897,6 +898,11 @@ final class GroupDetailsViewModel {
             await conversation.prepareForLocalGroupReset()
             await appState.conversationDraftStore.pauseForGroupReset(accountRef: accountRef, groupIdHex: groupId)
             _ = try await marmotCalls.forgetGroupLocal(lease.client, accountRef, groupId)
+            await appState.notifications.removeNotifications(
+                forGroupIdHex: groupId,
+                accountRef: accountRef,
+                accountIdHex: accountIdHex
+            )
             localResetCompleted = true
             clearVisibleDebugState()
             appState.conversationDraftStore.finishGroupReset(accountRef: accountRef, groupIdHex: groupId, succeeded: true)
@@ -960,6 +966,7 @@ final class GroupDetailsViewModel {
         }
         guard !membershipActionInFlight else { return }
         let groupIdHex = conversation.group.groupIdHex
+        let accountIdHex = appState.accounts.first(where: { $0.label == accountRef })?.accountIdHex
         let runtimeGeneration = appState.runtimeGeneration
         membershipActionInFlight = true
         var preparedForRemoval = false
@@ -999,7 +1006,20 @@ final class GroupDetailsViewModel {
                     return
                 }
             }
-            _ = try await marmotCalls.deleteGroupLocal(appState, accountRef, groupIdHex)
+            var preparedStamp: ConversationCleanupStamp?
+            _ = try await marmotCalls.deleteGroupLocal(appState, accountRef, groupIdHex) {
+                preparedStamp = appState.notifications.beginConversationCleanup(
+                    forGroupIdHex: groupIdHex,
+                    accountRef: accountRef,
+                    accountIdHex: accountIdHex
+                )
+            }
+            await appState.notifications.removeNotifications(
+                forGroupIdHex: groupIdHex,
+                accountRef: accountRef,
+                accountIdHex: accountIdHex,
+                preparedStamp: preparedStamp
+            )
             appState.attachmentPolicyBridge.refreshContactsIfChanged()
             // Once deletion has committed, complete UI dismissal for the same
             // owning account even if a runtime resume advanced runtimeGeneration.

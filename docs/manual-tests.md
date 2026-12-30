@@ -1018,10 +1018,24 @@ Developer Tools setting.
       first profile from B. A does **not** auto-present a modal alert; A shows a
       Chats banner naming the profile and lists the request under Devices →
       Other Profiles. Tapping Review switches profiles and shows the emoji.
-- [ ] Repeated link requests: trigger two distinct link requests for the same
-      profile within an hour without approving the first. While a request is
-      still waiting, the Chats banner escalates to the repeated-request warning;
-      once no waiting request remains, the banner clears.
+- [ ] Repeated link requests:
+      - Benign retries: let a link request time out, cancel on the new device,
+        or be answered on another linked device, then trigger another request
+        for the same profile; the Chats banner stays on the normal link-request
+        prompt.
+      - Approving-device refusal: on the approving device, refuse a request with
+        Not Now, They Don't Match, or I Didn't Start This / Someone Asked Me to
+        Do This, then trigger another distinct request within an hour. If you
+        used I Didn't Start This or Someone Asked Me to Do This, dismiss the
+        higher-priority compromise warning in Settings → Devices first so it no
+        longer shadows the repeated-request banner. While a request is still
+        waiting, the Chats banner escalates to the repeated-request warning;
+        once no waiting request remains, the banner clears.
+      - New-device mismatch: tap They Don't Match on the new device (which
+        cancels the attempt on the approving device and records the refusal on
+        the new device), then send a distinct incoming link request to that
+        device within an hour; the warning escalates on the device that recorded
+        the mismatch.
 - [ ] Names: approving a first link asks for this device's name too; afterwards
       no device reads "Unnamed device" on either side. Device Linked on the new
       device offers Name This iPhone; Save renames it on every device.

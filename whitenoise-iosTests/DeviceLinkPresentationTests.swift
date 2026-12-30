@@ -108,20 +108,35 @@ struct DeviceLinkPresentationTests {
         }
     }
 
-    @Test func repeatedLinkRequestsEscalateToWarningBannerOnlyWhileARequestWaits() {
+    @Test func repeatedLinkRequestsRequireAtLeastOneRecentRefusalPlusAnotherDistinctRequest() {
         let base = Date(timeIntervalSince1970: 1_700_000_000)
         var tracker = DeviceLinkRepeatedRequestTracker()
 
-        tracker.record(promptIDs: ["req-1"], at: base)
-        #expect(!tracker.hasRepeatedRequests(at: base))
+        // Waiting requests alone never escalate without a refusal.
+        #expect(!tracker.hasRepeatedRequests(waitingPromptIDs: ["req-1"], at: base))
+        #expect(!tracker.hasRepeatedRequests(waitingPromptIDs: ["req-1", "req-2"], at: base))
 
-        // Re-observing the same prompt does not trigger the repeated warning.
-        tracker.record(promptIDs: ["req-1"], at: base.addingTimeInterval(60))
-        #expect(!tracker.hasRepeatedRequests(at: base.addingTimeInterval(60)))
+        // Only explicit refusal end reasons count as refusals.
+        #expect(DeviceLinkRepeatedRequestTracker.isRefusal(.codesDiffer))
+        #expect(DeviceLinkRepeatedRequestTracker.isRefusal(.rejected))
+        #expect(!DeviceLinkRepeatedRequestTracker.isRefusal(.timedOut))
+        #expect(!DeviceLinkRepeatedRequestTracker.isRefusal(.cancelled))
+        #expect(!DeviceLinkRepeatedRequestTracker.isRefusal(.cancelledElsewhere))
+        #expect(!DeviceLinkRepeatedRequestTracker.isRefusal(.answeredElsewhere))
+        #expect(!DeviceLinkRepeatedRequestTracker.isRefusal(.verificationFailed))
+        #expect(!DeviceLinkRepeatedRequestTracker.isRefusal(.cannotLink))
+        #expect(!DeviceLinkRepeatedRequestTracker.isRefusal(.updateOtherDevice))
+        #expect(!DeviceLinkRepeatedRequestTracker.isRefusal(.linkFailed))
 
-        // A second distinct request within one hour triggers the repeated warning banner.
-        tracker.record(promptIDs: ["req-2"], at: base.addingTimeInterval(120))
-        #expect(tracker.hasRepeatedRequests(at: base.addingTimeInterval(120)))
+        // Refusing req-1 alone (or re-observing req-1 in a stale snapshot) does not trigger the warning.
+        tracker.recordRefused(promptID: "req-1", at: base)
+        #expect(!tracker.hasRepeatedRequests(waitingPromptIDs: [], at: base))
+        #expect(!tracker.hasRepeatedRequests(waitingPromptIDs: ["req-1"], at: base.addingTimeInterval(60)))
+        tracker.recordRefused(promptID: "req-1", at: base.addingTimeInterval(60))
+        #expect(!tracker.hasRepeatedRequests(waitingPromptIDs: ["req-1"], at: base.addingTimeInterval(60)))
+
+        // A second distinct waiting request within one hour triggers the repeated warning banner.
+        #expect(tracker.hasRepeatedRequests(waitingPromptIDs: ["req-2"], at: base.addingTimeInterval(120)))
 
         let waitingBanner = DeviceAttentionBanner.select(
             compromiseWarningCount: 0,
@@ -154,21 +169,48 @@ struct DeviceLinkPresentationTests {
         )
         #expect(presentedBanner == nil)
 
-        // After the one-hour window passes, old entries age out and re-observing
-        // a >1h-old prompt does not re-count it as a new request.
+        // Two distinct refusals within the hour satisfy the tracker threshold.
+        tracker.recordRefused(promptID: "req-2", at: base.addingTimeInterval(120))
+        #expect(tracker.hasRepeatedRequests(waitingPromptIDs: [], at: base.addingTimeInterval(120)))
+
+        // Boundary: exactly at 3600s still counts; at 3601s old refusals expire and
+        // re-observing a >1h-old refused prompt in a stale snapshot does not refresh its timestamp.
+        let exactBoundary = base.addingTimeInterval(3_600)
+        #expect(tracker.hasRepeatedRequests(waitingPromptIDs: ["req-3"], at: exactBoundary))
         let afterWindow = base.addingTimeInterval(3_721)
-        #expect(!tracker.hasRepeatedRequests(at: afterWindow))
-        tracker.record(promptIDs: ["req-1", "req-3"], at: afterWindow)
-        #expect(!tracker.hasRepeatedRequests(at: afterWindow))
+        #expect(!tracker.hasRepeatedRequests(waitingPromptIDs: ["req-3"], at: afterWindow))
+        tracker.recordRefused(promptIDs: ["req-1", "req-2"], at: afterWindow)
+        #expect(!tracker.hasRepeatedRequests(waitingPromptIDs: ["req-3"], at: afterWindow))
+
+        // Single-ID refusal B after refusal A expires must not erase A's original
+        // timestamp, so a subsequent stale snapshot replaying A cannot resurrect it.
+        var resurrectionCheck = DeviceLinkRepeatedRequestTracker()
+        resurrectionCheck.recordRefused(promptIDs: ["expired-a"], at: base)
+        resurrectionCheck.recordRefused(promptID: "later-b", at: base.addingTimeInterval(3_601))
+        resurrectionCheck.recordRefused(promptIDs: ["expired-a"], at: base.addingTimeInterval(3_661))
+        // At t = 7202, both expired-a (t=0) and later-b (t=3601) are older than 1 hour.
+        #expect(!resurrectionCheck.hasRepeatedRequests(
+            waitingPromptIDs: ["waiting-c"],
+            at: base.addingTimeInterval(7_202)
+        ))
+        // Even while later-b is still within 1 hour (t=3700), replaying expired-a must not count as a second refusal.
+        #expect(!resurrectionCheck.hasRepeatedRequests(
+            waitingPromptIDs: [],
+            at: base.addingTimeInterval(3_700)
+        ))
 
         // Approving a request removes it and ignores stale re-observations of that prompt ID.
         var approved = DeviceLinkRepeatedRequestTracker()
-        approved.record(promptIDs: ["req-a", "req-b"], at: base)
-        #expect(approved.hasRepeatedRequests(at: base))
+        approved.recordRefused(promptID: "req-a", at: base)
+        #expect(approved.hasRepeatedRequests(waitingPromptIDs: ["req-b"], at: base))
         approved.recordApproved(promptID: "req-a")
-        #expect(!approved.hasRepeatedRequests(at: base))
-        approved.record(promptIDs: ["req-a", "req-b"], at: base.addingTimeInterval(30))
-        #expect(!approved.hasRepeatedRequests(at: base.addingTimeInterval(30)))
+        #expect(!approved.hasRepeatedRequests(waitingPromptIDs: ["req-b"], at: base))
+        approved.recordRefused(promptID: "req-a", at: base.addingTimeInterval(30))
+        #expect(!approved.hasRepeatedRequests(waitingPromptIDs: ["req-b"], at: base.addingTimeInterval(30)))
+        // Approved waiting prompt also cannot be counted as a second waiting request.
+        approved.recordRefused(promptID: "req-c", at: base.addingTimeInterval(40))
+        approved.recordApproved(promptID: "req-b")
+        #expect(!approved.hasRepeatedRequests(waitingPromptIDs: ["req-b"], at: base.addingTimeInterval(45)))
     }
 
     @Test func pendingRequestsListNewestFirstAndSkipFinishedOnes() {
