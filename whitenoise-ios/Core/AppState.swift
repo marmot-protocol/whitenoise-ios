@@ -1876,6 +1876,7 @@ final class AppState {
         let flushLease = try? runtimeLifecycle.beginForegroundRuntimeMutation()
         let conversationDraftStore = conversationDraftStore
         let runtimeLifecycle = runtimeLifecycle
+        let notifications = notifications
         let preSuspensionFlushTask: Task<Void, Never>? = flushLease.map { lease in
             Task { @MainActor [weak self] in
                 defer { runtimeLifecycle.endForegroundRuntimeMutation(lease) }
@@ -1889,6 +1890,11 @@ final class AppState {
         return Task { @MainActor in
             await preSuspensionFlushTask?.value
             await runtimeSuspensionTask.value
+            // SQLCipher is closed once `runtimeSuspensionTask` settles, so draining
+            // any badge update scheduled by the suspension read flush keeps the
+            // UIKit background assertion alive until `setBadgeCount` lands without
+            // risking `0xdead10cc`.
+            await notifications.drainApplicationBadgeUpdates()
         }
     }
 

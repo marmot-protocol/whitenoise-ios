@@ -784,7 +784,7 @@ final class ConversationReadMarker {
         return false
     }
 
-    private func preservePendingWatermarkForRetry(_ failedWatermark: Watermark, accountRef: String) {
+    private func preservePendingWatermarkForRetry(_ failedWatermark: Watermark, accountRef: String?) {
         let liveFailed = Watermark(
             messageIdHex: failedWatermark.messageIdHex,
             orderKey: resolvedOrderKey(for: failedWatermark)
@@ -802,7 +802,9 @@ final class ConversationReadMarker {
         )
         if keepFailed {
             pendingWatermark = liveFailed
-            pendingAccountRef = accountRef
+            if let accountRef {
+                pendingAccountRef = accountRef
+            }
         }
     }
 
@@ -812,24 +814,7 @@ final class ConversationReadMarker {
         defer { notifyReadBoundaryChangedIfNeeded() }
         if !isSuspensionFlushInProgress {
             if let interrupted = inFlightFlush?.watermark {
-                let liveInterrupted = Watermark(
-                    messageIdHex: interrupted.messageIdHex,
-                    orderKey: resolvedOrderKey(for: interrupted)
-                )
-                let livePendingKey = pendingWatermark.map(resolvedOrderKey(for:))
-                let keepInterrupted = !liveInterrupted.orderKey.isUnresolvedOptimistic && (
-                    livePendingKey == nil || Self.nextWatermark(
-                        candidateKey: liveInterrupted.orderKey,
-                        pendingKey: livePendingKey,
-                        flushedKey: nil,
-                        kind: MessageSemantics.kindChat,
-                        tags: [],
-                        isDeleted: false
-                    ) != nil
-                )
-                if keepInterrupted {
-                    pendingWatermark = liveInterrupted
-                }
+                preservePendingWatermarkForRetry(interrupted, accountRef: nil)
             }
             inFlightFlush = nil
         }

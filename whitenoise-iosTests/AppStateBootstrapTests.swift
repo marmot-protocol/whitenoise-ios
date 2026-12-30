@@ -3908,9 +3908,9 @@ struct AppStateBootstrapTests {
         #expect(flushedIds.isEmpty)
 
         // Background while the 100 ms coalescing timer is still parked:
-        // suspension must flush the read before closing SQLCipher and sync the badge.
+        // suspension must flush the read before closing SQLCipher and drain the
+        // resulting badge write before returning (holding the UIKit assertion).
         await appState.startRuntimeSuspension().value
-        await notifications.drainApplicationBadgeUpdates()
 
         #expect(flushedIds == [messageId])
         #expect(storageWasOpenDuringFlush == true)
