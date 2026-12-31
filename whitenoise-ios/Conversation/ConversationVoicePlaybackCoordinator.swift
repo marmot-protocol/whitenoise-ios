@@ -250,7 +250,7 @@ final class ConversationVoicePlaybackCoordinator {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.pause()
             }
         }
@@ -482,7 +482,7 @@ final class ConversationVoicePlaybackCoordinator {
             return
         }
         do {
-            NotificationCenter.default.post(name: .voiceAudioWillBeginActiveUse, object: nil)
+            notificationCenter.post(name: .voiceAudioWillBeginActiveUse, object: nil)
             releaseActiveAudioSession()
             audioSessionLease = try acquireSession()
         } catch {

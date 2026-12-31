@@ -578,9 +578,7 @@ private struct ComposerMediaPreviewPage: View {
             await prepareMedia()
         }
         .onChange(of: isSelected) { _, selected in
-            if selected {
-                player?.play()
-            } else {
+            if !selected {
                 player?.pause()
             }
         }
@@ -617,9 +615,6 @@ private struct ComposerMediaPreviewPage: View {
         let next = AVPlayer(url: url)
         player = next
         videoAudioSession.attach(to: next)
-        if isSelected {
-            next.play()
-        }
     }
 }
 
@@ -902,15 +897,7 @@ private final class CameraCaptureModel: ObservableObject {
     private let service: CameraCaptureService
     private var recordingTimer: Task<Void, Never>?
     private var acceptsCapture = true
-    private nonisolated(unsafe) var microphoneExclusionToken: UUID?
-
-    nonisolated deinit {
-        if let token = microphoneExclusionToken {
-            Task { @MainActor in
-                ReadAloudAudioExclusion.endMicrophoneUse(token)
-            }
-        }
-    }
+    private let microphoneExclusion = CameraMicrophoneExclusionGate()
 
     var durationLabel: String {
         CameraCapturePresentation.durationLabel(videoDuration)
@@ -947,11 +934,7 @@ private final class CameraCaptureModel: ObservableObject {
                 model.recordingTimer = nil
                 model.state = .unavailable
                 model.service.cancelRecording()
-                model.service.stop { [weak model] in
-                    Task { @MainActor in
-                        model?.releaseMicrophoneExclusion()
-                    }
-                }
+                model.stopAndReleaseMicrophoneExclusion()
             }
         }
     }
@@ -1039,8 +1022,7 @@ private final class CameraCaptureModel: ObservableObject {
         recordingTimer?.cancel()
         recordingTimer = nil
         service.cancelRecording()
-        service.stop()
-        releaseMicrophoneExclusion()
+        stopAndReleaseMicrophoneExclusion()
     }
 
     func resumePreview() {
@@ -1055,18 +1037,21 @@ private final class CameraCaptureModel: ObservableObject {
         recordingTimer?.cancel()
         recordingTimer = nil
         service.cancelRecording()
-        service.stop()
-        releaseMicrophoneExclusion()
+        stopAndReleaseMicrophoneExclusion()
     }
 
     private func acquireMicrophoneExclusion() {
-        guard recordsVideoSound, microphoneExclusionToken == nil else { return }
-        microphoneExclusionToken = ReadAloudAudioExclusion.beginMicrophoneUse()
+        guard recordsVideoSound else { return }
+        microphoneExclusion.acquire()
     }
 
     private func releaseMicrophoneExclusion() {
-        ReadAloudAudioExclusion.endMicrophoneUse(microphoneExclusionToken)
-        microphoneExclusionToken = nil
+        microphoneExclusion.releaseImmediately()
+    }
+
+    private func stopAndReleaseMicrophoneExclusion() {
+        let release = microphoneExclusion.takeReleaseOnStop()
+        service.stop(completion: release)
     }
 
     private func requestAudioAccess() async -> Bool {

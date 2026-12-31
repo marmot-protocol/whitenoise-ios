@@ -33,6 +33,55 @@ enum ReadAloudAudioExclusion {
     }
 }
 
+/// Coordinates a single owner's microphone exclusion token across async stop
+/// callbacks so a stale stop completion never releases a newer session's token.
+@MainActor
+final class CameraMicrophoneExclusionGate {
+    private nonisolated(unsafe) var activeToken: UUID?
+    private let beginUse: @MainActor () -> UUID
+    private let endUse: @MainActor (UUID?) -> Void
+
+    init(
+        beginUse: @escaping @MainActor () -> UUID = { ReadAloudAudioExclusion.beginMicrophoneUse() },
+        endUse: @escaping @MainActor (UUID?) -> Void = { ReadAloudAudioExclusion.endMicrophoneUse($0) }
+    ) {
+        self.beginUse = beginUse
+        self.endUse = endUse
+    }
+
+    nonisolated deinit {
+        if let token = activeToken {
+            let endUse = self.endUse
+            Task { @MainActor in
+                endUse(token)
+            }
+        }
+    }
+
+    func acquire() {
+        guard activeToken == nil else { return }
+        activeToken = beginUse()
+    }
+
+    func releaseImmediately() {
+        let token = activeToken
+        activeToken = nil
+        endUse(token)
+    }
+
+    func takeReleaseOnStop() -> @Sendable () -> Void {
+        let token = activeToken
+        activeToken = nil
+        let endUse = self.endUse
+        return {
+            guard let token else { return }
+            Task { @MainActor in
+                endUse(token)
+            }
+        }
+    }
+}
+
 nonisolated struct ReadAloudChunk: Equatable, Sendable {
     let text: String
     let startOffsetUTF16: Int

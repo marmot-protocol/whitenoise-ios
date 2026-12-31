@@ -683,4 +683,45 @@ struct ReadAloudPlaybackTests {
         #expect(releaseCount == 2)
         #expect(sessionSpy.activeCalls.map(\.active) == [true, false, true, false])
     }
+
+    @Test func cameraMicrophoneExclusionStaleStopCallbackLeavesNewTokenActive() async throws {
+        var activeTokens: Set<UUID> = []
+        let gate = CameraMicrophoneExclusionGate(
+            beginUse: {
+                let token = UUID()
+                activeTokens.insert(token)
+                return token
+            },
+            endUse: { token in
+                guard let token else { return }
+                activeTokens.remove(token)
+            }
+        )
+
+        // First open acquires token A
+        gate.acquire()
+        #expect(activeTokens.count == 1)
+        let firstToken = try #require(activeTokens.first)
+
+        // Closing queues stop: token A stays active until stop completion fires
+        let releaseFirst = gate.takeReleaseOnStop()
+        #expect(activeTokens == [firstToken])
+
+        // Reopening before the old stop completes acquires token B
+        gate.acquire()
+        #expect(activeTokens.count == 2)
+        let secondToken = try #require(activeTokens.first(where: { $0 != firstToken }))
+
+        // Old stop completion fires: releases only token A and leaves token B active
+        releaseFirst()
+        try await eventually { !activeTokens.contains(firstToken) }
+        #expect(activeTokens == [secondToken])
+
+        // Closing second session releases token B
+        let releaseSecond = gate.takeReleaseOnStop()
+        #expect(activeTokens == [secondToken])
+        releaseSecond()
+        try await eventually { activeTokens.isEmpty }
+        #expect(activeTokens.isEmpty)
+    }
 }
