@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 import UserNotifications
 import MarmotKit
 import Synchronization
@@ -1404,34 +1405,20 @@ struct NotificationActionRoutingTests {
             },
             notificationRequestScheduler: { _ in }
         )
-        let update = NotificationUpdateFfi(
+        let update = notificationUpdate(
             notificationKey: "batch-msg-1",
             conversationKey: "conv-1",
             trigger: .newMessage,
-            trafficClass: .standard,
             accountRef: "acct-batch",
             accountIdHex: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             groupIdHex: "group-batch",
-            groupName: "Group",
             isDm: false,
-            isMention: false,
-            messageIdHex: "msg-1",
-            sender: NotificationUserFfi(
-                accountIdHex: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                displayName: "Sender",
-                pictureUrl: nil
-            ),
-            receiver: NotificationUserFfi(
-                accountIdHex: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                displayName: "Me",
-                pictureUrl: nil
-            ),
+            groupName: "Group",
+            senderAccountIdHex: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            senderName: "Sender",
             previewText: "hello",
-            sticker: nil,
-            reactionEmoji: nil,
-            reactedToPreview: nil,
-            timestampMs: 1_000,
-            isFromSelf: false
+            messageIdHex: "msg-1",
+            timestampMs: 1_000
         )
         await notifications.present(update: update, knownNames: [:])
         await notifications.removeNotifications(
@@ -1441,6 +1428,561 @@ struct NotificationActionRoutingTests {
         )
         await notifications.drainNotificationCenterMutations()
         #expect(removedPending.withLock { $0.isEmpty })
+    }
+
+    @Test func readCleanupPreservesSharedForegroundIdentifierReusedByNewerUnreadMessage() async throws {
+        let accountRef = "acct-reuse"
+        let accountIdHex = hex("71")
+        let groupIdHex = "group-reuse"
+        let msgA = "msg-read-a"
+        let msgB = "msg-unread-b"
+
+        let scheduledIdentifiers = Mutex<[String]>([])
+        let removedDelivered = Mutex<[String]>([])
+        let listingEntered = TestLatch()
+        let releaseListing = TestLatch()
+        defer { releaseListing.signal() }
+
+        let capturedDelivered = Mutex<[DeliveredNotificationDescriptor]>([])
+        let notifications = AppNotifications.test(
+            deliveredNotificationDescriptorsProvider: {
+                listingEntered.signal()
+                await releaseListing.hold()
+                return capturedDelivered.withLock { $0 }
+            },
+            deliveredNotificationIdentifiersRemover: { ids in
+                removedDelivered.withLock { $0.append(contentsOf: ids) }
+            },
+            notificationRequestScheduler: { request in
+                scheduledIdentifiers.withLock { $0.append(request.identifier) }
+            }
+        )
+
+        let updateA = notificationUpdate(
+            notificationKey: "notif-a",
+            conversationKey: "conv-reuse",
+            trigger: .newMessage,
+            accountRef: accountRef,
+            accountIdHex: accountIdHex,
+            groupIdHex: groupIdHex,
+            messageIdHex: msgA,
+            timestampMs: 1_000
+        )
+        await notifications.present(update: updateA, knownNames: [:])
+        let sharedIdentifier = try #require(scheduledIdentifiers.withLock { $0.last })
+        #expect(sharedIdentifier.hasPrefix("foreground-chat:"))
+
+        let arrivalBeforeRead = notifications.messageNotificationArrivalGeneration(
+            accountRef: accountRef,
+            groupIdHex: groupIdHex
+        )
+        // Simulate the delivered listing capturing read message A on the shared foreground identifier.
+        capturedDelivered.withLock {
+            $0 = [
+                DeliveredNotificationDescriptor(
+                    identifier: sharedIdentifier,
+                    route: LocalNotificationRoute(
+                        accountRef: accountRef,
+                        groupIdHex: groupIdHex,
+                        notificationKey: "notif-a",
+                        messageIdHex: msgA
+                    ),
+                    isMessageNotification: true,
+                    isActionFailure: false,
+                    accountIdHex: accountIdHex,
+                    deliveredDate: Date(timeIntervalSince1970: 1_000)
+                ),
+            ]
+        }
+
+        let reconcileTask = Task { @MainActor in
+            await notifications.reconcileDeliveredNotificationsAfterRead(
+                accountRef: accountRef,
+                groupIdHex: groupIdHex,
+                readMessageIdHexes: [msgA],
+                conversationStillHasUnread: false,
+                deliveredAtOrBefore: Date(timeIntervalSince1970: 1_000.5),
+                expectedMessageArrivalGeneration: arrivalBeforeRead
+            )
+        }
+        try await listingEntered.wait()
+
+        // While the listing callback is in flight, unread message B reuses the exact same identifier.
+        let updateB = notificationUpdate(
+            notificationKey: "notif-b",
+            conversationKey: "conv-reuse",
+            trigger: .newMessage,
+            accountRef: accountRef,
+            accountIdHex: accountIdHex,
+            groupIdHex: groupIdHex,
+            messageIdHex: msgB,
+            timestampMs: 2_000
+        )
+        await notifications.present(update: updateB, knownNames: [:])
+        #expect(scheduledIdentifiers.withLock { $0.last } == sharedIdentifier)
+
+        releaseListing.signal()
+        await reconcileTask.value
+        await notifications.drainNotificationCenterMutations()
+        #expect(!removedDelivered.withLock { $0.contains(sharedIdentifier) })
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func coldLaunchNotificationActionClosesStorageBeforeBoundedCleanupAndExpiresCleanly() async throws {
+        try await withTestClient { seededClient in
+            try await seededClient.startRuntime()
+            let account = try await seededClient.marmot.createIdentityWithProfile(
+                defaultRelays: seededClient.relayUrls,
+                bootstrapRelays: seededClient.relayUrls
+            ).account
+            let created = try await seededClient.marmot.createGroup(
+                accountRef: account.label,
+                name: "Cold Launch Cleanup",
+                memberRefs: [],
+                description: nil
+            )
+            let groupIdHex = try #require(created.groupIdHex)
+            let targetMessageId = try #require(
+                try await seededClient.sendText(
+                    accountRef: account.label,
+                    groupIdHex: groupIdHex,
+                    text: "Hello cold launch"
+                ).messageIds.first
+            )
+            let rootPath = seededClient.rootPath
+            let relayUrls = seededClient.relayUrls
+            try await RuntimeLifecycle.defaultRuntimeCloser(seededClient)
+
+            let runtimeOpens = Mutex(0)
+            let openedClient = Mutex<MarmotClient?>(nil)
+            let listingEntered = TestLatch()
+            let releaseListing = TestLatch()
+            defer { releaseListing.signal() }
+            let releaseCleanupTimeout = TestLatch()
+            defer { releaseCleanupTimeout.signal() }
+            let postedFailures = Mutex<[String]>([])
+            let cleanupTaskBegan = Mutex(false)
+            let cleanupTaskEnded = Mutex(false)
+            let storageClosedWhenListingStarted = Mutex(false)
+
+            let notifications = AppNotifications.test(
+                deliveredNotificationDescriptorsProvider: {
+                    storageClosedWhenListingStarted.withLock {
+                        $0 = openedClient.withLock { $0?.marmot.storageIsClosed() ?? false }
+                    }
+                    listingEntered.signal()
+                    await releaseListing.hold()
+                    return [
+                        DeliveredNotificationDescriptor(
+                            identifier: "cold-delivered-msg",
+                            route: LocalNotificationRoute(
+                                accountRef: account.label,
+                                groupIdHex: groupIdHex,
+                                notificationKey: "cold-delivered-msg",
+                                messageIdHex: targetMessageId
+                            ),
+                            isMessageNotification: true,
+                            isActionFailure: false,
+                            accountIdHex: account.accountIdHex
+                        ),
+                    ]
+                },
+                notificationRequestScheduler: { request in
+                    postedFailures.withLock { $0.append(request.identifier) }
+                }
+            )
+            let appState = AppState.test(
+                client: nil,
+                notifications: notifications,
+                runtimeClientFactory: { _, _, cursorPersistence, telemetryConfig in
+                    runtimeOpens.withLock { $0 += 1 }
+                    let createdClient = try MarmotClient(
+                        rootPath: rootPath,
+                        relayUrls: relayUrls,
+                        cursorPersistence: cursorPersistence,
+                        telemetryConfig: telemetryConfig
+                    )
+                    openedClient.withLock { $0 = createdClient }
+                    return createdClient
+                }
+            )
+            notifications.configure(appState: appState)
+            // Cold UI-less launch: no scene has reported `.active`.
+            #expect(!appState.sceneHasReportedPhase)
+            #expect(!appState.hasReportedActiveScene)
+
+            let actionTask = Task { @MainActor in
+                await appState.performNotificationAction(
+                    .markRead(
+                        LocalNotificationRoute(
+                            accountRef: account.label,
+                            groupIdHex: groupIdHex,
+                            notificationKey: "cold-acted-msg",
+                            messageIdHex: targetMessageId
+                        ),
+                        messageIdHex: targetMessageId
+                    ),
+                    postCleanupTimeout: .seconds(2),
+                    postCleanupSleeper: { _ in
+                        try await releaseCleanupTimeout.wait()
+                    },
+                    backgroundTimeRemaining: { 25 },
+                    makeBackgroundTask: { name, onExpiration in
+                        if name == "Notification action cleanup" {
+                            cleanupTaskBegan.withLock { $0 = true }
+                            return BackgroundRuntimeSuspensionTask(
+                                name: name,
+                                onExpiration: onExpiration,
+                                beginBackgroundTask: { _, _ in UIBackgroundTaskIdentifier(rawValue: 99) },
+                                endBackgroundTask: { _ in cleanupTaskEnded.withLock { $0 = true } }
+                            )
+                        }
+                        return BackgroundRuntimeSuspensionTask(
+                            name: name,
+                            onExpiration: onExpiration,
+                            beginBackgroundTask: { _, _ in UIBackgroundTaskIdentifier(rawValue: 98) },
+                            endBackgroundTask: { _ in }
+                        )
+                    }
+                )
+            }
+
+            // Storage must close promptly BEFORE the stalled listing enters post-close cleanup.
+            try await listingEntered.wait()
+            #expect(storageClosedWhenListingStarted.withLock { $0 })
+            #expect(cleanupTaskBegan.withLock { $0 })
+            #expect(!cleanupTaskEnded.withLock { $0 })
+
+            // Expire the bounded post-close cleanup window: finishes cleanly without reopening
+            // storage or posting a second failure notification.
+            releaseCleanupTimeout.signal()
+            await actionTask.value
+            #expect(cleanupTaskEnded.withLock { $0 })
+            #expect(runtimeOpens.withLock { $0 } == 1)
+            #expect(openedClient.withLock { $0?.marmot.storageIsClosed() ?? false })
+            #expect(postedFailures.withLock { $0 }.isEmpty)
+            #expect(appState.activeToast == nil)
+
+            // Healthy cold-launch pass: storage closes first, then delivered-notification cleanup
+            // and badge application both complete inside the bounded task before the action returns.
+            let healthyOpenedClient = Mutex<MarmotClient?>(nil)
+            let healthyStorageClosedAtListing = Mutex(false)
+            let healthyRemoved = Mutex<[String]>([])
+            let healthyBadges = Mutex<[Int]>([])
+            let healthyCleanupEnded = Mutex(false)
+            let healthyNotifications = AppNotifications.test(
+                applicationBadgeCountSetter: { count in
+                    healthyBadges.withLock { $0.append(count) }
+                },
+                deliveredNotificationDescriptorsProvider: {
+                    healthyStorageClosedAtListing.withLock {
+                        $0 = healthyOpenedClient.withLock { $0?.marmot.storageIsClosed() ?? false }
+                    }
+                    return [
+                        DeliveredNotificationDescriptor(
+                            identifier: "cold-healthy-msg",
+                            route: LocalNotificationRoute(
+                                accountRef: account.label,
+                                groupIdHex: groupIdHex,
+                                notificationKey: "cold-healthy-msg",
+                                messageIdHex: targetMessageId
+                            ),
+                            isMessageNotification: true,
+                            isActionFailure: false,
+                            accountIdHex: account.accountIdHex
+                        ),
+                    ]
+                },
+                deliveredNotificationIdentifiersRemover: { ids in
+                    healthyRemoved.withLock { $0.append(contentsOf: ids) }
+                }
+            )
+            let healthyState = AppState.test(
+                client: nil,
+                notifications: healthyNotifications,
+                runtimeClientFactory: { _, _, cursorPersistence, telemetryConfig in
+                    let createdClient = try MarmotClient(
+                        rootPath: rootPath,
+                        relayUrls: relayUrls,
+                        cursorPersistence: cursorPersistence,
+                        telemetryConfig: telemetryConfig
+                    )
+                    healthyOpenedClient.withLock { $0 = createdClient }
+                    return createdClient
+                }
+            )
+            healthyNotifications.configure(appState: healthyState)
+            await healthyState.performNotificationAction(
+                .markRead(
+                    LocalNotificationRoute(
+                        accountRef: account.label,
+                        groupIdHex: groupIdHex,
+                        notificationKey: "cold-healthy-msg",
+                        messageIdHex: targetMessageId
+                    ),
+                    messageIdHex: targetMessageId
+                ),
+                backgroundTimeRemaining: { 25 },
+                makeBackgroundTask: { name, onExpiration in
+                    BackgroundRuntimeSuspensionTask(
+                        name: name,
+                        onExpiration: onExpiration,
+                        beginBackgroundTask: { _, _ in
+                            UIBackgroundTaskIdentifier(rawValue: name == "Notification action cleanup" ? 101 : 100)
+                        },
+                        endBackgroundTask: { _ in
+                            if name == "Notification action cleanup" {
+                                healthyCleanupEnded.withLock { $0 = true }
+                            }
+                        }
+                    )
+                }
+            )
+            #expect(healthyStorageClosedAtListing.withLock { $0 })
+            #expect(healthyRemoved.withLock { $0.contains("cold-healthy-msg") })
+            #expect(healthyBadges.withLock { $0 }.last == 0)
+            #expect(healthyCleanupEnded.withLock { $0 })
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func subSecondReadCutoffRemovesEarlierSiblingWithinSameSecondAndPreservesLaterArrival() async throws {
+        try await withTestClient { client in
+            try await client.startRuntime()
+            let account = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: client.relayUrls,
+                bootstrapRelays: client.relayUrls
+            ).account
+            let created = try await client.marmot.createGroup(
+                accountRef: account.label,
+                name: "Subsecond Cutoff",
+                memberRefs: [],
+                description: nil
+            )
+            let groupIdHex = try #require(created.groupIdHex)
+            let targetMessageId = try #require(
+                try await client.sendText(
+                    accountRef: account.label,
+                    groupIdHex: groupIdHex,
+                    text: "Subsecond message"
+                ).messageIds.first
+            )
+
+            let removedDelivered = Mutex<[String]>([])
+            let earlierSameSecond = DeliveredNotificationDescriptor(
+                identifier: "sibling-1000-25",
+                route: LocalNotificationRoute(
+                    accountRef: account.label,
+                    groupIdHex: groupIdHex,
+                    notificationKey: "sibling-1000-25",
+                    messageIdHex: "earlier-sibling"
+                ),
+                isMessageNotification: true,
+                isActionFailure: false,
+                accountIdHex: account.accountIdHex,
+                deliveredDate: Date(timeIntervalSince1970: 1_000.25)
+            )
+            let laterSameSecond = DeliveredNotificationDescriptor(
+                identifier: "newer-1000-90",
+                route: LocalNotificationRoute(
+                    accountRef: account.label,
+                    groupIdHex: groupIdHex,
+                    notificationKey: "newer-1000-90",
+                    messageIdHex: "later-arrival"
+                ),
+                isMessageNotification: true,
+                isActionFailure: false,
+                accountIdHex: account.accountIdHex,
+                deliveredDate: Date(timeIntervalSince1970: 1_000.90)
+            )
+            let notifications = AppNotifications.test(
+                deliveredNotificationDescriptorsProvider: { [earlierSameSecond, laterSameSecond] },
+                deliveredNotificationIdentifiersRemover: { ids in
+                    removedDelivered.withLock { $0.append(contentsOf: ids) }
+                }
+            )
+            let appState = AppState.test(client: client, notifications: notifications)
+            notifications.configure(appState: appState)
+            appState.setPhase(.ready)
+            appState.setAppSceneActive(true)
+            appState.accountStore.accounts = [account]
+            appState.activeAccountRef = account.label
+
+            await appState.performNotificationAction(
+                .markRead(
+                    LocalNotificationRoute(
+                        accountRef: account.label,
+                        groupIdHex: groupIdHex,
+                        notificationKey: "acted-subsecond",
+                        messageIdHex: targetMessageId
+                    ),
+                    messageIdHex: targetMessageId
+                ),
+                wallClockDate: { Date(timeIntervalSince1970: 1_000.80) }
+            )
+            try await eventually {
+                removedDelivered.withLock { $0.contains("sibling-1000-25") }
+            }
+            await notifications.drainNotificationCenterMutations()
+            #expect(!removedDelivered.withLock { $0.contains("newer-1000-90") })
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func unrelatedAccountChangeDoesNotVetoRejectedAccountCleanupWhileTargetReactivationDuringReleaseDoes() async throws {
+        try await withTestClient { client in
+            try await client.startRuntime()
+            let accountA = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: client.relayUrls,
+                bootstrapRelays: client.relayUrls
+            ).account
+            let accountB = AccountSummaryFfi(
+                label: "account-b",
+                accountIdHex: hex("b2"),
+                localSigning: true,
+                externalSigning: false,
+                signedOut: false,
+                running: true,
+                unlinked: false
+            )
+            _ = try await client.signOut(accountRef: accountA.label, deleteKeyPackages: false)
+
+            // Part 1: Stale snapshot for signed-out A while unrelated B changes during listing -> A still cleans up.
+            let removedForA = Mutex<[String]>([])
+            let listingEntered = TestLatch()
+            let releaseListing = TestLatch()
+            defer { releaseListing.signal() }
+            let staleForA = DeliveredNotificationDescriptor(
+                identifier: "stale-a-notif",
+                route: LocalNotificationRoute(
+                    accountRef: accountA.label,
+                    groupIdHex: "group-a",
+                    notificationKey: "stale-a-notif",
+                    messageIdHex: "msg-a"
+                ),
+                isMessageNotification: true,
+                isActionFailure: false,
+                accountIdHex: accountA.accountIdHex
+            )
+            let notifications = AppNotifications.test(
+                pendingNotificationDescriptorsProvider: { [] },
+                deliveredNotificationDescriptorsProvider: {
+                    listingEntered.signal()
+                    await releaseListing.hold()
+                    return [staleForA]
+                },
+                deliveredNotificationIdentifiersRemover: { ids in
+                    removedForA.withLock { $0.append(contentsOf: ids) }
+                }
+            )
+            let appState = AppState.test(client: client, notifications: notifications)
+            notifications.configure(appState: appState)
+            appState.setPhase(.ready)
+            appState.setAppSceneActive(true)
+            appState.accountStore.accounts = [accountA, accountB]
+            appState.activeAccountRef = accountA.label
+
+            await appState.performNotificationAction(
+                .react(
+                    LocalNotificationRoute(
+                        accountRef: accountA.label,
+                        groupIdHex: "group-a",
+                        notificationKey: "acted-a",
+                        messageIdHex: "msg-a"
+                    ),
+                    accountIdHex: accountA.accountIdHex,
+                    messageIdHex: "msg-a",
+                    emoji: "👍"
+                ),
+                notificationPreviewMode: { .senderAndMessage }
+            )
+            try await listingEntered.wait()
+            // Mutate only unrelated account B while cleanup listing is in flight.
+            var updatedB = accountB
+            updatedB.running = false
+            appState.accountStore.accounts = [accountA, updatedB]
+            releaseListing.signal()
+            try await eventually {
+                removedForA.withLock { $0.contains("stale-a-notif") }
+            }
+
+            // Part 2: Target A reactivates DURING the runtime-release window -> A's notifications stay.
+            let rootPath = client.rootPath
+            let relayUrls = client.relayUrls
+            try await RuntimeLifecycle.defaultRuntimeCloser(client)
+
+            let liveClient = try MarmotClient(rootPath: rootPath, relayUrls: relayUrls)
+            try await liveClient.startRuntime()
+            let closerRan = Mutex(false)
+            let removedAfterReactivation = Mutex<[String]>([])
+            let listingCalledAfterReactivation = Mutex(false)
+            var reactivatingState: AppState?
+            let notifications2 = AppNotifications.test(
+                pendingNotificationDescriptorsProvider: { [] },
+                deliveredNotificationDescriptorsProvider: {
+                    listingCalledAfterReactivation.withLock { $0 = true }
+                    return [staleForA]
+                },
+                deliveredNotificationIdentifiersRemover: { ids in
+                    removedAfterReactivation.withLock { $0.append(contentsOf: ids) }
+                }
+            )
+            let state2 = AppState.test(
+                client: liveClient,
+                notifications: notifications2,
+                runtimeCloser: { closingClient in
+                    try await RuntimeLifecycle.defaultRuntimeCloser(closingClient)
+                    closerRan.withLock { $0 = true }
+                    // Simulate A becoming eligible again during the release window (after listAccounts rejected it).
+                    await MainActor.run {
+                        var reactivatedA = accountA
+                        reactivatedA.signedOut = false
+                        reactivatedA.unlinked = false
+                        reactivatedA.running = true
+                        reactivatingState?.accountStore.accounts = [reactivatedA]
+                    }
+                }
+            )
+            reactivatingState = state2
+            notifications2.configure(appState: state2)
+            state2.setPhase(.ready)
+            // UI-less backgrounded live client: `suspendRuntimeAfterNotificationAction` closes storage via `runtimeCloser`
+            // before `performNotificationAction` enters post-close rejected-account cleanup.
+            #expect(!state2.sceneHasReportedPhase)
+            #expect(!state2.hasReportedActiveScene)
+            var signedOutA = accountA
+            signedOutA.signedOut = true
+            signedOutA.running = false
+            state2.accountStore.accounts = [signedOutA]
+
+            await state2.performNotificationAction(
+                .react(
+                    LocalNotificationRoute(
+                        accountRef: accountA.label,
+                        groupIdHex: "group-a",
+                        notificationKey: "acted-a-2",
+                        messageIdHex: "msg-a"
+                    ),
+                    accountIdHex: accountA.accountIdHex,
+                    messageIdHex: "msg-a",
+                    emoji: "👍"
+                ),
+                notificationPreviewMode: { .senderAndMessage },
+                backgroundTimeRemaining: { 25 },
+                makeBackgroundTask: { name, onExpiration in
+                    BackgroundRuntimeSuspensionTask(
+                        name: name,
+                        onExpiration: onExpiration,
+                        beginBackgroundTask: { _, _ in UIBackgroundTaskIdentifier(rawValue: 97) },
+                        endBackgroundTask: { _ in }
+                    )
+                }
+            )
+            await notifications2.drainNotificationCenterMutations()
+            #expect(closerRan.withLock { $0 })
+            #expect(!listingCalledAfterReactivation.withLock { $0 })
+            #expect(!removedAfterReactivation.withLock { $0.contains("stale-a-notif") })
+        }
     }
 
 }

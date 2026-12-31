@@ -137,6 +137,11 @@ extension AppState {
     /// runtime untouched. Either way the work is held open by the same
     /// idempotent UIKit background-task helper the suspension path uses.
     ///
+    /// Maximum time a background or cold UI-less notification action holds a
+    /// post-close background assertion for Notification Center cleanup and badge
+    /// updates after SQLCipher storage has already closed.
+    static let notificationActionPostCleanupTimeout: Duration = .seconds(3)
+
     /// `reply` is what `keepReply(of:)` returned if the action had to wait.
     @MainActor
     func performNotificationAction(
@@ -148,8 +153,20 @@ extension AppState {
         notificationPreviewMode: @escaping @MainActor () -> NotificationPreviewMode = {
             NotificationPreviewStore.mode()
         },
-        wallClockSeconds: @escaping @MainActor () -> UInt64 = {
-            UInt64(max(0, Date().timeIntervalSince1970))
+        wallClockSeconds: (@MainActor () -> UInt64)? = nil,
+        wallClockDate: @escaping @MainActor () -> Date = Date.init,
+        postCleanupTimeout: Duration = AppState.notificationActionPostCleanupTimeout,
+        postCleanupSleeper: @escaping @Sendable (Duration) async throws -> Void = {
+            try await Task.sleep(for: $0)
+        },
+        backgroundTimeRemaining: @escaping @MainActor () -> TimeInterval = {
+            UIApplication.shared.backgroundTimeRemaining
+        },
+        makeBackgroundTask: @MainActor (
+            _ name: String,
+            _ onExpiration: @escaping @MainActor () -> Void
+        ) -> BackgroundRuntimeSuspensionTask = { name, onExpiration in
+            BackgroundRuntimeSuspensionTask(name: name, onExpiration: onExpiration)
         }
     ) async {
         let reply = reply ?? keepReply(of: operation)
@@ -160,7 +177,12 @@ extension AppState {
             backgroundBatchCutoff: backgroundBatchCutoff,
             now: now,
             notificationPreviewMode: notificationPreviewMode,
-            wallClockSeconds: wallClockSeconds
+            wallClockSeconds: wallClockSeconds,
+            wallClockDate: wallClockDate,
+            postCleanupTimeout: postCleanupTimeout,
+            postCleanupSleeper: postCleanupSleeper,
+            backgroundTimeRemaining: backgroundTimeRemaining,
+            makeBackgroundTask: makeBackgroundTask
         )
         if let reply { await conversationDraftStore.endReply(reply) }
     }
@@ -186,9 +208,94 @@ extension AppState {
     }
 
     private enum NotificationReactionPostAction {
-        case silentReject(accountIdHexes: Set<String>, accountRefs: Set<String>)
+        case silentReject(
+            accountIdHexes: Set<String>,
+            accountRefs: Set<String>,
+            baselineAccountRevision: UInt64
+        )
         case previewBlocked
         case published(readCleanup: NotificationActionReadCleanup?)
+    }
+
+    @MainActor
+    private func runBoundedPostActionCleanup(
+        backgroundBatchCutoff: ContinuousClock.Instant?,
+        now: @escaping @MainActor () -> ContinuousClock.Instant,
+        timeout: Duration,
+        sleeper: @escaping @Sendable (Duration) async throws -> Void,
+        backgroundTimeRemaining: @escaping @MainActor () -> TimeInterval,
+        makeBackgroundTask: @MainActor (
+            _ name: String,
+            _ onExpiration: @escaping @MainActor () -> Void
+        ) -> BackgroundRuntimeSuspensionTask,
+        cleanup: @escaping @MainActor () async -> Void
+    ) async {
+        // Active foreground scene: keep Notification Center cleanup and badge
+        // updates asynchronous so a stalled system callback never delays the
+        // notification-action queue.
+        if hasReportedActiveScene {
+            Task { @MainActor in
+                await cleanup()
+            }
+            return
+        }
+        // Background / cold UI-less wake: storage has already closed. Hold a
+        // short bounded background assertion so healthy Notification Center
+        // cleanup and badge writes complete before iOS suspends the process,
+        // without ever reopening the runtime or reporting a second failure.
+        let gate = NotificationActionDeadlineGate()
+        let backgroundTask = makeBackgroundTask("Notification action cleanup") {
+            gate.resolve(.expired)
+        }
+        let budgetContext: NotificationActionBackgroundBudget.Context =
+            sceneHasReportedPhase ? .background : .coldBackgroundLaunch
+        let remainingBackgroundTime = backgroundTimeRemaining()
+        let usesSharedFallbackCutoff = budgetContext == .coldBackgroundLaunch
+            || (budgetContext == .background
+                && NotificationActionBackgroundBudget.isUnboundedBackgroundTimeRemaining(
+                    remainingBackgroundTime
+                ))
+        let requestedTimeout: Duration? = if usesSharedFallbackCutoff, let backgroundBatchCutoff {
+            NotificationActionBackgroundBudget.remainingBackgroundBatchWorkDeadline(
+                requested: timeout,
+                now: now(),
+                cutoff: backgroundBatchCutoff
+            )
+        } else {
+            timeout
+        }
+        guard backgroundTask.isActive,
+              let requestedTimeout,
+              let effectiveTimeout = NotificationActionBackgroundBudget.effectiveDeadline(
+                  requested: requestedTimeout,
+                  backgroundTimeRemaining: remainingBackgroundTime,
+                  context: budgetContext
+              )
+        else {
+            backgroundTask.endIfNeeded()
+            return
+        }
+        let cleanupTask = Task { @MainActor [weak self] in
+            await cleanup()
+            await self?.notifications.drainApplicationBadgeUpdates()
+            gate.resolve(.completed(succeeded: true))
+        }
+        let timeoutTask = Task { @MainActor in
+            do {
+                try await sleeper(effectiveTimeout)
+                gate.resolve(.expired)
+            } catch {
+                // Cleanup completed before the bounded post-close window expired.
+            }
+        }
+        switch await gate.wait() {
+        case .completed:
+            break
+        case .expired:
+            cleanupTask.cancel()
+        }
+        timeoutTask.cancel()
+        backgroundTask.endIfNeeded()
     }
 
     @MainActor
@@ -196,12 +303,20 @@ extension AppState {
         route: LocalNotificationRoute,
         accountIdHex: String? = nil,
         expectedConversationCleanupGeneration: UInt64,
-        readCleanup: NotificationActionReadCleanup?
-    ) {
+        readCleanup: NotificationActionReadCleanup?,
+        backgroundBatchCutoff: ContinuousClock.Instant?,
+        now: @escaping @MainActor () -> ContinuousClock.Instant,
+        postCleanupTimeout: Duration,
+        postCleanupSleeper: @escaping @Sendable (Duration) async throws -> Void,
+        backgroundTimeRemaining: @escaping @MainActor () -> TimeInterval,
+        makeBackgroundTask: @MainActor (
+            _ name: String,
+            _ onExpiration: @escaping @MainActor () -> Void
+        ) -> BackgroundRuntimeSuspensionTask
+    ) async {
         // Exact-action fallback runs synchronously on `centerMutationQueue`
         // without blocking on Notification Center's async listing callback.
         notifications.removeDeliveredNotification(identifier: route.notificationKey)
-        guard let readCleanup else { return }
         let notifications = notifications
         let canReconcile: @MainActor () -> Bool = { [weak self] in
             guard let self, !self.blocksAccountWork else { return false }
@@ -217,17 +332,26 @@ extension AppState {
                 groupIdHex: route.groupIdHex
             ) == expectedConversationCleanupGeneration
         }
-        Task { @MainActor in
-            guard canReconcile() else { return }
-            await notifications.reconcileDeliveredNotificationsAfterRead(
-                accountRef: route.accountRef,
-                groupIdHex: route.groupIdHex,
-                readMessageIdHexes: [readCleanup.messageIdHex],
-                conversationStillHasUnread: readCleanup.conversationStillHasUnread,
-                deliveredAtOrBefore: readCleanup.readCommittedAt,
-                expectedMessageArrivalGeneration: readCleanup.expectedMessageArrivalGeneration,
-                shouldRemoveDeliveredNotifications: canReconcile
-            )
+        await runBoundedPostActionCleanup(
+            backgroundBatchCutoff: backgroundBatchCutoff,
+            now: now,
+            timeout: postCleanupTimeout,
+            sleeper: postCleanupSleeper,
+            backgroundTimeRemaining: backgroundTimeRemaining,
+            makeBackgroundTask: makeBackgroundTask
+        ) {
+            if let readCleanup, canReconcile() {
+                await notifications.reconcileDeliveredNotificationsAfterRead(
+                    accountRef: route.accountRef,
+                    groupIdHex: route.groupIdHex,
+                    readMessageIdHexes: [readCleanup.messageIdHex],
+                    conversationStillHasUnread: readCleanup.conversationStillHasUnread,
+                    deliveredAtOrBefore: readCleanup.readCommittedAt,
+                    expectedMessageArrivalGeneration: readCleanup.expectedMessageArrivalGeneration,
+                    shouldRemoveDeliveredNotifications: canReconcile
+                )
+            }
+            await notifications.drainNotificationCenterMutations()
         }
     }
 
@@ -235,36 +359,55 @@ extension AppState {
     private func scheduleNotificationActionRejectedAccountCleanup(
         route: LocalNotificationRoute,
         accountIdHexes: Set<String>,
-        accountRefs: Set<String>
-    ) {
+        accountRefs: Set<String>,
+        baselineAccountRevision: UInt64,
+        backgroundBatchCutoff: ContinuousClock.Instant?,
+        now: @escaping @MainActor () -> ContinuousClock.Instant,
+        postCleanupTimeout: Duration,
+        postCleanupSleeper: @escaping @Sendable (Duration) async throws -> Void,
+        backgroundTimeRemaining: @escaping @MainActor () -> TimeInterval,
+        makeBackgroundTask: @MainActor (
+            _ name: String,
+            _ onExpiration: @escaping @MainActor () -> Void
+        ) -> BackgroundRuntimeSuspensionTask
+    ) async {
         notifications.removeDeliveredNotification(identifier: route.notificationKey)
         let notifications = notifications
-        let rejectedAccountsRevision = accountStore.accountsRevision
-        Task { @MainActor [weak self] in
+        await runBoundedPostActionCleanup(
+            backgroundBatchCutoff: backgroundBatchCutoff,
+            now: now,
+            timeout: postCleanupTimeout,
+            sleeper: postCleanupSleeper,
+            backgroundTimeRemaining: backgroundTimeRemaining,
+            makeBackgroundTask: makeBackgroundTask
+        ) { [weak self] in
             guard let self, !self.blocksAccountWork else { return }
             await notifications.removeNotifications(
                 forAccountIdHexes: accountIdHexes,
                 accountRefs: accountRefs,
                 shouldRemoveNotifications: { [weak self] in
                     guard let self, !self.blocksAccountWork else { return false }
-                    // Only a genuine account-list refresh/reactivation after
-                    // rejection can veto the sweep; a stale pre-suspension
-                    // cache entry must never suppress cleanup of an unlinked or
-                    // signed-out profile discovered by an ephemeral runtime.
-                    guard self.accountStore.accountsRevision != rejectedAccountsRevision else {
-                        return true
-                    }
-                    let anyTargetNowEligible = self.accounts.contains { account in
+                    // Only a target-specific change making a rejected account
+                    // eligible after the rejection read can veto the sweep;
+                    // stale pre-suspension entries or unrelated account edits
+                    // must never suppress cleanup.
+                    let anyTargetReactivated = self.accounts.contains { account in
                         guard NotificationReactionEligibility.isAccountEligible(account),
                               !self.isAccountUnlinked(
                                   accountIdHex: account.accountIdHex,
                                   accountRef: account.label
                               )
                         else { return false }
-                        return accountIdHexes.contains(account.accountIdHex.lowercased())
+                        let matchesTarget = accountIdHexes.contains(account.accountIdHex.lowercased())
                             || accountRefs.contains(account.label)
+                        guard matchesTarget else { return false }
+                        return self.accountStore.hasAccountChanged(
+                            accountIdHex: account.accountIdHex,
+                            accountRef: account.label,
+                            since: baselineAccountRevision
+                        )
                     }
-                    return !anyTargetNowEligible
+                    return !anyTargetReactivated
                 }
             )
         }
@@ -278,11 +421,28 @@ extension AppState {
         backgroundBatchCutoff: ContinuousClock.Instant?,
         now: @escaping @MainActor () -> ContinuousClock.Instant,
         notificationPreviewMode: @escaping @MainActor () -> NotificationPreviewMode,
-        wallClockSeconds: @escaping @MainActor () -> UInt64
+        wallClockSeconds: (@MainActor () -> UInt64)?,
+        wallClockDate: @escaping @MainActor () -> Date,
+        postCleanupTimeout: Duration,
+        postCleanupSleeper: @escaping @Sendable (Duration) async throws -> Void,
+        backgroundTimeRemaining: @escaping @MainActor () -> TimeInterval,
+        makeBackgroundTask: @MainActor (
+            _ name: String,
+            _ onExpiration: @escaping @MainActor () -> Void
+        ) -> BackgroundRuntimeSuspensionTask
     ) async {
         guard !blocksAccountWork else { return }
         let cleanupGeneration = expectedConversationCleanupGeneration
             ?? notifications.conversationCleanupGeneration(for: operation)
+        let resolvedWallClockSeconds: @MainActor () -> UInt64 = wallClockSeconds ?? {
+            UInt64(max(0, wallClockDate().timeIntervalSince1970))
+        }
+        let resolvedReadCutoffDate: @MainActor () -> Date = {
+            if let wallClockSeconds {
+                return Date(timeIntervalSince1970: TimeInterval(wallClockSeconds()))
+            }
+            return wallClockDate()
+        }
         switch operation {
         case .openChat(let route):
             presentNotification(route: route)
@@ -295,7 +455,9 @@ extension AppState {
                 failureTitle: L10n.string("Reply not sent"),
                 expectedConversationCleanupGeneration: cleanupGeneration,
                 backgroundBatchCutoff: backgroundBatchCutoff,
-                now: now
+                now: now,
+                backgroundTimeRemaining: backgroundTimeRemaining,
+                makeBackgroundTask: makeBackgroundTask
             ) { [conversationDraftStore] client, markSucceeded in
                 do {
                     _ = try await client.sendTextWithClientToken(
@@ -332,7 +494,7 @@ extension AppState {
                         readCleanup = NotificationActionReadCleanup(
                             messageIdHex: messageIdHex,
                             conversationStillHasUnread: results.compactMap(\.row).last?.hasUnread,
-                            readCommittedAt: Date(timeIntervalSince1970: TimeInterval(wallClockSeconds())),
+                            readCommittedAt: resolvedReadCutoffDate(),
                             expectedMessageArrivalGeneration: self.notifications.messageNotificationArrivalGeneration(
                                 accountRef: route.accountRef,
                                 groupIdHex: route.groupIdHex
@@ -343,10 +505,16 @@ extension AppState {
                 await self.refreshAccountUnreadSummaries(using: client, awaitBadgeWrite: false)
             }
             if replyCommitted, !blocksAccountWork {
-                scheduleNotificationActionReadCleanup(
+                await scheduleNotificationActionReadCleanup(
                     route: route,
                     expectedConversationCleanupGeneration: cleanupGeneration,
-                    readCleanup: readCleanup
+                    readCleanup: readCleanup,
+                    backgroundBatchCutoff: backgroundBatchCutoff,
+                    now: now,
+                    postCleanupTimeout: postCleanupTimeout,
+                    postCleanupSleeper: postCleanupSleeper,
+                    backgroundTimeRemaining: backgroundTimeRemaining,
+                    makeBackgroundTask: makeBackgroundTask
                 )
             }
         case .rejectedReply(let route, _):
@@ -382,14 +550,21 @@ extension AppState {
                 failureTitle: L10n.string("Couldn't react"),
                 expectedConversationCleanupGeneration: cleanupGeneration,
                 backgroundBatchCutoff: backgroundBatchCutoff,
-                now: now
+                now: now,
+                backgroundTimeRemaining: backgroundTimeRemaining,
+                makeBackgroundTask: makeBackgroundTask
             ) { client, markSucceeded in
+                let baselineAccountRevision = self.accountStore.accountsRevision
                 let accounts = try await client.listAccounts()
                 guard let account = accounts.first(where: { $0.label == route.accountRef }) else {
                     let missingIds: Set<String> = expectedAccountIdHex.flatMap {
                         $0.isEmpty ? nil : [$0.lowercased()]
                     } ?? []
-                    postAction = .silentReject(accountIdHexes: missingIds, accountRefs: [route.accountRef])
+                    postAction = .silentReject(
+                        accountIdHexes: missingIds,
+                        accountRefs: [route.accountRef],
+                        baselineAccountRevision: baselineAccountRevision
+                    )
                     markSucceeded()
                     return
                 }
@@ -398,7 +573,8 @@ extension AppState {
                    account.accountIdHex.caseInsensitiveCompare(expectedAccountIdHex) != .orderedSame {
                     postAction = .silentReject(
                         accountIdHexes: [expectedAccountIdHex.lowercased()],
-                        accountRefs: []
+                        accountRefs: [],
+                        baselineAccountRevision: baselineAccountRevision
                     )
                     markSucceeded()
                     return
@@ -411,7 +587,8 @@ extension AppState {
                 else {
                     postAction = .silentReject(
                         accountIdHexes: [account.accountIdHex.lowercased()],
-                        accountRefs: [route.accountRef]
+                        accountRefs: [route.accountRef],
+                        baselineAccountRevision: baselineAccountRevision
                     )
                     markSucceeded()
                     return
@@ -429,7 +606,7 @@ extension AppState {
                     emoji: safeEmoji,
                     blockedSenders: blockedSenders,
                     notificationPreviewMode: notificationPreviewMode,
-                    wallClockSeconds: wallClockSeconds,
+                    wallClockSeconds: resolvedWallClockSeconds,
                     loadTarget: {
                         try await client.findTimelineMessage(
                             accountRef: route.accountRef,
@@ -476,7 +653,7 @@ extension AppState {
                         readCleanup: NotificationActionReadCleanup(
                             messageIdHex: messageIdHex,
                             conversationStillHasUnread: results.compactMap(\.row).last?.hasUnread,
-                            readCommittedAt: Date(timeIntervalSince1970: TimeInterval(wallClockSeconds())),
+                            readCommittedAt: resolvedReadCutoffDate(),
                             expectedMessageArrivalGeneration: self.notifications.messageNotificationArrivalGeneration(
                                 accountRef: route.accountRef,
                                 groupIdHex: route.groupIdHex
@@ -488,11 +665,18 @@ extension AppState {
             }
             guard !blocksAccountWork, let postAction else { return }
             switch postAction {
-            case .silentReject(let accountIdHexes, let accountRefs):
-                scheduleNotificationActionRejectedAccountCleanup(
+            case .silentReject(let accountIdHexes, let accountRefs, let baselineAccountRevision):
+                await scheduleNotificationActionRejectedAccountCleanup(
                     route: route,
                     accountIdHexes: accountIdHexes,
-                    accountRefs: accountRefs
+                    accountRefs: accountRefs,
+                    baselineAccountRevision: baselineAccountRevision,
+                    backgroundBatchCutoff: backgroundBatchCutoff,
+                    now: now,
+                    postCleanupTimeout: postCleanupTimeout,
+                    postCleanupSleeper: postCleanupSleeper,
+                    backgroundTimeRemaining: backgroundTimeRemaining,
+                    makeBackgroundTask: makeBackgroundTask
                 )
             case .previewBlocked:
                 await notifications.presentNotificationActionFailure(
@@ -503,11 +687,17 @@ extension AppState {
                     expectedConversationCleanupGeneration: cleanupGeneration
                 )
             case .published(let readCleanup):
-                scheduleNotificationActionReadCleanup(
+                await scheduleNotificationActionReadCleanup(
                     route: route,
                     accountIdHex: expectedAccountIdHex,
                     expectedConversationCleanupGeneration: cleanupGeneration,
-                    readCleanup: readCleanup
+                    readCleanup: readCleanup,
+                    backgroundBatchCutoff: backgroundBatchCutoff,
+                    now: now,
+                    postCleanupTimeout: postCleanupTimeout,
+                    postCleanupSleeper: postCleanupSleeper,
+                    backgroundTimeRemaining: backgroundTimeRemaining,
+                    makeBackgroundTask: makeBackgroundTask
                 )
             }
         case .markRead(let route, let messageIdHex):
@@ -517,7 +707,9 @@ extension AppState {
                 failureTitle: L10n.string("Couldn't mark as read"),
                 expectedConversationCleanupGeneration: cleanupGeneration,
                 backgroundBatchCutoff: backgroundBatchCutoff,
-                now: now
+                now: now,
+                backgroundTimeRemaining: backgroundTimeRemaining,
+                makeBackgroundTask: makeBackgroundTask
             ) { client, markSucceeded in
                 // The read cursor only advances for an initialized chat — the
                 // conversation screen normally does this on open.
@@ -537,7 +729,7 @@ extension AppState {
                 readCleanup = NotificationActionReadCleanup(
                     messageIdHex: messageIdHex,
                     conversationStillHasUnread: results.compactMap(\.row).last?.hasUnread,
-                    readCommittedAt: Date(timeIntervalSince1970: TimeInterval(wallClockSeconds())),
+                    readCommittedAt: resolvedReadCutoffDate(),
                     expectedMessageArrivalGeneration: self.notifications.messageNotificationArrivalGeneration(
                         accountRef: route.accountRef,
                         groupIdHex: route.groupIdHex
@@ -546,10 +738,16 @@ extension AppState {
                 await self.refreshAccountUnreadSummaries(using: client, awaitBadgeWrite: false)
             }
             if let readCleanup, !blocksAccountWork {
-                scheduleNotificationActionReadCleanup(
+                await scheduleNotificationActionReadCleanup(
                     route: route,
                     expectedConversationCleanupGeneration: cleanupGeneration,
-                    readCleanup: readCleanup
+                    readCleanup: readCleanup,
+                    backgroundBatchCutoff: backgroundBatchCutoff,
+                    now: now,
+                    postCleanupTimeout: postCleanupTimeout,
+                    postCleanupSleeper: postCleanupSleeper,
+                    backgroundTimeRemaining: backgroundTimeRemaining,
+                    makeBackgroundTask: makeBackgroundTask
                 )
             }
         }

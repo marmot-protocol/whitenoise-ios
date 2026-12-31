@@ -70,6 +70,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     @ObservationIgnored private var conversationCleanupEpochsByKey: [String: UInt64] = [:]
     @ObservationIgnored private var latestAdmittedCleanupGenerationByIdentifier: [String: UInt64] = [:]
     @ObservationIgnored private var messageNotificationArrivalGenerationByConversation: [String: UInt64] = [:]
+    @ObservationIgnored private var latestAdmittedMessageArrivalGenerationByIdentifier: [String: UInt64] = [:]
 
     private(set) var apnsTokenHex: String?
     private(set) var lastRegistrationError: String?
@@ -530,8 +531,12 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             generation: cleanupGeneration
         )
         var trigger: UNNotificationTrigger?
+        var admittedMessageArrivalGeneration: UInt64?
         if update.trigger == .newMessage {
-            recordMessageNotificationArrival(accountRef: update.accountRef, groupIdHex: update.groupIdHex)
+            admittedMessageArrivalGeneration = recordMessageNotificationArrival(
+                accountRef: update.accountRef,
+                groupIdHex: update.groupIdHex
+            )
             let plan = foregroundBatches.schedule(
                 presentation,
                 now: notificationClock(),
@@ -561,6 +566,13 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             previousAdmittedGeneration ?? 0,
             cleanupGeneration
         )
+        let previousAdmittedArrival = latestAdmittedMessageArrivalGenerationByIdentifier[request.identifier]
+        if let admittedMessageArrivalGeneration {
+            latestAdmittedMessageArrivalGenerationByIdentifier[request.identifier] = max(
+                previousAdmittedArrival ?? 0,
+                admittedMessageArrivalGeneration
+            )
+        }
         do {
             try await addNotificationRequest(request)
             let deletedMidFlight = conversationCleanupGeneration(
@@ -579,6 +591,10 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         } catch {
             if latestAdmittedCleanupGenerationByIdentifier[request.identifier] == cleanupGeneration {
                 latestAdmittedCleanupGenerationByIdentifier[request.identifier] = previousAdmittedGeneration
+            }
+            if let admittedMessageArrivalGeneration,
+               latestAdmittedMessageArrivalGenerationByIdentifier[request.identifier] == admittedMessageArrivalGeneration {
+                latestAdmittedMessageArrivalGenerationByIdentifier[request.identifier] = previousAdmittedArrival
             }
             let deletedMidFlight = conversationCleanupGeneration(
                 accountIdHex: update.accountIdHex,
@@ -1140,6 +1156,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     /// App-data erasure: drops every pending and delivered notification.
     func removeAllNotifications() {
         latestAdmittedCleanupGenerationByIdentifier.removeAll()
+        latestAdmittedMessageArrivalGenerationByIdentifier.removeAll()
         _ = foregroundBatches.cancel()
         let centerReference = centerReference
         centerMutationQueue.async {
@@ -1210,9 +1227,12 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         ] ?? 0
     }
 
-    private func recordMessageNotificationArrival(accountRef: String, groupIdHex: String) {
+    @discardableResult
+    private func recordMessageNotificationArrival(accountRef: String, groupIdHex: String) -> UInt64 {
         let key = messageArrivalKey(accountRef: accountRef, groupIdHex: groupIdHex)
-        messageNotificationArrivalGenerationByConversation[key, default: 0] &+= 1
+        let next = (messageNotificationArrivalGenerationByConversation[key] ?? 0) &+ 1
+        messageNotificationArrivalGenerationByConversation[key] = next
+        return next
     }
 
     private func messageArrivalKey(accountRef: String, groupIdHex: String) -> String {
@@ -1232,7 +1252,9 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         expectedMessageArrivalGeneration: UInt64? = nil,
         shouldRemoveDeliveredNotifications: @MainActor () -> Bool = { true }
     ) async {
-        guard !readMessageIdHexes.isEmpty, shouldRemoveDeliveredNotifications() else { return }
+        guard !Task.isCancelled, !readMessageIdHexes.isEmpty, shouldRemoveDeliveredNotifications() else { return }
+        let baselineArrivalGeneration = expectedMessageArrivalGeneration
+            ?? messageNotificationArrivalGeneration(accountRef: accountRef, groupIdHex: groupIdHex)
         let noNewerForegroundMessageBeforeList = expectedMessageArrivalGeneration == nil
             || messageNotificationArrivalGeneration(accountRef: accountRef, groupIdHex: groupIdHex)
                 == expectedMessageArrivalGeneration
@@ -1241,11 +1263,11 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             readMessages: clearAllPending ? nil : readMessageIdHexes)
         removePendingNotificationRequests(withIdentifiers: pending)
         let descriptors = await deliveredNotificationDescriptors()
-        guard shouldRemoveDeliveredNotifications() else { return }
+        guard !Task.isCancelled, shouldRemoveDeliveredNotifications() else { return }
         let noNewerForegroundMessageAfterList = expectedMessageArrivalGeneration == nil
             || messageNotificationArrivalGeneration(accountRef: accountRef, groupIdHex: groupIdHex)
                 == expectedMessageArrivalGeneration
-        let identifiers = DeliveredNotificationReadCleanupPolicy.identifiersToRemove(
+        let candidateIdentifiers = DeliveredNotificationReadCleanupPolicy.identifiersToRemove(
             from: descriptors,
             accountRef: accountRef,
             groupIdHex: groupIdHex,
@@ -1253,6 +1275,15 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             removeEntireConversation: conversationStillHasUnread == false && noNewerForegroundMessageAfterList,
             deliveredAtOrBefore: deliveredAtOrBefore
         )
+        // Guard shared identifiers (such as `foreground-chat:`) that were reused
+        // by a newer unread message before the delivered-notification listing
+        // callback returned.
+        let identifiers = candidateIdentifiers.filter { identifier in
+            guard let admittedGeneration = latestAdmittedMessageArrivalGenerationByIdentifier[identifier] else {
+                return true
+            }
+            return admittedGeneration <= baselineArrivalGeneration
+        }
         removeDeliveredNotifications(withIdentifiers: identifiers)
     }
 
