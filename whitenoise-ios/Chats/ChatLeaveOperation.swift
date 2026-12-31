@@ -51,6 +51,8 @@ enum ChatLeaveOperation {
             return .left
         } catch let declined as GroupChangeAdvisoryDeclined {
             return canContinue() ? .waited(declined.advisory.declinedMessage) : .cancelled
+        } catch is CancellationError {
+            return .cancelled
         } catch {
             guard canContinue() else { return .cancelled }
             // Publishing can throw after recording a request. Read durable state

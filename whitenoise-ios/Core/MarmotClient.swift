@@ -903,6 +903,14 @@ nonisolated final class MarmotClient: Sendable {
         try await marmot.groupCommitDelivery(accountRef: accountRef, groupIdHex: groupIdHex)
     }
 
+    /// Runs a bounded single-group catch-up (nil = MDK's 5 s default) before
+    /// prompting on `GroupCatchingUp`.
+    func catchUpGroup(
+        accountRef: String, groupIdHex: String, maxWaitMs: UInt32? = nil
+    ) async throws -> GroupCatchUpOutcomeFfi {
+        try await marmot.catchUpGroup(accountRef: accountRef, groupIdHex: groupIdHex, maxWaitMs: maxWaitMs)
+    }
+
     /// Admits one group-change attempt after the user accepts an advisory refusal.
     /// `false` means the condition already lifted; retrying is still correct.
     func acknowledgeGroupChangeAdvisory(

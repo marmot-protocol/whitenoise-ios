@@ -3028,7 +3028,7 @@ final class ConversationViewModel {
         isEnablingAccountDevices = true
         defer { isEnablingAccountDevices = false }
         let groupIdHex = group.groupIdHex
-        let generation = appState.runtimeGeneration
+        var generation = appState.runtimeGeneration
         do {
             appState.present(.warning(
                 L10n.string("Turning on linked devices…"),
@@ -3036,7 +3036,15 @@ final class ConversationViewModel {
             ))
             let result = try await GroupChangeAdvisoryRetry.perform(
                 prompter: prompter,
-                client: { try appState.currentMarmotClient() },
+                isCurrent: { [weak self] in
+                    appState.activeAccountRef == accountRef
+                        && self?.group.groupIdHex == groupIdHex
+                },
+                runtimeGeneration: { appState.runtimeGeneration },
+                client: {
+                    generation = appState.runtimeGeneration
+                    return try appState.currentMarmotClient()
+                },
                 accountRef: accountRef,
                 groupIdHex: groupIdHex
             ) { client in
@@ -3068,7 +3076,8 @@ final class ConversationViewModel {
             guard appState.activeAccountRef == accountRef,
                   group.groupIdHex == groupIdHex,
                   appState.runtimeGeneration == generation,
-                  !Task.isCancelled else { return nil }
+                  !Task.isCancelled,
+                  !(error is CancellationError) else { return nil }
             _ = await refreshGroupManagement()
             await refreshAccountDevicesActivation()
             guard appState.activeAccountRef == accountRef,
@@ -3379,6 +3388,8 @@ final class ConversationViewModel {
         } catch let declined as GroupChangeAdvisoryDeclined {
             // Leaving the invite bar cancels the change; only a chosen Wait warns.
             if !Task.isCancelled { appState.present(.warning(declined.advisory.declinedMessage)) }
+            return nil
+        } catch is CancellationError {
             return nil
         } catch {
             Haptics.error()

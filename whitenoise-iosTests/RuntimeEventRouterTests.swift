@@ -41,6 +41,20 @@ struct RuntimeEventRouterTests {
         #expect(router.groupRecoveryUpdate?.groupID == "group")
     }
 
+    @Test func groupDetailsRecoveryRouteReceivesGroupStateUpdatesWhenChatTimelineIsHidden() {
+        let change = MarmotEventFfi.groupStateUpdated(accountIdHex: me.accountIdHex, accountLabel: "alice", groupIdHex: "group")
+        router.groupDetailsRecoveryRoute = .init(accountID: me.accountIdHex, groupID: "group")
+        router.handle(change, generation: 1, host: host)
+        #expect(router.groupRecoveryUpdate?.groupID == "group")
+        let token = router.groupRecoveryUpdate?.id
+
+        let other = MarmotEventFfi.groupStateUpdated(accountIdHex: me.accountIdHex, accountLabel: "alice", groupIdHex: "other")
+        router.handle(other, generation: 1, host: host)
+        #expect(router.groupRecoveryUpdate?.id == token)
+        router.handle(change, generation: 0, host: host)
+        #expect(router.groupRecoveryUpdate?.id == token)
+    }
+
     /// The reports are a screen of their own, so the chat's timeline is gone.
     @Test func moderationRefreshSurvivesNavigationAwayFromTheVisibleTimeline() {
         router.moderationProjectionRoute = .init(accountID: me.accountIdHex, groupID: "group")

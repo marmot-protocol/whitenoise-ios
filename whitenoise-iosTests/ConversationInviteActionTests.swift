@@ -277,6 +277,30 @@ struct ConversationInviteActionTests {
         }
     }
 
+    @Test func cancelledStepDownDuringCatchUpStaysQuiet() async {
+        let appState = AppState.test()
+        appState.activeAccountRef = "account-ref"
+        let pending = group(name: "invited", pendingConfirmation: true)
+        var calls: [String] = []
+        let viewModel = ConversationViewModel(
+            appState: appState,
+            group: pending,
+            inviteDeclineCalls: inviteDeclineCalls(
+                log: { calls.append($0) },
+                pending: pending,
+                declined: pending,
+                selfDemoteError: CancellationError()
+            )
+        )
+
+        let updated = await viewModel.declineInvite(steppingDown: true)
+
+        #expect(calls == ["selfDemote account-ref \(pending.groupIdHex)"])
+        #expect(updated == nil)
+        #expect(viewModel.hasPendingInvite)
+        #expect(appState.activeToast == nil)
+    }
+
     @Test func declineAfterAStepDownThatOutlivedAFailedDeclineNeedsNoSecondStepDown() async throws {
         let appState = AppState.test()
         appState.activeAccountRef = "account-ref"
