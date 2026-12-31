@@ -945,10 +945,6 @@ final class ConversationViewModel {
 
     private var requestingAvatars: Set<String> = []
 
-    func hasProfileAvatarProjection(for member: String) -> Bool {
-        (windowHeader != nil && member == headerAvatarOwnerAccountIdHex) || windowIdentities[member] != nil
-    }
-
     func profileAvatarAsset(for member: String) -> AvatarAssetFfi? {
         guard showsAvatars, openedAccountRef == appState?.activeAccountRef,
               !timelineStore.isBlockedAuthor(member) else { return nil }
@@ -1118,13 +1114,6 @@ final class ConversationViewModel {
     /// when only reactions outside the bounded preview change.
     var conversationWindowRevision: ConversationWindowRevisionFfi? {
         conversationWindow?.revision
-    }
-
-    func windowAvatarURL(for accountId: String) -> URL? {
-        guard fetchesAvatar(for: accountId) else { return nil }
-        guard windowHeader != nil else { return appState?.avatarURL(forAccountIdHex: accountId) }
-        if case .remoteImage(let url, _) = windowIdentities[accountId]?.avatar { return ContentSanitizer.imageURL(url) }
-        return nil
     }
 
     var selectedAvatarSeed: String {

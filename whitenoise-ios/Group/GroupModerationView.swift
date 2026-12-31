@@ -416,7 +416,7 @@ struct GroupModerationView: View {
                                     mediaItems: entry.mediaItems,
                                     markdownBlocks: entry.markdownBlocks,
                                     identityName: conversation.windowDisplayName,
-                                    identityAvatarAsset: conversation.identityAvatarAsset(for:),
+                                    avatarConversation: conversation,
                                     onLoadMedia: documentLoader(for: entry),
                                     isBodyExpanded: expandedEntryIDs.contains(entry.id),
                                     onExpandBody: { expandedEntryIDs.insert(entry.id) }

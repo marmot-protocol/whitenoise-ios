@@ -63,11 +63,8 @@ struct MessageInfoSheet: View {
 
     private var senderCard: some View {
         HStack(spacing: 12) {
-            ConversationMemberAvatar(conversation: conversation, memberID: record.sender, title: senderName) {
-                guard conversation?.fetchesAvatar(for: record.sender) != false else { return nil }
-                return appState.avatarURL(forAccountIdHex: record.sender)
-            }
-            .frame(width: 48, height: 48)
+            ConversationMemberAvatar(conversation: conversation, memberID: record.sender, title: senderName)
+                .frame(width: 48, height: 48)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {

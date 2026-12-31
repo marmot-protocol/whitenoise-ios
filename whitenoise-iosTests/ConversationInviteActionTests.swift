@@ -95,7 +95,7 @@ struct ConversationInviteActionTests {
         #expect(viewModel.selectedAvatarURL == URL(string: avatarUrl))
     }
 
-    @Test func pendingInviteSuppressesGroupMemberRosterAvatarURLsUntilAccepted() async throws {
+    @Test func memberPicturesWaitForBothAcceptanceAndAnOpaqueTarget() async throws {
         let appState = AppState.test()
         appState.activeAccountRef = "account-ref"
         let memberHex = hex("55")
@@ -112,16 +112,8 @@ struct ConversationInviteActionTests {
             ),
             forAccountIdHex: memberHex
         )
-        let member = GroupMemberDetailsFfi(
-            memberIdHex: memberHex,
-            account: memberHex,
-            local: false,
-            isAdmin: true,
-            isSelf: false,
-            npub: "npub1member",
-            displayName: "Inviter",
-            deviceCount: 1
-        )
+        let asset = AvatarAssetFfi(target: "member-picture", reference: nil, availability: .missing,
+                                   acquisition: .idle, contentRevision: 0, byteCount: 0)
         let pending = group(
             name: "invited",
             pendingConfirmation: true,
@@ -144,7 +136,7 @@ struct ConversationInviteActionTests {
                 identities: [ConversationIdentityFfi(
                     accountIdHex: memberHex, displayName: "Inviter",
                     avatar: .remoteImage(url: memberAvatarURL, cacheKey: "member"),
-                    hasCachedProfile: true, avatarAsset: nil
+                    hasCachedProfile: true, avatarAsset: asset
                 )]
             )
             window.pendingConfirmation = isPending
@@ -153,26 +145,19 @@ struct ConversationInviteActionTests {
         viewModel.installConversationWindow(window(isPending: true))
 
         #expect(viewModel.hasPendingInvite)
-        #expect(viewModel.windowAvatarURL(for: memberHex) == nil)
-        #expect(
-            GroupMemberDetailsPresentation.avatarURL(
-                for: member,
-                appState: appState,
-                allowsRemoteAvatars: !viewModel.hasPendingInvite
-            ) == nil
-        )
+        #expect(viewModel.profileAvatarAsset(for: memberHex) == nil)
 
         _ = await viewModel.acceptInvite()
-        viewModel.installConversationWindow(window(isPending: false))
+        var accepted = window(isPending: false)
+        accepted.identities = []
+        viewModel.installConversationWindow(accepted)
         #expect(!viewModel.hasPendingInvite)
-        #expect(viewModel.windowAvatarURL(for: memberHex) == URL(string: memberAvatarURL))
-        #expect(
-            GroupMemberDetailsPresentation.avatarURL(
-                for: member,
-                appState: appState,
-                allowsRemoteAvatars: !viewModel.hasPendingInvite
-            ) == URL(string: memberAvatarURL)
-        )
+        #expect(appState.avatarURL(forAccountIdHex: memberHex) == URL(string: memberAvatarURL))
+        #expect(viewModel.profileAvatarAsset(for: memberHex) == nil)
+        #expect(viewModel.avatarReveal(for: memberHex) == nil)
+
+        viewModel.installConversationWindow(window(isPending: false))
+        #expect(viewModel.profileAvatarAsset(for: memberHex) == asset)
     }
 
     @Test func declineAppliesArchivedInactiveGroup() async throws {

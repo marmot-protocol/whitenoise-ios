@@ -287,21 +287,16 @@ extension NativeAvatarBubble {
     }
 }
 
-/// An identity in the current window always uses its opaque asset, including
-/// a prepared placeholder. Only people outside the window use the directory.
+/// A roster can be larger than the window's identity sidecar. Keep initials
+/// until MDK projects a target, even when the directory has a picture URL.
 struct ConversationMemberAvatar: View {
     let conversation: ConversationViewModel?
     let memberID: String
     let title: String
-    let pictureURL: () -> URL?
 
     var body: some View {
-        if let conversation, conversation.hasProfileAvatarProjection(for: memberID) {
-            NativeAvatarBubble(seed: memberID, title: title, asset: conversation.profileAvatarAsset(for: memberID),
-                               ownerAccountIdHex: memberID, groupIdHex: conversation.group.groupIdHex)
-                .environment(\.requestsAvatars, conversation.fetchesAvatar(for: memberID))
-        } else {
-            AvatarBubble(seed: memberID, title: title, pictureURL: pictureURL())
-        }
+        NativeAvatarBubble(seed: memberID, title: title, asset: conversation?.profileAvatarAsset(for: memberID),
+                           ownerAccountIdHex: memberID, groupIdHex: conversation?.group.groupIdHex)
+            .environment(\.requestsAvatars, conversation?.fetchesAvatar(for: memberID) == true)
     }
 }

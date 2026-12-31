@@ -451,6 +451,7 @@ private struct ConversationComposerInputView: View {
                 },
                 caretOverride: composer.caretOverride,
                 mentionCandidates: mentionCandidates,
+                avatarConversation: viewModel,
                 slashCommandSessionToken: slashCommandSessionToken,
                 slashCommandCandidates: slashCommandCandidates,
                 onSlashCommandSelect: { candidate in
@@ -1779,6 +1780,7 @@ struct ConversationView: View {
         } else if let blockedPeerNpub {
             BlockedConversationNotice(
                 npub: blockedPeerNpub,
+                avatarConversation: viewModel,
                 canUnblock: blockedUsers.canMutate,
                 isUnblocking: blockedUsers.isSaving,
                 onUnblock: unblockConversationPeer
@@ -3134,8 +3136,7 @@ struct ConversationView: View {
             omittedReactionKinds: viewModel.windowReactions[record.messageIdHex]?.omittedKinds ?? 0,
             projectedReactionTotal: viewModel.windowReactions[record.messageIdHex]?.totalCount,
             identityName: viewModel.windowDisplayName,
-            identityAvatar: viewModel.windowAvatarURL,
-            identityAvatarAsset: viewModel.identityAvatarAsset(for:),
+            avatarConversation: viewModel,
             onTapReaction: canReact ? { tally in
                 Task { await handleReactionTap(tally, on: record, viewModel: viewModel) }
             } : nil,
