@@ -19,7 +19,6 @@ struct ComposerMentionCandidate: Identifiable, Equatable {
     let memberIdHex: String
     let displayName: String
     let npub: String
-    let avatarPictureURL: URL?
 
     // Lowercased forms of the stable match fields, precomputed once at
     // construction. `filter` runs on every keystroke while composing a
@@ -39,7 +38,6 @@ struct ComposerMentionCandidate: Identifiable, Equatable {
                 ?? ContentSanitizer.displayName(details.displayName)
                 ?? appState.knownDisplayName(forAccountIdHex: accountIdHex)
         )
-        avatarPictureURL = appState.avatarURL(forAccountIdHex: accountIdHex)
         id = memberIdHex
         displayNameLowercased = displayName.lowercased()
         npubLowercased = npub.lowercased()
@@ -54,7 +52,6 @@ struct ComposerMentionCandidate: Identifiable, Equatable {
         memberIdHex = member.memberIdHex
         self.npub = npub
         displayName = appState.displayName(forAccountIdHex: accountHex)
-        avatarPictureURL = appState.avatarURL(forAccountIdHex: accountHex)
         id = memberIdHex
         displayNameLowercased = displayName.lowercased()
         npubLowercased = self.npub.lowercased()

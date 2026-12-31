@@ -523,7 +523,7 @@ final class MediaAutoDownloadStore {
         // When Chat Avatars is `.contacts` while Chat Attachments is `.acceptedChats`,
         // MDK's shared `senderAudience` must stay `.allMembers` for attachments. Keep
         // MDK's `remoteAvatars` `.never` so MDK never auto-fetches non-contact profile
-        // photos, and let `NativeAvatarBubble` fetch visible contact avatars explicitly.
+        // photos. Held pictures require an intentional tap even for contacts.
         let remoteAvatars: AutoFetchNetworkRuleFfi
         if lockdownMode.avatarScope == .off
             || (lockdownMode.avatarScope == .contacts && lockdownMode.attachmentScope == .acceptedChats) {

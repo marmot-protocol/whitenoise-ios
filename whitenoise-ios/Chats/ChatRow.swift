@@ -521,9 +521,7 @@ struct GroupAvatarBubble: View {
                 asset: nativeAsset,
                 maxPixelSize: nativeMaxPixelSize,
                 ownerAccountIdHex: profileAccountIdHex,
-                groupIdHex: groupIdHex,
-                fallbackRemoteURL: pictureURL,
-                fallbackImageHashHex: imageHashHex
+                groupIdHex: groupIdHex
             )
         } else {
             legacyBody

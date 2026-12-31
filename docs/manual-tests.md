@@ -1343,6 +1343,30 @@ byte-array path.
 - [ ] Dismiss the keyboard interactively and reopen it. Check both portrait and
       landscape, and iPad with software and hardware keyboards.
 
+## Avatar loading
+
+- [ ] With default download settings, check an accepted direct chat, a member
+      of an accepted group and a person you follow. Use profile pictures on
+      public HTTPS hosts outside the default servers. The pictures load without
+      a tap in Chats, the conversation and the corresponding profile.
+- [ ] Choose a group member with a known directory picture who is absent from
+      the loaded messages. Check their picture in Group Info, the @-mention
+      picker and their profile. Set Chat Avatars to Off and confirm a tap on
+      their profile reveals the picture. Restore default settings.
+- [ ] For an uncached picture held by policy, tap the hand badge once. The
+      picture appears on the same screen when the download finishes. Revisit
+      the accepted chat, then quit and reopen offline. The stored picture
+      appears without tapping again. Repeat for one member on their profile
+      and check that another held member still needs a tap.
+- [ ] Set Chat Avatars to Contacts and Chat Attachments to Accepted Chats,
+      then try the reverse. MDK shares a sender policy across those settings,
+      so even an in-scope avatar can be held. Check that a tap in the chat or
+      member profile loads that picture without allowing automatic attachments
+      from a restricted sender. Open the full-size picture and check sharpness.
+- [ ] A blocked peer has no load badge. A pending invite makes no automatic
+      request before a tap. Switch to a second account and check that the
+      first account’s tap has granted it no access to the picture.
+
 ## Conversation back navigation vs. swipe-to-reply
 
 - [ ] Open a long-running agent conversation from Chats while its avatar is
