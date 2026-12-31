@@ -945,8 +945,6 @@ final class ConversationViewModel {
 
     private var requestingAvatars: Set<String> = []
 
-    var offersAvatarReveal: Bool { avatarReveal() != nil }
-
     func hasProfileAvatarProjection(for member: String) -> Bool {
         (windowHeader != nil && member == headerAvatarOwnerAccountIdHex) || windowIdentities[member] != nil
     }
@@ -983,7 +981,7 @@ final class ConversationViewModel {
             guard !asset.isBlockedForLoading, !requestingAvatars.contains(asset.target),
                   held || asset.needsExplicitLoad(heldByHost: false) else { return nil }
         } else {
-            guard held, group.imageHashHex != nil || selectedAvatarURL != nil ||
+            guard !showsAvatars, group.imageHashHex != nil || selectedAvatarURL != nil ||
                 windowIdentities.values.contains(where: { $0.avatarAsset != nil }) else { return nil }
         }
         return AvatarReveal(account: account, generation: appState.runtimeGeneration,
@@ -1021,6 +1019,26 @@ final class ConversationViewModel {
         }
     ) async {
         guard let appState, !Task.isCancelled, avatarReveal(for: tap.member) == tap else { return }
+        if let asset = tap.asset, asset.needsExplicitLoad(heldByHost: tap.heldByHost) {
+            requestingAvatars.insert(asset.target)
+            defer { requestingAvatars.remove(asset.target) }
+            // Keep the host gate closed on failure so a held, idle picture still offers Retry.
+            guard let result = try? await request(appState, tap.account, asset.target),
+                  result.target == asset.target, !result.isBlockedForLoading, result.availability != .invalidated,
+                  !Task.isCancelled, appState.activeAccountRef == tap.account, appState.runtimeGeneration == tap.generation,
+                  !appState.isErasingAppData, AvatarCacheErasure.generation == tap.erasureGeneration,
+                  !avatarsHeld else { return }
+            // A live update for the same target wins over the in-flight response.
+            if let member = tap.member {
+                guard fetchesAvatar(for: member), let current = windowIdentities[member]?.avatarAsset,
+                      current.target == asset.target, !current.isBlockedForLoading else { return }
+                if current == asset { windowIdentities[member]?.avatarAsset = result }
+            } else {
+                guard let current = windowHeader?.avatarAsset,
+                      current.target == asset.target, !current.isBlockedForLoading else { return }
+                if current == asset { windowHeader?.avatarAsset = result }
+            }
+        }
         if tap.heldByHost {
             if let member = tap.member {
                 appState.avatarManualReveals.revealProfile(account: tap.account, profileAccountIdHex: member)
@@ -1029,21 +1047,6 @@ final class ConversationViewModel {
                 appState.avatarManualReveals.revealChat(account: tap.account, groupIdHex: group.groupIdHex,
                                                         directPeerAccountIdHex: headerAvatarOwnerAccountIdHex)
             }
-        }
-        guard let asset = tap.asset, asset.needsExplicitLoad(heldByHost: tap.heldByHost) else { return }
-        requestingAvatars.insert(asset.target)
-        defer { requestingAvatars.remove(asset.target) }
-        // The live window may deliver a newer revision while the call is in flight.
-        guard let result = try? await request(appState, tap.account, asset.target),
-              result.target == asset.target, !Task.isCancelled,
-              appState.activeAccountRef == tap.account, appState.runtimeGeneration == tap.generation,
-              !appState.isErasingAppData, AvatarCacheErasure.generation == tap.erasureGeneration,
-              fetchesAvatars else { return }
-        if let member = tap.member {
-            guard fetchesAvatar(for: member), windowIdentities[member]?.avatarAsset == asset else { return }
-            windowIdentities[member]?.avatarAsset = result
-        } else if windowHeader?.avatarAsset == asset {
-            windowHeader?.avatarAsset = result
         }
     }
 

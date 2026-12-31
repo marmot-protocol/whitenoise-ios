@@ -1448,12 +1448,6 @@ final class AppState {
     var attachmentPolicyBridge: AttachmentPolicyBridge { runtimeLifecycle.attachmentPolicyBridge }
 
     @MainActor
-    var isAttachmentPolicyReconciled: Bool {
-        guard let client = try? currentMarmotClient() else { return false }
-        return attachmentPolicyBridge.isAttached(to: client)
-    }
-
-    @MainActor
     var allowsAutomaticAttachmentPolicySync: Bool {
         canUseLiveRuntime && isCurrentClientStarted && !blocksAccountWork
     }

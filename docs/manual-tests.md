@@ -1354,6 +1354,11 @@ byte-array path.
       the accepted chat, then quit and reopen offline. The stored picture
       appears without tapping again. Repeat for one member on their profile
       and check that another held member still needs a tap.
+- [ ] Set Chat Avatars to Contacts and Chat Attachments to Accepted Chats,
+      then try the reverse. MDK shares a sender policy across those settings,
+      so even an in-scope avatar can be held. Check that a tap in the chat or
+      member profile loads that picture without allowing automatic attachments
+      from a restricted sender. Open the full-size picture and check sharpness.
 - [ ] A blocked peer has no load badge. A pending invite makes no automatic
       request before a tap. Switch to a second account and check that the
       first account’s tap has granted it no access to the picture.

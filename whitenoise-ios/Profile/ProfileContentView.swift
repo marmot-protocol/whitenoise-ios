@@ -33,6 +33,7 @@ struct ProfileModerationContext {
 /// a destination for deep links and QR scans.
 struct ProfileContentView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.dismiss) private var dismiss
 
     let npub: String
@@ -184,7 +185,7 @@ struct ProfileContentView: View {
                             )
                         }
                     } label: {
-                        profileAvatar
+                        profileAvatar()
                             .frame(width: size, height: size)
                             .overlay(alignment: .bottomTrailing) { AvatarRevealBadge(diameter: 30) }
                     }
@@ -195,7 +196,7 @@ struct ProfileContentView: View {
                     Button {
                         showsAvatarViewer = true
                     } label: {
-                        profileAvatar.frame(width: size, height: size)
+                        profileAvatar().frame(width: size, height: size)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(L10n.string("Photo"))
@@ -203,7 +204,8 @@ struct ProfileContentView: View {
                 }
             }
             .wnAvatarViewer(isPresented: $showsAvatarViewer) { size in
-                profileAvatar.frame(width: size, height: size)
+                profileAvatar(maxPixelSize: NativeAvatarImageCache.viewerPixelSize(for: size, displayScale: displayScale))
+                    .frame(width: size, height: size)
             }
             if model.hex == nil {
                 Label("Couldn't read this profile code.", systemImage: "exclamationmark.triangle")
@@ -262,10 +264,10 @@ struct ProfileContentView: View {
     }
 
     @ViewBuilder
-    private var profileAvatar: some View {
+    private func profileAvatar(maxPixelSize: Int = NativeAvatarImageCache.thumbnailPixelSize) -> some View {
         if usesProjectedAvatar, let avatarConversation, let hex = model.hex {
-            NativeAvatarBubble(seed: hex, title: title, asset: profileAsset, ownerAccountIdHex: hex,
-                               groupIdHex: avatarConversation.group.groupIdHex)
+            NativeAvatarBubble(seed: hex, title: title, asset: profileAsset, maxPixelSize: maxPixelSize,
+                               ownerAccountIdHex: hex, groupIdHex: avatarConversation.group.groupIdHex)
                 .environment(\.requestsAvatars, avatarConversation.fetchesAvatar(for: hex))
         } else {
             AvatarBubble(seed: model.hex ?? npub, title: title, pictureURL: profilePictureURL)

@@ -513,7 +513,7 @@ struct GroupDetailsView: View {
                 }
                 .wnAvatarViewer(isPresented: $showsAvatarViewer) { size in
                     groupAvatar(groupDisplay: groupDisplay, displayTitle: displayTitle,
-                                nativeMaxPixelSize: viewerPixelSize(for: size))
+                                nativeMaxPixelSize: NativeAvatarImageCache.viewerPixelSize(for: size, displayScale: displayScale))
                         .frame(width: size, height: size)
                 }
 
@@ -592,10 +592,6 @@ struct GroupDetailsView: View {
         .accessibilityHint(L10n.string("Tap to load"))
     }
 
-    private func viewerPixelSize(for size: CGFloat) -> Int {
-        max(NativeAvatarImageCache.thumbnailPixelSize, Int((size * max(displayScale, 1)).rounded(.up)))
-    }
-
     private var hasContactImage: Bool {
         guard viewModel.showsAvatars, !viewModel.isHeaderAvatarSuppressedByLockdown else { return false }
         return viewModel.windowHeader?.avatarAsset?.hasStoredImage == true
@@ -628,7 +624,7 @@ struct GroupDetailsView: View {
                     }
                 }
                 .wnAvatarViewer(isPresented: $showsAvatarViewer) { size in
-                    contactAvatar(maxPixelSize: viewerPixelSize(for: size)).frame(width: size, height: size)
+                    contactAvatar(maxPixelSize: NativeAvatarImageCache.viewerPixelSize(for: size, displayScale: displayScale)).frame(width: size, height: size)
                 }
                 dynamicTypeSize.detailsQuickActionsLayout {
                     DetailsQuickAction(title: "About") {

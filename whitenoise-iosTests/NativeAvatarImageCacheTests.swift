@@ -54,10 +54,11 @@ struct NativeAvatarImageCacheTests {
         let cache = NativeAvatarImageCache()
         let thumbnail = UIImage()
         let viewer = UIImage()
+        let viewerSize = NativeAvatarImageCache.viewerPixelSize(for: 400, displayScale: 3)
         cache.insert(thumbnail, account: "alice", generation: 1, reference: "avatar", revision: 2)
         #expect(cache.image(account: "alice", generation: 1, reference: "avatar", revision: 2,
-                            maxPixelSize: 1_200) == nil)
-        cache.insert(viewer, account: "alice", generation: 1, reference: "avatar", revision: 2, maxPixelSize: 1_200)
+                            maxPixelSize: viewerSize) == nil)
+        cache.insert(viewer, account: "alice", generation: 1, reference: "avatar", revision: 2, maxPixelSize: viewerSize)
         #expect(cache.image(account: "alice", generation: 1, reference: "avatar", revision: 2) === thumbnail)
         #expect(cache.image(account: "alice", generation: 1, reference: "avatar", revision: 2,
                             maxPixelSize: 1_200) === viewer)
