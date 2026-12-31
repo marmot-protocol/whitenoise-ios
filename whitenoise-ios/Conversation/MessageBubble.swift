@@ -3685,7 +3685,7 @@ final class ObservableVideoPlaybackAudioSession {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 guard let self, let player = self.player else { return }
                 if player.timeControlStatus != .paused {
                     player.pause()

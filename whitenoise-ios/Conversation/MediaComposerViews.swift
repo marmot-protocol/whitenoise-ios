@@ -941,8 +941,17 @@ private final class CameraCaptureModel: ObservableObject {
         service.onFailure = { [weak self] in
             let model = self
             Task { @MainActor in
-                model?.releaseMicrophoneExclusion()
-                model?.state = .unavailable
+                guard let model else { return }
+                model.isRecordingVideo = false
+                model.recordingTimer?.cancel()
+                model.recordingTimer = nil
+                model.state = .unavailable
+                model.service.cancelRecording()
+                model.service.stop { [weak model] in
+                    Task { @MainActor in
+                        model?.releaseMicrophoneExclusion()
+                    }
+                }
             }
         }
     }
@@ -1106,10 +1115,12 @@ nonisolated private final class CameraCaptureService: NSObject, @unchecked Senda
         }
     }
 
-    func stop() {
+    func stop(completion: (@Sendable () -> Void)? = nil) {
         sessionQueue.async { [self] in
-            guard session.isRunning else { return }
-            session.stopRunning()
+            if session.isRunning {
+                session.stopRunning()
+            }
+            completion?()
         }
     }
 

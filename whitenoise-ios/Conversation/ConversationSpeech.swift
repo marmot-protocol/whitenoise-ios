@@ -303,7 +303,7 @@ final class ConversationSpeech: NSObject {
         )
         notificationObservers.append(
             center.addObserver(forName: .voiceAudioWillBeginActiveUse, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor [weak self] in
+                MainActor.assumeIsolated {
                     self?.handleVoiceAudioDidStart()
                 }
             }

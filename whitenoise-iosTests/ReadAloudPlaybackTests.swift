@@ -614,6 +614,23 @@ struct ReadAloudPlaybackTests {
     }
 
     @Test func videoPlaybackAudioSessionCoordinatesForwardAndReverseHandoffsAndStop() async throws {
+        final class PausingPlayerSpy: AVPlayer {
+            var simulatedStatus: AVPlayer.TimeControlStatus = .paused
+            private(set) var statusReadCount = 0
+            private(set) var pauseCount = 0
+
+            override var timeControlStatus: AVPlayer.TimeControlStatus {
+                statusReadCount += 1
+                return simulatedStatus
+            }
+
+            override func pause() {
+                pauseCount += 1
+                simulatedStatus = .paused
+                super.pause()
+            }
+        }
+
         let center = NotificationCenter()
         let sessionSpy = AudioSessionSpy()
         var acquireCount = 0
@@ -638,22 +655,28 @@ struct ReadAloudPlaybackTests {
         )
         defer { videoSession.stop() }
 
-        let player = AVPlayer()
+        let player = PausingPlayerSpy()
         videoSession.attach(to: player)
+        // Drain the initial `.paused` KVO callback before acquiring the test lease.
+        try await eventually { player.statusReadCount >= 1 }
 
         // Video starting posts .voiceAudioWillBeginActiveUse and acquires a playback lease
+        player.simulatedStatus = .playing
         videoSession.sync(to: .playing)
         #expect(voiceActiveNotifications == 1)
         #expect(acquireCount == 1)
         #expect(releaseCount == 0)
+        #expect(player.pauseCount == 0)
         #expect(sessionSpy.activeCalls.map(\.active) == [true])
 
-        // Reverse handoff: Read Aloud starting releases the video lease
+        // Reverse handoff: Read Aloud starting synchronously pauses the player and releases the lease
         center.post(name: .readAloudWillBeginPlayback, object: nil)
-        try await eventually { releaseCount == 1 }
+        #expect(player.pauseCount == 1)
+        #expect(releaseCount == 1)
         #expect(sessionSpy.activeCalls.map(\.active) == [true, false])
 
         // Re-acquiring on play and closing the preview releases the lease cleanly
+        player.simulatedStatus = .playing
         videoSession.sync(to: .playing)
         #expect(acquireCount == 2)
         videoSession.stop()
