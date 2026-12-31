@@ -48,6 +48,7 @@ PR. Paths are relative to `whitenoise-ios/` unless they start with `Shared/`.
 | --- | --- | --- |
 | A person's name | `IdentityPresentation`, never a raw key | `Shared/IdentityPresentation.swift` |
 | An avatar MDK supplies | `NativeAvatarBubble`; `GroupAvatarBubble` for a chat | `Components/NativeAvatarBubble.swift`, `Chats/ChatRow.swift` |
+| A member on the group or message info screen | `ConversationMemberAvatar` | `Components/NativeAvatarBubble.swift` |
 | Any other small avatar | `AvatarBubble` | `Chats/ChatRow.swift` |
 | The large avatar on an edit screen | `WNAvatarPreview` inside `WNAvatarPhotoMenu`, with `.wnPhotoSourceMenu(…)` for picking and cropping | `Components/WNAvatarPreview.swift`, `Components/WNPhotoSourcePicker.swift` |
 | An avatar full screen | `.wnAvatarViewer(isPresented:)` | `Components/WNAvatarViewer.swift` |

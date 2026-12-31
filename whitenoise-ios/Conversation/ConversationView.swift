@@ -1175,7 +1175,8 @@ struct ConversationView: View {
                 }
             }
             .navigationDestination(item: $senderProfileTarget) { target in
-                ProfileContentView(npub: target.npub, allowsRemoteAvatars: viewModel?.showsAvatars ?? false)
+                ProfileContentView(npub: target.npub, allowsRemoteAvatars: viewModel?.showsAvatars ?? false,
+                                   avatarConversation: viewModel)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbarRole(.editor)
             }
@@ -2027,11 +2028,11 @@ struct ConversationView: View {
     @ViewBuilder
     private var conversationTitle: some View {
         let chrome = conversationChrome
-        let revealsAvatars = viewModel?.offersAvatarReveal == true && !isSelectingMessages
+        let reveal = isSelectingMessages ? nil : viewModel?.avatarReveal()
         HStack(spacing: 10) {
-            if revealsAvatars, let viewModel {
+            if let reveal, let viewModel {
                 Button {
-                    viewModel.revealAvatars()
+                    Task { await viewModel.revealAvatars(reveal) }
                 } label: {
                     headerAvatar(viewModel: viewModel, title: chrome.title)
                         .overlay(alignment: .bottomTrailing) { AvatarRevealBadge() }
@@ -2040,7 +2041,7 @@ struct ConversationView: View {
                 .accessibilityLabel(L10n.string("Profile and Group Pictures"))
                 .accessibilityHint(L10n.string("Tap to load"))
             }
-            conversationTitleButton(chrome: chrome, showsAvatar: !revealsAvatars)
+            conversationTitleButton(chrome: chrome, showsAvatar: reveal == nil)
         }
     }
 

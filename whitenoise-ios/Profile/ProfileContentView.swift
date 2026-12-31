@@ -46,6 +46,7 @@ struct ProfileContentView: View {
     /// False when opened from an unaccepted invite whose pictures the user
     /// hasn't loaded: the inviter chose who appears there.
     var allowsRemoteAvatars = true
+    var avatarConversation: ConversationViewModel?
     var onFollowChanged: ((Bool) -> Void)?
     var onOpenConversation: ((String) -> Void)?
 
@@ -171,12 +172,17 @@ struct ProfileContentView: View {
                 bottomPadding: 0,
                 showsIdentityValues: about == nil
             ) { size in
-                if isAvatarSuppressedByLockdown {
+                let reveal = profileReveal
+                if reveal != nil || isAvatarSuppressedByLockdown {
                     Button {
-                        appState.avatarManualReveals.revealProfile(
-                            account: appState.activeAccountRef,
-                            profileAccountIdHex: model.hex
-                        )
+                        if let reveal, let avatarConversation {
+                            Task { await avatarConversation.revealAvatars(reveal) }
+                        } else {
+                            appState.avatarManualReveals.revealProfile(
+                                account: appState.activeAccountRef,
+                                profileAccountIdHex: model.hex
+                            )
+                        }
                     } label: {
                         profileAvatar
                             .frame(width: size, height: size)
@@ -193,7 +199,7 @@ struct ProfileContentView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(L10n.string("Photo"))
-                    .disabled(profilePictureURL == nil)
+                    .disabled(profilePictureURL == nil && profileAsset?.hasStoredImage != true)
                 }
             }
             .wnAvatarViewer(isPresented: $showsAvatarViewer) { size in
@@ -211,13 +217,33 @@ struct ProfileContentView: View {
 
     /// A blocked person's picture is never fetched, so wait for this account's
     /// block list to say.
-    private var profilePictureURL: URL? {
+    private var visibleProfileID: String? {
         guard allowsRemoteAvatars, let hex = model.hex else { return nil }
         if isBlockablePeer {
             guard let blocked = blockedUsers.blockedAccountIds(for: appState.activeAccountRef),
                   !blocked.contains(hex.lowercased())
             else { return nil }
         }
+        return hex
+    }
+
+    private var usesProjectedAvatar: Bool {
+        guard let avatarConversation, let hex = model.hex else { return false }
+        return avatarConversation.hasProfileAvatarProjection(for: hex)
+    }
+
+    private var profileAsset: AvatarAssetFfi? {
+        guard let hex = visibleProfileID else { return nil }
+        return avatarConversation?.profileAvatarAsset(for: hex)
+    }
+
+    private var profileReveal: ConversationViewModel.AvatarReveal? {
+        guard usesProjectedAvatar, let hex = visibleProfileID else { return nil }
+        return avatarConversation?.avatarReveal(for: hex)
+    }
+
+    private var profilePictureURL: URL? {
+        guard !usesProjectedAvatar, visibleProfileID != nil else { return nil }
         return ContentSanitizer.imageURL(effectiveProfile?.picture)
     }
 
@@ -235,8 +261,15 @@ struct ProfileContentView: View {
         )
     }
 
+    @ViewBuilder
     private var profileAvatar: some View {
-        AvatarBubble(seed: model.hex ?? npub, title: title, pictureURL: profilePictureURL)
+        if usesProjectedAvatar, let avatarConversation, let hex = model.hex {
+            NativeAvatarBubble(seed: hex, title: title, asset: profileAsset, ownerAccountIdHex: hex,
+                               groupIdHex: avatarConversation.group.groupIdHex)
+                .environment(\.requestsAvatars, avatarConversation.fetchesAvatar(for: hex))
+        } else {
+            AvatarBubble(seed: model.hex ?? npub, title: title, pictureURL: profilePictureURL)
+        }
     }
 
     // MARK: - Actions

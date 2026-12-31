@@ -1517,8 +1517,7 @@ struct MessageBubble: View {
                         SharedUserProfileCard(
                             user: userCard,
                             isFromMe: usesSentBubbleForeground,
-                            avatarAsset: identityAvatarAsset?(userCard.accountIdHex),
-                            fallbackRemoteURL: identityAvatar?(userCard.accountIdHex)
+                            avatarAsset: identityAvatarAsset?(userCard.accountIdHex)
                         ) {
                             if displaysReader {
                                 readerProfile = userCard.npub
@@ -2330,8 +2329,7 @@ private struct GroupMessageAvatar: View {
                 seed: accountIdHex,
                 title: title,
                 asset: nativeAsset,
-                ownerAccountIdHex: accountIdHex,
-                fallbackRemoteURL: pictureURL
+                ownerAccountIdHex: accountIdHex
             )
         } else {
             AvatarBubble(seed: accountIdHex, title: title, pictureURL: pictureURL)

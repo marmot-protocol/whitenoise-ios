@@ -946,6 +946,16 @@ nonisolated final class MarmotClient: Sendable {
         try await marmot.downloadGroupBlossomImage(accountRef: accountRef, groupIdHex: groupIdHex)
     }
 
+    func requestAvatarAssets(accountRef: String, targets: [String]) async throws -> [AvatarAssetFfi] {
+        try await marmot.requestAvatarAssets(accountRef: accountRef, targets: targets)
+    }
+
+    /// Only for a deliberate tap. MDK owns per-account approval and durable acquisition.
+    func requestExplicitAvatar(accountRef: String, target: String) async throws -> AvatarAssetFfi? {
+        let assets = try await marmot.requestExplicitAvatarAssets(accountRef: accountRef, targets: [target])
+        return assets.first { $0.target == target }
+    }
+
     func downloadProfileImage(
         accountRef: String,
         profileAccountIdHex: String,

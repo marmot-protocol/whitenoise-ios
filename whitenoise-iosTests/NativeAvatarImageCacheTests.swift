@@ -215,6 +215,65 @@ struct NativeAvatarImageCacheTests {
         }
     }
 
+    @Test func aFreshCacheRendersMDKsStoredAvatarThroughPassiveDemand() async throws {
+        let target = "opaque-chat-target"
+        let initial = AvatarAssetFfi(target: target, reference: nil, availability: .missing,
+                                     acquisition: .idle, contentRevision: 0, byteCount: 0)
+        let stored = AvatarAssetFfi(target: target, reference: "opaque-ref", availability: .ready,
+                                    acquisition: nil, contentRevision: 8, byteCount: 3)
+        let image = UIImage()
+        var requests = 0
+        var reads = 0
+        // Model reopening with no decoded pixels or session reveal. MDK owns the bytes.
+        for generation in 1...2 {
+            let cache = NativeAvatarImageCache()
+            let result = try await NativeAvatarBubble.resolveImage(
+                asset: initial, account: "alice", generation: generation, maxPixelSize: 64, cache: cache,
+                requestAssets: { account, targets in
+                    #expect(account == "alice")
+                    #expect(targets == [target])
+                    requests += 1
+                    return [stored]
+                },
+                readAssets: { account, refs, _ in
+                    #expect(account == "alice")
+                    #expect(refs == ["opaque-ref"])
+                    reads += 1
+                    return [AvatarBytesFfi(reference: "opaque-ref", availability: .ready, contentRevision: 8,
+                                           byteCount: 3, deferred: false, bytes: Data([1, 2, 3]),
+                                           mediaType: "image/png", width: 1, height: 1)]
+                },
+                decodeImage: { _, _ in image }
+            )
+            #expect(result?.image === image)
+            #expect(cache.image(account: "bob", generation: generation, reference: "opaque-ref",
+                                revision: 8, maxPixelSize: 64) == nil)
+        }
+        #expect(requests == 2)
+        #expect(reads == 2)
+    }
+
+    @Test func sessionRevealNeverEscalatesPassiveDemandOrBypassesABlock() async throws {
+        var asset = AvatarAssetFfi(target: "opaque", reference: nil, availability: .missing,
+                                   acquisition: .heldForPolicy, contentRevision: 0, byteCount: 0)
+        var requests = 0
+        for state in [AvatarAcquisitionStateFfi.heldForPolicy, .heldForBlockedAccount, .blocked] {
+            asset.acquisition = state
+            let result = try await NativeAvatarBubble.resolveImage(
+                asset: asset, account: "viewer", generation: 1, maxPixelSize: 64, cache: NativeAvatarImageCache(),
+                isManuallyRevealed: true,
+                requestAssets: { _, targets in
+                    requests += 1
+                    #expect(targets == ["opaque"])
+                    return [asset]
+                },
+                readAssets: { _, _, _ in Issue.record("No local reference"); return [] }
+            )
+            #expect(result == nil)
+        }
+        #expect(requests == 1)
+    }
+
     @Test func newerRevisionReplacesPixelsAndTransientStaleFailureRetainsWarmPixels() async throws {
         enum SimulatedAvatarError: Error { case transient }
 
@@ -406,12 +465,10 @@ struct NativeAvatarImageCacheTests {
                                         isManuallyRevealed: revealed)
                 }
                 if !first { joining.signal() }
-                return try await NativeAvatarBubble.resolveOrFallback(
+                return try await NativeAvatarBubble.resolveImage(
                     asset: asset, account: "viewer", generation: 1, maxPixelSize: 64, cache: cache,
-                    ownerAccountIdHex: owner, allowsAvatar: allowed(), requestsAssets: false,
-                    isManuallyRevealed: revealed,
-                    hasFallbackSource: false, usesMixedAvatarFallback: false, isCurrent: allowed,
-                    isPolicyReconciled: { true }, isOnline: { true }, requestAssets: { _, _ in [] },
+                    ownerAccountIdHex: owner, isManuallyRevealed: revealed,
+                    requestsAssets: false, requestAssets: { _, _ in [] },
                     readAssets: { _, _, _ in
                         if first { started.signal() }
                         try await release.wait()
@@ -420,7 +477,7 @@ struct NativeAvatarImageCacheTests {
                             byteCount: 3, deferred: false, bytes: Data([1, 2, 3]), mediaType: "image/png", width: 1, height: 1)]
                     },
                     decodeImage: { _, _ in decoded },
-                    fetchFallback: { nil }
+                    isCurrent: allowed
                 )
             }
         }

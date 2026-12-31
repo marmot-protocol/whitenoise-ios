@@ -180,7 +180,7 @@ struct GroupDetailsView: View {
         .navigationDestination(isPresented: $showContactProfile) {
             if let contactNpub {
                 ProfileContentView(npub: contactNpub, showsMessageAction: false,
-                                   allowsRemoteAvatars: viewModel.showsAvatars)
+                                   allowsRemoteAvatars: viewModel.showsAvatars, avatarConversation: viewModel)
                     .toolbarRole(.editor)
             }
         }
@@ -482,8 +482,8 @@ struct GroupDetailsView: View {
         return Section {
             VStack(spacing: 10) {
                 Group {
-                    if viewModel.offersAvatarReveal {
-                        avatarRevealButton {
+                    if let reveal = viewModel.avatarReveal() {
+                        avatarRevealButton(reveal) {
                             groupAvatar(groupDisplay: groupDisplay, displayTitle: displayTitle)
                                 .frame(width: 104, height: 104)
                         }
@@ -562,34 +562,28 @@ struct GroupDetailsView: View {
             title: displayTitle,
             pictureURL: viewModel.selectedAvatarURL,
             profileAccountIdHex: viewModel.headerAvatarOwnerAccountIdHex,
-            nativeAsset: viewModel.showsAvatars ? viewModel.conversationWindow?.header.avatarAsset : nil,
+            nativeAsset: viewModel.showsAvatars ? viewModel.windowHeader?.avatarAsset : nil,
             usesNativeAsset: viewModel.conversationWindow != nil,
             nativeMaxPixelSize: nativeMaxPixelSize
         )
-    }
-
-    private var contactFallbackAvatarURL: URL? {
-        guard viewModel.fetchesAvatars else { return nil }
-        return viewModel.selectedAvatarURL ?? contactAccountIdHex.flatMap { appState.avatarURL(forAccountIdHex: $0) }
     }
 
     private func contactAvatar(maxPixelSize: Int = NativeAvatarImageCache.thumbnailPixelSize) -> some View {
         NativeAvatarBubble(
             seed: contactAccountIdHex ?? viewModel.group.groupIdHex,
             title: contactTitle,
-            asset: viewModel.showsAvatars ? viewModel.conversationWindow?.header.avatarAsset : nil,
+            asset: viewModel.showsAvatars ? viewModel.windowHeader?.avatarAsset : nil,
             maxPixelSize: maxPixelSize,
             ownerAccountIdHex: contactAccountIdHex,
-            groupIdHex: viewModel.group.groupIdHex,
-            fallbackRemoteURL: contactFallbackAvatarURL
+            groupIdHex: viewModel.group.groupIdHex
         )
     }
 
     /// When avatars are held (unaccepted invite, Lockdown Mode, or fetch policy),
     /// a tap loads the chat's pictures instead of opening one.
-    private func avatarRevealButton(@ViewBuilder avatar: () -> some View) -> some View {
+    private func avatarRevealButton(_ reveal: ConversationViewModel.AvatarReveal, @ViewBuilder avatar: () -> some View) -> some View {
         Button {
-            viewModel.revealAvatars()
+            Task { await viewModel.revealAvatars(reveal) }
         } label: {
             avatar().overlay(alignment: .bottomTrailing) { AvatarRevealBadge(diameter: 30) }
         }
@@ -604,11 +598,7 @@ struct GroupDetailsView: View {
 
     private var hasContactImage: Bool {
         guard viewModel.showsAvatars, !viewModel.isHeaderAvatarSuppressedByLockdown else { return false }
-        if let asset = viewModel.conversationWindow?.header.avatarAsset,
-           asset.availability == .ready || asset.availability == .stale {
-            return true
-        }
-        return viewModel.isHeaderAvatarManuallyRevealed && contactFallbackAvatarURL != nil
+        return viewModel.windowHeader?.avatarAsset?.hasStoredImage == true
     }
 
     private var contactIdentitySection: some View {
@@ -622,8 +612,8 @@ struct GroupDetailsView: View {
                     isAddressVerified: contactIdentity.verifiedNip05 == contactNip05,
                     isOfficialAccount: viewModel.isOfficialDirectChat
                 ) { size in
-                    if viewModel.offersAvatarReveal {
-                        avatarRevealButton {
+                    if let reveal = viewModel.avatarReveal() {
+                        avatarRevealButton(reveal) {
                             contactAvatar().frame(width: size, height: size)
                         }
                     } else {
@@ -1271,13 +1261,8 @@ struct GroupDetailsView: View {
 
     private var hasGroupImage: Bool {
         guard viewModel.showsAvatars, !viewModel.isHeaderAvatarSuppressedByLockdown else { return false }
-        if let window = viewModel.conversationWindow {
-            let availability = window.header.avatarAsset?.availability
-            if availability == .ready || availability == .stale { return true }
-            if viewModel.isHeaderAvatarManuallyRevealed {
-                return viewModel.selectedAvatarURL != nil || viewModel.selectedImageHash != nil
-            }
-            return false
+        if let header = viewModel.windowHeader {
+            return header.avatarAsset?.hasStoredImage == true
         }
         return viewModel.selectedAvatarURL != nil || viewModel.selectedImageHash != nil
     }
@@ -1325,7 +1310,7 @@ struct GroupDetailsView: View {
     // MARK: - Member actions
 
     private func profileDestination(npub: String, moderation: ProfileModerationContext?) -> some View {
-        ProfileContentView(npub: npub, moderation: moderation, allowsRemoteAvatars: viewModel.showsAvatars)
+        ProfileContentView(npub: npub, moderation: moderation, allowsRemoteAvatars: viewModel.showsAvatars, avatarConversation: viewModel)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarRole(.editor)
     }
@@ -1556,7 +1541,7 @@ private struct GroupMembersSection: View {
                     GroupMemberRow(
                         member: member,
                         isAdmin: viewModel.isAdmin(member),
-                        allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.memberIdHex)
+                        conversation: viewModel
                     )
                 }
             } else if filtered.isEmpty {
@@ -1569,7 +1554,7 @@ private struct GroupMembersSection: View {
                         // the destructive section and Settings.
                         GroupMemberDetailsRow(
                             member: member,
-                            allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.memberIdHex)
+                            conversation: viewModel
                         )
                     } else {
                         Button {
@@ -1577,7 +1562,7 @@ private struct GroupMembersSection: View {
                         } label: {
                             GroupMemberDetailsRow(
                                 member: member,
-                                allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.memberIdHex)
+                                conversation: viewModel
                             )
                                 .contentShape(Rectangle())
                         }

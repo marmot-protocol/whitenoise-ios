@@ -120,9 +120,6 @@ nonisolated struct ChatAvatar: Hashable {
     /// Whose profile picture it is. Nil for a group's own.
     var ownerAccountIdHex: String?
     var asset: AvatarAssetFfi?
-    /// Loaded once the user asks for a picture MDK holds back.
-    var remoteURL: URL?
-    var imageHashHex: String?
 }
 
 nonisolated extension ChatAvatar {
@@ -136,10 +133,5 @@ nonisolated extension ChatAvatar {
         // An invitation shows no picture until the user accepts it.
         guard !prepared.row.pendingConfirmation else { return }
         asset = prepared.avatarAsset
-        switch selected.avatar {
-        case .remoteImage(let url, _): remoteURL = ContentSanitizer.imageURL(url)
-        case .encryptedGroupImage(let image, _): imageHashHex = image.imageHashHex
-        case .placeholder: break
-        }
     }
 }

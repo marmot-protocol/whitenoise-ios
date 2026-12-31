@@ -5,11 +5,12 @@ struct GroupMemberRow: View {
     @Environment(AppState.self) private var appState
     let member: AppGroupMemberRecordFfi
     let isAdmin: Bool
-    var allowsRemoteAvatars: Bool = true
+    let conversation: ConversationViewModel
 
     var body: some View {
         HStack(spacing: 12) {
-            AvatarBubble(seed: member.memberIdHex, title: displayName, pictureURL: avatarURL)
+            ConversationMemberAvatar(conversation: conversation, memberID: member.memberIdHex, title: displayName,
+                                     pictureURL: { avatarURL })
                 .frame(width: 36, height: 36)
 
             VStack(alignment: .leading, spacing: 1) {
@@ -50,7 +51,7 @@ struct GroupMemberRow: View {
     }
 
     private var avatarURL: URL? {
-        guard allowsRemoteAvatars, let account = member.account, !account.isEmpty else { return nil }
+        guard conversation.fetchesAvatar(for: member.memberIdHex), let account = member.account, !account.isEmpty else { return nil }
         return appState.avatarURL(forAccountIdHex: account)
     }
 
@@ -67,11 +68,12 @@ struct GroupMemberRow: View {
 struct GroupMemberDetailsRow: View {
     @Environment(AppState.self) private var appState
     let member: GroupMemberDetailsFfi
-    var allowsRemoteAvatars: Bool = true
+    let conversation: ConversationViewModel
 
     var body: some View {
         HStack(spacing: 12) {
-            AvatarBubble(seed: member.memberIdHex, title: displayName, pictureURL: avatarURL)
+            ConversationMemberAvatar(conversation: conversation, memberID: member.memberIdHex, title: displayName,
+                                     pictureURL: { avatarURL })
                 .frame(width: 36, height: 36)
 
             VStack(alignment: .leading, spacing: 1) {
@@ -112,7 +114,7 @@ struct GroupMemberDetailsRow: View {
         GroupMemberDetailsPresentation.avatarURL(
             for: member,
             appState: appState,
-            allowsRemoteAvatars: allowsRemoteAvatars
+            allowsRemoteAvatars: conversation.fetchesAvatar(for: member.memberIdHex)
         )
     }
 }

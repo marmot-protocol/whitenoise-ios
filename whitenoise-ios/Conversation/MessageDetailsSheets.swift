@@ -63,11 +63,10 @@ struct MessageInfoSheet: View {
 
     private var senderCard: some View {
         HStack(spacing: 12) {
-            AvatarBubble(
-                seed: record.sender,
-                title: senderName,
-                pictureURL: conversation?.fetchesAvatar(for: record.sender) == false ? nil : appState.avatarURL(forAccountIdHex: record.sender)
-            )
+            ConversationMemberAvatar(conversation: conversation, memberID: record.sender, title: senderName) {
+                guard conversation?.fetchesAvatar(for: record.sender) != false else { return nil }
+                return appState.avatarURL(forAccountIdHex: record.sender)
+            }
             .frame(width: 48, height: 48)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -408,8 +407,7 @@ struct ReactionDetailsSheet: View {
                 title: name,
                 asset: viewModel.identityAvatarAsset(for: user.sender),
                 ownerAccountIdHex: user.sender,
-                groupIdHex: viewModel.group.groupIdHex,
-                fallbackRemoteURL: viewModel.windowAvatarURL(for: user.sender)
+                groupIdHex: viewModel.group.groupIdHex
             )
                 .frame(width: 44, height: 44)
 

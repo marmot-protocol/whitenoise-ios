@@ -932,77 +932,63 @@ final class ConversationViewModel {
         )
     }
 
-    /// True when MDK holds the chat header avatar or a non-blocked member's
-    /// avatar under automatic fetch policy (`.heldForPolicy`) without stored
-    /// bytes, mixed-scope auto-fallback is not active, and a tap can load it.
-    private var hasPolicyHeldAvatarNeedingReveal: Bool {
-        guard fetchesAvatars else { return false }
-        let viewerRef = appState?.activeAccountRef
-        if appState?.avatarManualReveals.isChatRevealed(
-            account: viewerRef,
-            groupIdHex: group.groupIdHex
-        ) == true {
-            return false
-        }
-        let lockdown = LockdownModeStore.shared
-        let usesMixedFallback = AvatarExplicitFallbackPolicy.usesMixedAvatarFallback(
-            avatarScope: lockdown.avatarScope,
-            attachmentScope: lockdown.attachmentScope
-        )
-        guard !usesMixedFallback else { return false }
-
-        let headerHasFallbackSource = selectedAvatarURL != nil || (selectedImageHash?.isEmpty == false)
-        if AvatarExplicitFallbackPolicy.needsManualReveal(
-            allowsAvatar: !isHeaderAvatarSuppressedByLockdown,
-            requestsAssets: fetchesAvatars,
-            isManuallyRevealed: isHeaderAvatarManuallyRevealed,
-            asset: windowHeader?.avatarAsset,
-            hasFallbackSource: headerHasFallbackSource,
-            usesMixedAvatarFallback: usesMixedFallback
-        ) {
-            return true
-        }
-
-        let viewerIdHex = appState?.activeAccount?.accountIdHex
-        return windowIdentities.values.contains { identity in
-            guard let asset = identity.avatarAsset,
-                  asset.acquisition == .heldForPolicy,
-                  asset.availability != .ready,
-                  asset.availability != .stale
-            else { return false }
-            let accountId = identity.accountIdHex
-            let revealed = appState?.avatarManualReveals.isProfileRevealed(
-                account: viewerRef,
-                profileAccountIdHex: accountId
-            ) == true
-            let allowsAvatar = lockdown.allowsAvatar(
-                viewerAccountKey: viewerRef,
-                viewerAccountIdHex: viewerIdHex,
-                ownerAccountIdHex: accountId,
-                isManuallyRevealed: revealed
-            )
-            return AvatarExplicitFallbackPolicy.needsManualReveal(
-                allowsAvatar: allowsAvatar,
-                requestsAssets: fetchesAvatar(for: accountId),
-                isManuallyRevealed: revealed,
-                asset: asset,
-                hasFallbackSource: windowAvatarURL(for: accountId) != nil,
-                usesMixedAvatarFallback: usesMixedFallback
-            )
-        }
+    /// A button is bound to the displayed picture. A tap on the group header
+    /// must never approve unrelated people in the window's identity sidecar.
+    struct AvatarReveal: Equatable {
+        let account: String
+        let generation: Int
+        let erasureGeneration: Int
+        let member: String?
+        let asset: AvatarAssetFfi?
+        let heldByHost: Bool
     }
 
-    /// Whether the header offers a tap to load: avatars are held by a pending
-    /// invite, Lockdown Mode, or MDK's automatic fetch policy (`.heldForPolicy`),
-    /// and the chat or someone in it has a picture.
-    var offersAvatarReveal: Bool {
-        let hasAnyPicture = windowHeader?.avatarAsset != nil
-            || group.imageHashHex != nil
-            || selectedAvatarURL != nil
-            || windowIdentities.values.contains { $0.avatarAsset != nil }
-        guard hasAnyPicture else { return false }
-        if !showsAvatars { return true }
-        return isHeaderAvatarSuppressedByLockdown || hasPolicyHeldAvatarNeedingReveal
+    private var requestingAvatars: Set<String> = []
+
+    var offersAvatarReveal: Bool { avatarReveal() != nil }
+
+    func hasProfileAvatarProjection(for member: String) -> Bool {
+        (windowHeader != nil && member == headerAvatarOwnerAccountIdHex) || windowIdentities[member] != nil
+    }
+
+    func profileAvatarAsset(for member: String) -> AvatarAssetFfi? {
+        guard showsAvatars, openedAccountRef == appState?.activeAccountRef,
+              !timelineStore.isBlockedAuthor(member) else { return nil }
+        return member == headerAvatarOwnerAccountIdHex ? windowHeader?.avatarAsset : windowIdentities[member]?.avatarAsset
+    }
+
+    func avatarReveal(for profile: String? = nil) -> AvatarReveal? {
+        guard let appState, let account = openedAccountRef, account == appState.activeAccountRef,
+              group.selfMembership == .member, !appState.isErasingAppData, !AvatarCacheErasure.isInProgress
+        else { return nil }
+        let member = profile == headerAvatarOwnerAccountIdHex ? nil : profile
+        let asset: AvatarAssetFfi?
+        let held: Bool
+        if let member {
+            guard fetchesAvatar(for: member), let picture = profileAvatarAsset(for: member) else { return nil }
+            asset = picture
+            held = !LockdownModeStore.shared.allowsAvatar(
+                viewerAccountKey: account, viewerAccountIdHex: appState.activeAccount?.accountIdHex,
+                ownerAccountIdHex: member,
+                isManuallyRevealed: appState.avatarManualReveals.isProfileRevealed(
+                    account: account, profileAccountIdHex: member) || appState.avatarManualReveals.isChatRevealed(
+                    account: account, groupIdHex: group.groupIdHex)
+            )
+        } else {
+            guard !avatarsHeld || (!showsAvatars && windowHeader == nil) else { return nil }
+            asset = windowHeader?.avatarAsset
+            held = !showsAvatars || isHeaderAvatarSuppressedByLockdown
+        }
+        if let asset {
+            guard !asset.isBlockedForLoading, !requestingAvatars.contains(asset.target),
+                  held || asset.needsExplicitLoad(heldByHost: false) else { return nil }
+        } else {
+            guard held, group.imageHashHex != nil || selectedAvatarURL != nil ||
+                windowIdentities.values.contains(where: { $0.avatarAsset != nil }) else { return nil }
+        }
+        return AvatarReveal(account: account, generation: appState.runtimeGeneration,
+                            erasureGeneration: AvatarCacheErasure.generation, member: member,
+                            asset: asset, heldByHost: held)
     }
 
     /// MDK holds the avatars of a chat this account left or was removed from,
@@ -1011,7 +997,7 @@ final class ConversationViewModel {
     /// Until the block list and the window's header say whose picture this
     /// is, it waits too.
     var avatarsHeld: Bool {
-        if group.selfMembership != .member || !blockListLoaded { return true }
+        if openedAccountRef != appState?.activeAccountRef || group.selfMembership != .member || !blockListLoaded { return true }
         guard let selected = windowHeader?.selected else { return true }
         return SelectedChatPresentation.avatarPeer(for: selected).map(timelineStore.isBlockedAuthor) ?? false
     }
@@ -1025,17 +1011,44 @@ final class ConversationViewModel {
         fetchesAvatars && !timelineStore.isBlockedAuthor(accountId)
     }
 
-    func revealAvatars() {
-        appState?.pendingInviteAvatarReveals.reveal(account: appState?.activeAccountRef, groupIdHex: group.groupIdHex)
-        appState?.avatarManualReveals.revealChat(
-            account: appState?.activeAccountRef,
-            groupIdHex: group.groupIdHex,
-            directPeerAccountIdHex: headerAvatarOwnerAccountIdHex
-        )
+    /// Local reveal flags only open the host display gate. Approval is an
+    /// event, never inferred from those flags on a later appearance.
+    func revealAvatars(
+        _ tap: AvatarReveal,
+        request: @MainActor (AppState, String, String) async throws -> AvatarAssetFfi? = { state, account, target in
+            guard state.canUseRuntimeForLocalForegroundWork else { throw CancellationError() }
+            return try await state.currentMarmotClient().requestExplicitAvatar(accountRef: account, target: target)
+        }
+    ) async {
+        guard let appState, !Task.isCancelled, avatarReveal(for: tap.member) == tap else { return }
+        if tap.heldByHost {
+            if let member = tap.member {
+                appState.avatarManualReveals.revealProfile(account: tap.account, profileAccountIdHex: member)
+            } else {
+                appState.pendingInviteAvatarReveals.reveal(account: tap.account, groupIdHex: group.groupIdHex)
+                appState.avatarManualReveals.revealChat(account: tap.account, groupIdHex: group.groupIdHex,
+                                                        directPeerAccountIdHex: headerAvatarOwnerAccountIdHex)
+            }
+        }
+        guard let asset = tap.asset, asset.needsExplicitLoad(heldByHost: tap.heldByHost) else { return }
+        requestingAvatars.insert(asset.target)
+        defer { requestingAvatars.remove(asset.target) }
+        // The live window may deliver a newer revision while the call is in flight.
+        guard let result = try? await request(appState, tap.account, asset.target),
+              result.target == asset.target, !Task.isCancelled,
+              appState.activeAccountRef == tap.account, appState.runtimeGeneration == tap.generation,
+              !appState.isErasingAppData, AvatarCacheErasure.generation == tap.erasureGeneration,
+              fetchesAvatars else { return }
+        if let member = tap.member {
+            guard fetchesAvatar(for: member), windowIdentities[member]?.avatarAsset == asset else { return }
+            windowIdentities[member]?.avatarAsset = result
+        } else if windowHeader?.avatarAsset == asset {
+            windowHeader?.avatarAsset = result
+        }
     }
 
     func identityAvatarAsset(for accountId: String) -> AvatarAssetFfi? {
-        guard showsAvatars, !timelineStore.isBlockedAuthor(accountId) else { return nil }
+        guard showsAvatars, openedAccountRef == appState?.activeAccountRef, !timelineStore.isBlockedAuthor(accountId) else { return nil }
         return windowIdentities[accountId]?.avatarAsset
     }
 
