@@ -1117,6 +1117,36 @@ final class DeviceLinkStore {
 
     // MARK: - Sign-in & Compromise Notifications
 
+    /// Re-runs active-account security notification sync after a failed sign-out
+    /// or wipe clears the account-exit guard, so any sign-in or compromise alert
+    /// observed during the aborted exit posts promptly without waiting for another
+    /// MDK event.
+    func resyncSecurityNotificationsAfterFailedExit(accountRef: String, using appState: AppState) {
+        guard let scope,
+              scope.accountRef == accountRef,
+              matches(appState),
+              appState.canUseLiveRuntime else { return }
+        let signIns = signIns
+        let warning = compromiseWarning
+        Task { @MainActor [weak self, weak appState] in
+            guard let self, let appState else { return }
+            await self.syncSignInNotifications(
+                accountIdHex: scope.accountIdHex,
+                accountRef: scope.accountRef,
+                signIns: signIns,
+                runtimeGeneration: scope.runtimeGeneration,
+                using: appState
+            )
+            await self.syncCompromiseNotifications(
+                accountIdHex: scope.accountIdHex,
+                accountRef: scope.accountRef,
+                compromiseWarning: warning,
+                runtimeGeneration: scope.runtimeGeneration,
+                using: appState
+            )
+        }
+    }
+
     @discardableResult
     private func bumpSecurityNotificationRevision(
         accountIdHex: String,

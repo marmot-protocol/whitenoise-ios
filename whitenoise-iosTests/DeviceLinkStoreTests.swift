@@ -2846,4 +2846,233 @@ extension DeviceLinkStoreTests {
             #expect(appState.canConsumePendingDevicesRoute(pending))
         }
     }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func overlappingLeaveUnlinkedAccountWithFailedSecondRefreshKeepsNeitherProfileSelectable() async throws {
+        enum RefreshFailure: Error { case transient }
+
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Overlapping leaveUnlinkedAccount test hung", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+            let relays = ["wss://relay.invalid.test"]
+            let primary = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: relays,
+                bootstrapRelays: relays
+            ).account
+            let secondarySnapshot = try await client.marmot.beginOnboarding(
+                nsec: TestKeys.randomNsec(),
+                options: AccountSetupOptions.importOptions(runtimeRelays: relays)
+            )
+            let secondary = try #require(
+                try await client.listAccounts().first { $0.accountIdHex == secondarySnapshot.accountIdHex }
+            )
+            #expect(primary.accountIdHex != secondary.accountIdHex)
+
+            let firstRefreshPaused = TestLatch()
+            let releaseFirstRefresh = TestLatch()
+            defer { releaseFirstRefresh.signal() }
+            let pauseNextPrimarySnapshot = Mutex(false)
+            let failNextListAccounts = Mutex(false)
+
+            let appState = AppState.test(
+                client: client,
+                accountRefreshReads: AccountRefreshReads(
+                    listAccounts: { refreshClient in
+                        if failNextListAccounts.withLock({ armed -> Bool in
+                            guard armed else { return false }
+                            armed = false
+                            return true
+                        }) {
+                            throw RefreshFailure.transient
+                        }
+                        return try await refreshClient.listAccounts()
+                    },
+                    onboardingSnapshot: { _, accountIdHex in
+                        if accountIdHex == primary.accountIdHex,
+                           pauseNextPrimarySnapshot.withLock({ armed -> Bool in
+                               guard armed else { return false }
+                               armed = false
+                               return true
+                           }) {
+                            firstRefreshPaused.signal()
+                            await releaseFirstRefresh.hold()
+                        }
+                        return nil
+                    }
+                )
+            )
+            appState.setAppSceneActive(true)
+            appState.setPhase(.ready)
+            appState.accountStore.accounts = [primary, secondary]
+            appState.activeAccountRef = primary.label
+
+            // Two live `deviceUnlinked` events queue both unlink notices in sequence.
+            appState.deviceLinks.observe(
+                .deviceUnlinked(accountIdHex: primary.accountIdHex, accountLabel: primary.label),
+                using: appState
+            )
+            appState.deviceLinks.observe(
+                .deviceUnlinked(accountIdHex: secondary.accountIdHex, accountLabel: secondary.label),
+                using: appState
+            )
+            #expect(appState.deviceLinks.unlinkedNotice?.accountIdHex == primary.accountIdHex)
+
+            // 1. Tap Later on the first unlink notice: dismisses primary's notice so secondary's
+            //    queued notice appears, while primary's `leaveUnlinkedAccount` pauses in refresh.
+            appState.deviceLinks.unlinkedNoticeDismissed()
+            try await eventually {
+                appState.deviceLinks.unlinkedNotice?.accountIdHex == secondary.accountIdHex
+            }
+            pauseNextPrimarySnapshot.withLock { $0 = true }
+            let firstLeave = Task { @MainActor in
+                await appState.leaveUnlinkedAccount(accountIdHex: primary.accountIdHex)
+            }
+            try await firstRefreshPaused.wait()
+
+            // 2. Tap Later on the second queued unlink notice while the first refresh is suspended;
+            //    the second refresh bumps `accountMembershipRevision` and fails.
+            appState.deviceLinks.unlinkedNoticeDismissed()
+            #expect(appState.deviceLinks.unlinkedNotice == nil)
+            failNextListAccounts.withLock { $0 = true }
+            await appState.leaveUnlinkedAccount(accountIdHex: secondary.accountIdHex)
+
+            // 3. Release the first refresh: it returns early through the revision guard, yet
+            //    neither unlinked profile remains selectable in `accounts` or eligible for alerts.
+            releaseFirstRefresh.signal()
+            await firstLeave.value
+
+            let primaryRow = try #require(appState.accounts.first { $0.accountIdHex == primary.accountIdHex })
+            let secondaryRow = try #require(appState.accounts.first { $0.accountIdHex == secondary.accountIdHex })
+            #expect(primaryRow.signedOut)
+            #expect(primaryRow.unlinked)
+            #expect(!primaryRow.running)
+            #expect(secondaryRow.signedOut)
+            #expect(secondaryRow.unlinked)
+            #expect(!secondaryRow.running)
+            #expect(appState.activeAccountRef == nil)
+            #expect(appState.phase == .onboarding)
+            #expect(!appState.isAccountEligibleForDeviceSecurity(
+                accountIdHex: primary.accountIdHex,
+                accountRef: primary.label
+            ))
+            #expect(!appState.isAccountEligibleForDeviceSecurity(
+                accountIdHex: secondary.accountIdHex,
+                accountRef: secondary.label
+            ))
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func failedSignOutResyncsSecurityNotificationsRejectedDuringAccountExit() async throws {
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Failed sign-out notification resync test hung", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+
+            // A profile present in host state whose MDK sign-out throws while the
+            // runtime stays live, exercising the real failed-sign-out recovery path.
+            let profile = AccountSummaryFfi(
+                label: "failed-signout-profile",
+                accountIdHex: hex("e0"),
+                localSigning: true,
+                externalSigning: false,
+                signedOut: false,
+                running: true,
+                unlinked: false
+            )
+
+            let scheduled = Mutex<[String]>([])
+            let notifications = AppNotifications.test(
+                localNotificationsEnabledProvider: { _ in true },
+                notificationRequestScheduler: { request in
+                    scheduled.withLock { $0.append(request.identifier) }
+                }
+            )
+            let signInsBox = Mutex<[UnrecognizedSignInFfi]>([])
+            let warningBox = Mutex<[CompromiseWarningItemFfi]>([])
+            var linkCalls = DeviceLinkCalls()
+            linkCalls.linkedDevices = { _, _ in [] }
+            linkCalls.chatsClosed = { _, _ in [] }
+            linkCalls.leftoverChats = { _, _ in 0 }
+            linkCalls.startedFresh = { _, _ in false }
+            linkCalls.signIns = { _, _ in signInsBox.withLock { $0 } }
+            linkCalls.compromiseWarning = { _, _ in warningBox.withLock { $0 } }
+            linkCalls.keyPackageOverdue = { _, _ in false }
+            linkCalls.historyImports = { _, _ in [] }
+
+            let appState = AppState.test(
+                client: client,
+                notifications: notifications,
+                deviceLinkCalls: linkCalls
+            )
+            notifications.configure(appState: appState)
+            appState.setAppSceneActive(true)
+            appState.setPhase(.ready)
+            appState.accountStore.accounts = [profile]
+            appState.activeAccountRef = profile.label
+
+            let signIn = UnrecognizedSignInFfi(
+                slotIdHex: hex("e1"),
+                client: "Unknown Client",
+                appearedAt: 3_000,
+                lastSeenAt: 3_000,
+                beforeThisDevice: false,
+                signedIn: true,
+                state: .prompt,
+                linkedBySlotIdHex: nil,
+                previouslyLinkedHere: false,
+                otherPqKey: false
+            )
+            let warning = CompromiseWarningItemFfi(
+                reason: .rejectedSignIn,
+                slotIdHex: hex("e3"),
+                keyPackageRefHex: nil,
+                occurredAt: 3_100
+            )
+            await appState.deviceLinks.refresh(using: appState)
+            #expect(scheduled.withLock { $0 }.isEmpty)
+
+            // Pause real sign-out mid-exit while `isAccountExiting` is active.
+            let exitCheckpoint = AsyncTestCheckpoint()
+            appState.afterAccountExitClientCapturedForTesting = {
+                await exitCheckpoint.pause()
+            }
+            let signOutTask = Task { @MainActor in
+                await appState.signOut()
+            }
+            await exitCheckpoint.waitUntilPaused()
+
+            // Emit sign-in and compromise updates while `profile` is exiting:
+            // in-memory state updates, notifications are suppressed, and ledger stays empty.
+            signInsBox.withLock { $0 = [signIn] }
+            warningBox.withLock { $0 = [warning] }
+            await appState.deviceLinks.refresh(using: appState)
+            #expect(appState.deviceLinks.signIns.count == 1)
+            #expect(appState.deviceLinks.compromiseWarning.count == 1)
+            #expect(scheduled.withLock { $0 }.isEmpty)
+
+            // Release sign-out: MDK throws, `restoreNativePushAfterFailedSignOut` clears the
+            // exit flag and resyncs security notifications without waiting for another event.
+            await exitCheckpoint.release()
+            let signedOut = await signOutTask.value
+            appState.afterAccountExitClientCapturedForTesting = nil
+            #expect(!signedOut)
+            #expect(!appState.isAccountExiting(accountIdHex: profile.accountIdHex, accountRef: profile.label))
+
+            let expectedIDs: Set<String> = [
+                LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                    accountIdHex: profile.accountIdHex,
+                    kind: .signIn
+                ),
+                LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                    accountIdHex: profile.accountIdHex,
+                    kind: .compromise
+                ),
+            ]
+            try await eventually {
+                Set(scheduled.withLock { $0 }) == expectedIDs
+            }
+        }
+    }
 }

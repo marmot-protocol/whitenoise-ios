@@ -674,6 +674,7 @@ final class AppState {
         retentionSweeper: MessageRetentionSweeper? = nil,
         accountRefreshReads: AccountRefreshReads = .live,
         nativePushRestoreOperations: NativePushRestoreOperations = .live,
+        deviceLinkCalls: DeviceLinkCalls = DeviceLinkCalls(),
         groupLocalDeleter: @escaping GroupLocalDeleter = { client, accountRef, groupIdHex, onDeleted in
             try await client.deleteGroupLocal(
                 accountRef: accountRef,
@@ -725,7 +726,7 @@ final class AppState {
         self.diagnosticsConsent = DeviceDiagnosticsConsent()
         let preferenceDefaults = preferenceDefaults ?? .standard
         self.preferenceDefaults = preferenceDefaults
-        self.deviceLinks = DeviceLinkStore(defaults: preferenceDefaults)
+        self.deviceLinks = DeviceLinkStore(calls: deviceLinkCalls, defaults: preferenceDefaults)
         self.developerMode = preferenceDefaults.bool(forKey: Self.developerModeKey)
         self.streamingDebugMode = preferenceDefaults.bool(forKey: Self.streamingDebugModeKey)
         self.startupDiagnosticsEnabled = StartupDiagnosticsPreference.isEnabled(preferenceDefaults)
@@ -1657,14 +1658,18 @@ final class AppState {
         accountRef: String,
         wasEnabled: Bool
     ) async {
-        guard wasEnabled else { return }
-        // A runtime that suspension is closing refuses the write; the intent
-        // then stays for the next live runtime's push sync.
-        if (try? await client.marmot.setNativePushEnabled(accountRef: accountRef, enabled: true)) != nil {
-            nativePushRestoreIntents.clear(accountRef)
+        if wasEnabled {
+            // A runtime that suspension is closing refuses the write; the intent
+            // then stays for the next live runtime's push sync.
+            if (try? await client.marmot.setNativePushEnabled(accountRef: accountRef, enabled: true)) != nil {
+                nativePushRestoreIntents.clear(accountRef)
+            }
         }
         finishAccountExit()
-        scheduleNativePushRegistrationIfEnabled()
+        if wasEnabled {
+            scheduleNativePushRegistrationIfEnabled()
+        }
+        deviceLinks.resyncSecurityNotificationsAfterFailedExit(accountRef: accountRef, using: self)
     }
 
     /// Turns native push back on for profiles an interrupted account exit or
@@ -2034,16 +2039,20 @@ final class AppState {
     @MainActor
     func leaveUnlinkedAccount(accountIdHex: String) async {
         guard !blocksAccountWork else { return }
+        // MDK already reported the unlink, so reflect it locally before bumping
+        // `accountMembershipRevision` and awaiting `refreshAccounts()`: a
+        // superseding unlink whose refresh fails must not leave this profile
+        // selectable when our refresh returns early through the revision guard.
+        if let index = accountStore.accounts.firstIndex(where: { $0.accountIdHex == accountIdHex }) {
+            accountStore.accounts[index].signedOut = true
+            accountStore.accounts[index].unlinked = true
+            accountStore.accounts[index].running = false
+        }
         accountMembershipRevision &+= 1
         do {
             try await refreshAccounts()
         } catch {
-            // MDK reported the unlink, so leave even when the refresh failed:
-            // mark the row the way MDK lists it, so the chooser doesn't offer it.
-            if let index = accountStore.accounts.firstIndex(where: { $0.accountIdHex == accountIdHex }) {
-                accountStore.accounts[index].signedOut = true
-                accountStore.accounts[index].unlinked = true
-            }
+            // Local row was already updated before awaiting the refresh.
         }
         guard let active = activeAccount, active.accountIdHex == accountIdHex else { return }
         activeAccountRef = nil

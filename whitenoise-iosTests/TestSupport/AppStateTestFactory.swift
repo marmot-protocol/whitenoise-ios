@@ -52,6 +52,7 @@ extension AppState {
         readMediaRemovals: @escaping MessageRetentionSweeper.ReadMediaRemovals = MessageRetentionSweeper.liveMediaRemovals,
         accountRefreshReads: AccountRefreshReads = .live,
         nativePushRestoreOperations: NativePushRestoreOperations = .live,
+        deviceLinkCalls: DeviceLinkCalls = DeviceLinkCalls(),
         groupLocalDeleter: @escaping AppState.GroupLocalDeleter = { client, accountRef, groupIdHex, onDeleted in
             try await client.deleteGroupLocal(
                 accountRef: accountRef,
@@ -92,6 +93,7 @@ extension AppState {
                 sleep: retentionSweepSleep, cachesDirectory: mediaCachesDirectory, readMediaRemovals: readMediaRemovals),
             accountRefreshReads: accountRefreshReads,
             nativePushRestoreOperations: nativePushRestoreOperations,
+            deviceLinkCalls: deviceLinkCalls,
             groupLocalDeleter: groupLocalDeleter
         )
         objc_setAssociatedObject(state, &AppStateTestResources.key, resources, .OBJC_ASSOCIATION_RETAIN)
