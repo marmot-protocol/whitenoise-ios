@@ -84,9 +84,10 @@ final class AccountUnreadStore {
             return
         }
         var refreshed = AccountUnreadSummaryProjection.byAccountId(summaries, accounts: accounts)
-        let knownAccountIds = Set(accounts.filter { !$0.signedOut }.map(\.accountIdHex))
+        let knownAccountIds = Set(accounts.filter { !$0.signedOut && !$0.unlinked }.map(\.accountIdHex))
+        let signedOutOrUnlinked = Set(accounts.filter { $0.signedOut || $0.unlinked }.map(\.accountIdHex))
         var nextUnavailable = unavailableAccountIds
-        var nextPersisted = persistedByAccountId.filter { knownAccountIds.contains($0.key) }
+        var nextPersisted = persistedByAccountId.filter { !signedOutOrUnlinked.contains($0.key) }
         for account in accounts {
             let accountIdHex = account.accountIdHex
             guard knownAccountIds.contains(accountIdHex) else { continue }
@@ -118,13 +119,16 @@ final class AccountUnreadStore {
     }
 
     func applyAttention(_ snapshot: AccountAttentionSnapshotFfi, accounts: [AccountSummaryFfi]) {
-        let known = Set(accounts.filter { !$0.signedOut }.map(\.accountIdHex))
+        let known = Set(accounts.filter { !$0.signedOut && !$0.unlinked }.map(\.accountIdHex))
+        let signedOutOrUnlinked = Set(accounts.filter { $0.signedOut || $0.unlinked }.map(\.accountIdHex))
         let included = Set(snapshot.accounts.map(\.accountIdHex)).intersection(known)
         var nextByAccountId = byAccountId.filter { included.contains($0.key) }
         var nextUnavailable = unavailableAccountIds.intersection(included)
-        var nextPersisted = accounts.isEmpty
-            ? persistedByAccountId
-            : persistedByAccountId.filter { known.contains($0.key) }
+        // Never prune persisted totals merely because a profile is omitted from
+        // `accounts` (for example, a stored profile whose onboarding checkpoint
+        // read failed). Only prune on durable inventory reads or confirmed
+        // sign-out / removal.
+        var nextPersisted = persistedByAccountId.filter { !signedOutOrUnlinked.contains($0.key) }
         incrementalRevisionByAccountId = incrementalRevisionByAccountId.filter { included.contains($0.key) }
         for entry in snapshot.accounts where known.contains(entry.accountIdHex) {
             // Even an unavailable update fences an older finite refresh.
@@ -177,20 +181,45 @@ final class AccountUnreadStore {
         savePersistedTotalsIfChanged(nextPersisted)
     }
 
-    /// Drop entries for accounts that no longer exist (used as the fallback when
-    /// a refresh fetch fails, so stale signed-out totals don't linger).
+    /// Reconcile persisted totals against the authoritative on-disk account
+    /// inventory from `client.listAccounts()`. Profiles still present on disk
+    /// (even when gated out of routing by a failed onboarding checkpoint read)
+    /// retain their last-known total; signed-out, unlinked, or removed profiles
+    /// are pruned.
+    func prunePersistedTotals(durableAccounts: [AccountSummaryFfi]) {
+        let eligibleIds = Set(
+            durableAccounts
+                .filter { !$0.signedOut && !$0.unlinked }
+                .map(\.accountIdHex)
+        )
+        let nextPersisted = persistedByAccountId.filter { eligibleIds.contains($0.key) }
+        savePersistedTotalsIfChanged(nextPersisted)
+    }
+
+    /// Fallback when an aggregate unread summary fetch fails: drops entries for
+    /// signed-out/unlinked accounts, preserves last-known totals for eligible
+    /// accounts, and marks any eligible account with no known total unavailable
+    /// so `applicationBadgeCount()` skips writing zero instead of clearing the
+    /// system badge.
     func pruneToCurrentAccounts(_ accounts: [AccountSummaryFfi]) {
-        let knownAccountIds = Set(accounts.filter { !$0.signedOut }.map(\.accountIdHex))
-        let nextByAccountId = byAccountId.filter { knownAccountIds.contains($0.key) }
+        let knownAccountIds = Set(accounts.filter { !$0.signedOut && !$0.unlinked }.map(\.accountIdHex))
+        let signedOutOrUnlinked = Set(accounts.filter { $0.signedOut || $0.unlinked }.map(\.accountIdHex))
+        var nextByAccountId = byAccountId.filter { knownAccountIds.contains($0.key) }
+        var nextUnavailable = unavailableAccountIds.intersection(knownAccountIds)
+        for accountIdHex in knownAccountIds where nextByAccountId[accountIdHex] == nil {
+            nextUnavailable.insert(accountIdHex)
+            if let persisted = persistedByAccountId[accountIdHex] {
+                nextByAccountId[accountIdHex] = persisted
+            }
+        }
         if byAccountId != nextByAccountId {
             byAccountId = nextByAccountId
         }
-        let nextUnavailable = unavailableAccountIds.intersection(knownAccountIds)
         if unavailableAccountIds != nextUnavailable {
             unavailableAccountIds = nextUnavailable
         }
-        if !accounts.isEmpty {
-            let nextPersisted = persistedByAccountId.filter { knownAccountIds.contains($0.key) }
+        if !signedOutOrUnlinked.isEmpty {
+            let nextPersisted = persistedByAccountId.filter { !signedOutOrUnlinked.contains($0.key) }
             savePersistedTotalsIfChanged(nextPersisted)
         }
         incrementalRevisionByAccountId = incrementalRevisionByAccountId.filter {

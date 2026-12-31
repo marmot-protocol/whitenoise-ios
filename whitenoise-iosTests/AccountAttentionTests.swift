@@ -196,6 +196,68 @@ struct AccountAttentionTests {
         #expect(afterSignOut.applicationBadgeCount() == nil)
     }
 
+    @Test func aggregateReadFailurePreservesLastKnownBadgeOrSkipsWhenUnknown() throws {
+        let suiteName = "AccountAttentionTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let knownStore = AccountUnreadStore(defaults: defaults)
+        knownStore.applyAttention(snapshot([entry("a", .ready(total: total(4)))]), accounts: [account("a")])
+
+        // Fresh store with empty in-memory projection (before first attention update):
+        // an aggregate read failure reuses the persisted total for `a` instead of publishing 0.
+        let withPersisted = AccountUnreadStore(defaults: defaults)
+        withPersisted.pruneToCurrentAccounts([account("a")])
+        #expect(withPersisted.applicationBadgeCount() == 4)
+
+        // When an eligible profile has no persisted total, aggregate read failure
+        // marks it unavailable and skips writing the badge (`nil`) instead of 0.
+        withPersisted.pruneToCurrentAccounts([account("a"), account("b")])
+        #expect(withPersisted.unavailableAccountIds.contains("b"))
+        #expect(withPersisted.applicationBadgeCount() == nil)
+    }
+
+    @Test func attentionUpdateForSubsetOfAccountsPreservesPersistedTotalForOmittedStoredProfile() throws {
+        let suiteName = "AccountAttentionTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let initial = AccountUnreadStore(defaults: defaults)
+        initial.applyAttention(
+            snapshot([
+                entry("a", .ready(total: total(1))),
+                entry("b", .ready(total: total(3))),
+            ]),
+            accounts: [account("a"), account("b")]
+        )
+
+        // Omitting `b` from ready routing accounts (e.g. failed onboarding checkpoint read)
+        // must NOT drop `b`'s persisted total when `a` receives an attention update.
+        let relaunched = AccountUnreadStore(defaults: defaults)
+        relaunched.applyAttention(snapshot([entry("a", .ready(total: total(0)))]), accounts: [account("a")])
+
+        // When `b` later appears as unavailable in attention, its persisted total 3 is still intact.
+        relaunched.applyAttention(
+            snapshot([
+                entry("a", .ready(total: total(0))),
+                entry("b", .unavailable(reason: .readFailed)),
+            ]),
+            accounts: [account("a"), account("b")]
+        )
+        #expect(relaunched.applicationBadgeCount() == 3)
+
+        // Durable inventory pruning drops a profile only once absent or signed out on disk.
+        relaunched.prunePersistedTotals(durableAccounts: [account("a"), account("b")])
+        let stillKept = AccountUnreadStore(defaults: defaults)
+        stillKept.pruneToCurrentAccounts([account("b")])
+        #expect(stillKept.applicationBadgeCount() == 3)
+
+        relaunched.prunePersistedTotals(durableAccounts: [account("a")])
+        let pruned = AccountUnreadStore(defaults: defaults)
+        pruned.pruneToCurrentAccounts([account("b")])
+        #expect(pruned.applicationBadgeCount() == nil)
+    }
+
     private func account(_ id: String, signedOut: Bool = false) -> AccountSummaryFfi {
         AccountSummaryFfi(label: id, accountIdHex: id, localSigning: true, signedOut: signedOut, running: false)
     }

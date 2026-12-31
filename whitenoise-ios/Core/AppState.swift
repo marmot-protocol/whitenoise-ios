@@ -997,6 +997,7 @@ final class AppState {
             do {
                 let activationClient = try currentMarmotClient()
                 _ = try await activationClient.signInAccount(accountRef: accountRef)
+                latestAccountAttention = nil
                 try await refreshAccounts()
             } catch {
                 recordSwitch(error is CancellationError ? .cancelled : .failure)
@@ -1146,6 +1147,7 @@ final class AppState {
             toastState.discardQueued(forAccount: removedAccountIdHex)
             accountUnreadStore.removePersistedTotal(forAccountIdHex: removedAccountIdHex)
         }
+        latestAccountAttention = nil
         pendingInviteAvatarReveals.clear(account: removedRef)
         avatarManualReveals.clear(account: removedRef)
         if let removedAccountIdHex {
@@ -1997,6 +1999,7 @@ final class AppState {
     @MainActor
     func leaveUnlinkedAccount(accountIdHex: String) async {
         guard !blocksAccountWork else { return }
+        latestAccountAttention = nil
         do {
             try await refreshAccounts()
         } catch {
@@ -2063,6 +2066,7 @@ final class AppState {
                pendingAccountSetup === setupAtReadStart,
                signInAttempts.revision == attemptRevision {
                 sweepUnlinkedNotifications(in: localAccounts)
+                accountUnreadStore.prunePersistedTotals(durableAccounts: localAccounts)
             }
             throw error
         }
@@ -2085,6 +2089,7 @@ final class AppState {
             onboardingRecoveryAccounts = recoveryAccounts
         }
         sweepUnlinkedNotifications(in: localAccounts)
+        accountUnreadStore.prunePersistedTotals(durableAccounts: localAccounts)
         if !blocksAccountWork {
             deviceLinks.remindUnlinkedProfiles(readyAccounts)
         }
@@ -2189,6 +2194,7 @@ final class AppState {
         let attention = attentionTask
         attentionTaskID = nil
         attentionTask = nil
+        latestAccountAttention = nil
         attention?.cancel()
         await attention?.value
         let task = unreadSummaryRefreshTask
@@ -2259,6 +2265,9 @@ final class AppState {
         do {
             let summaries = try await summaryClient.accountUnreadSummaries()
             guard generation == unreadSummaryRefreshGeneration else { return }
+            if leasedClient != nil {
+                latestAccountAttention = nil
+            }
             accountUnreadStore.refreshed(
                 from: summaries,
                 accounts: targetAccounts,
@@ -2267,8 +2276,8 @@ final class AppState {
             await finishBadgeUpdate()
         } catch {
             guard generation == unreadSummaryRefreshGeneration else { return }
-            guard !accounts.isEmpty else { return }
-            accountUnreadStore.pruneToCurrentAccounts(accounts)
+            guard !targetAccounts.isEmpty else { return }
+            accountUnreadStore.pruneToCurrentAccounts(targetAccounts)
             await finishBadgeUpdate()
         }
     }

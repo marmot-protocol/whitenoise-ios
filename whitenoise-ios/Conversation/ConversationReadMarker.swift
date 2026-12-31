@@ -748,7 +748,6 @@ final class ConversationReadMarker {
                 let notifications = appState.notifications
                 let groupIdHex = groupIdHex
                 let messageIdHex = watermark.messageIdHex
-                let stillHasUnread = latestRow?.hasUnread
                 let canReconcile: @MainActor () -> Bool = { [weak appState] in
                     guard let appState, !appState.blocksAccountWork else { return false }
                     let accountIdHex = appState.accounts.first(where: { $0.label == accountRef })?.accountIdHex
@@ -758,16 +757,17 @@ final class ConversationReadMarker {
                     return appState.runtimeGeneration == startedRuntimeGeneration
                 }
                 // Reconcile Notification Center asynchronously so a slow
-                // listing never delays terminal SQLCipher closure, fenced to
-                // the originating runtime generation so a post-resume lookup
-                // cannot wipe newly arrived unread notifications.
+                // listing never delays terminal SQLCipher closure. Restrict
+                // deferred suspension cleanup to the confirmed read message so
+                // an aborted suspension or pre-rebuild foreground return cannot
+                // clear a newer unread notification for the same chat.
                 Task { @MainActor in
                     guard canReconcile() else { return }
                     await notifications.reconcileDeliveredNotificationsAfterRead(
                         accountRef: accountRef,
                         groupIdHex: groupIdHex,
                         readMessageIdHexes: [messageIdHex],
-                        conversationStillHasUnread: stillHasUnread,
+                        conversationStillHasUnread: true,
                         shouldRemoveDeliveredNotifications: canReconcile
                     )
                 }
