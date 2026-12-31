@@ -303,10 +303,12 @@ nonisolated enum NostrPublicEventCardState: Equatable, Sendable {
 
 // MARK: - Inline Reader Document Model
 
-nonisolated enum NostrReaderImageContainer: Equatable, Hashable, Sendable {
-    case none
-    case blockQuote(depth: Int)
-    case listItem(depth: Int, marker: MarkdownDisplayListItem.Marker? = nil)
+nonisolated struct NostrReaderImageContainer: Equatable, Hashable, Sendable {
+    var quoteDepth: Int = 0
+    var listIndentDepth: Int = 0
+    var listMarker: MarkdownDisplayListItem.Marker?
+
+    static let none = NostrReaderImageContainer()
 }
 
 nonisolated struct NostrReaderImageItem: Identifiable, Equatable, Hashable, Sendable {
@@ -430,6 +432,10 @@ struct NostrEventReaderDocument: Equatable {
         private var nextMarkdownIndex = 0
         private var nextPlainIndex = 0
 
+        private var remainingImageSlots: Int {
+            max(0, NostrEventReaderDocument.maxReaderImages - images.count)
+        }
+
         mutating func walkBlocks(
             _ blocks: [MarkdownBlockFfi],
             depth: Int,
@@ -515,14 +521,17 @@ struct NostrEventReaderDocument: Equatable {
                         pendingBlocks.append(block)
                     }
 
-                case .table(_, let header, let rows):
-                    let hasHeaderImage = header.contains { containsPromotableImage(in: $0.inlines, depth: 0) }
-                    let hasRowImage = rows.contains { row in
-                        row.contains { containsPromotableImage(in: $0.inlines, depth: 0) }
-                    }
+                case .table(let alignments, let header, let rows):
+                    let hasHeaderImage = remainingImageSlots > 0
+                        && header.contains { containsPromotableImage(in: $0.inlines, depth: 0) }
+                    let hasRowImage = remainingImageSlots > 0
+                        && rows.contains { row in
+                            row.contains { containsPromotableImage(in: $0.inlines, depth: 0) }
+                        }
                     if hasHeaderImage || hasRowImage {
                         flushPendingBlocks(quoteDepth: quoteDepth, listIndentDepth: listIndentDepth)
                         emitSplitTable(
+                            alignments: alignments,
                             header: header,
                             rows: rows,
                             quoteDepth: quoteDepth,
@@ -616,7 +625,13 @@ struct NostrEventReaderDocument: Equatable {
                     continue
                 }
                 if case .paragraph(let inlines) = block {
-                    let segments = splitInlineSegments(inlines, outerLink: nil, depth: 0)
+                    var remaining = remainingImageSlots
+                    let segments = splitInlineSegments(
+                        inlines,
+                        outerLink: nil,
+                        depth: 0,
+                        remainingImages: &remaining
+                    )
                     for segment in segments {
                         switch segment {
                         case .inlines(let prose):
@@ -667,29 +682,65 @@ struct NostrEventReaderDocument: Equatable {
         }
 
         private mutating func emitSplitTable(
+            alignments: [MarkdownAlignmentFfi],
             header: [MarkdownTableCellFfi],
             rows: [[MarkdownTableCellFfi]],
             quoteDepth: Int,
             listIndentDepth: Int
         ) {
-            for cell in header {
-                emitSplitInlines(
-                    cell.inlines,
+            var bufferedHeader: [MarkdownTableCellFfi] = []
+            var bufferedRows: [[MarkdownTableCellFfi]] = []
+
+            func flushBufferedTable() {
+                guard !bufferedHeader.isEmpty || !bufferedRows.isEmpty else { return }
+                let headerSlice = bufferedHeader
+                let rowsSlice = bufferedRows
+                bufferedHeader.removeAll(keepingCapacity: true)
+                bufferedRows.removeAll(keepingCapacity: true)
+                emitMarkdownBlocks(
+                    [.table(alignments: alignments, header: headerSlice, rows: rowsSlice)],
                     quoteDepth: quoteDepth,
-                    listIndentDepth: listIndentDepth,
-                    makeBlock: { .paragraph(inlines: [.strong(children: $0)]) }
+                    listIndentDepth: listIndentDepth
                 )
             }
-            for row in rows {
-                for cell in row {
-                    emitSplitInlines(
-                        cell.inlines,
-                        quoteDepth: quoteDepth,
-                        listIndentDepth: listIndentDepth,
-                        makeBlock: { .paragraph(inlines: $0) }
-                    )
+
+            func emitImageTableRow(_ cells: [MarkdownTableCellFfi], bold: Bool) {
+                var joined: [MarkdownInlineFfi] = []
+                for cell in cells where !cell.inlines.isEmpty {
+                    if !joined.isEmpty {
+                        joined.append(.text(content: "  "))
+                    }
+                    joined.append(contentsOf: cell.inlines)
+                }
+                guard !joined.isEmpty else { return }
+                emitSplitInlines(
+                    joined,
+                    quoteDepth: quoteDepth,
+                    listIndentDepth: listIndentDepth,
+                    makeBlock: { bold ? .paragraph(inlines: [.strong(children: $0)]) : .paragraph(inlines: $0) }
+                )
+            }
+
+            if !header.isEmpty {
+                if remainingImageSlots > 0,
+                   header.contains(where: { containsPromotableImage(in: $0.inlines, depth: 0) }) {
+                    emitImageTableRow(header, bold: true)
+                } else {
+                    bufferedHeader = header
                 }
             }
+
+            for row in rows {
+                if remainingImageSlots > 0,
+                   row.contains(where: { containsPromotableImage(in: $0.inlines, depth: 0) }) {
+                    flushBufferedTable()
+                    emitImageTableRow(row, bold: false)
+                } else {
+                    bufferedRows.append(row)
+                }
+            }
+
+            flushBufferedTable()
         }
 
         private func shiftedListKind(_ kind: MarkdownListKindFfi, offset: Int) -> MarkdownListKindFfi {
@@ -764,7 +815,13 @@ struct NostrEventReaderDocument: Equatable {
             listIndentDepth: Int,
             makeBlock: ([MarkdownInlineFfi]) -> MarkdownBlockFfi
         ) {
-            let segments = splitInlineSegments(inlines, outerLink: nil, depth: 0)
+            var remaining = remainingImageSlots
+            let segments = splitInlineSegments(
+                inlines,
+                outerLink: nil,
+                depth: 0,
+                remainingImages: &remaining
+            )
             for segment in segments {
                 switch segment {
                 case .inlines(let prose):
@@ -784,14 +841,11 @@ struct NostrEventReaderDocument: Equatable {
             listMarker: MarkdownDisplayListItem.Marker? = nil
         ) {
             guard images.count < NostrEventReaderDocument.maxReaderImages else { return }
-            let container: NostrReaderImageContainer
-            if quoteDepth > 0 {
-                container = .blockQuote(depth: quoteDepth)
-            } else if listIndentDepth > 0 || listMarker != nil {
-                container = .listItem(depth: listIndentDepth, marker: listMarker)
-            } else {
-                container = .none
-            }
+            let container = NostrReaderImageContainer(
+                quoteDepth: quoteDepth,
+                listIndentDepth: listIndentDepth,
+                listMarker: listMarker
+            )
             let imageItem = NostrReaderImageItem(
                 id: "inline-\(images.count):\(promoted.url.absoluteString)",
                 url: promoted.url,
@@ -807,13 +861,15 @@ struct NostrEventReaderDocument: Equatable {
 
         /// Recursively splits an inline sequence around any promotable image,
         /// preserving outer emphasis, strong, strikethrough, and link wrappers
-        /// on surrounding prose runs.
+        /// on surrounding prose runs. Images beyond `remainingImages` remain
+        /// inline so their readable alt text and link destinations stay intact.
         private func splitInlineSegments(
             _ inlines: [MarkdownInlineFfi],
             outerLink: URL?,
-            depth: Int
+            depth: Int,
+            remainingImages: inout Int
         ) -> [InlineSegment] {
-            guard depth < MarkdownMessageBuilder.maxRenderDepth else {
+            guard depth < MarkdownMessageBuilder.maxRenderDepth, remainingImages > 0 else {
                 return [.inlines(inlines)]
             }
             var segments: [InlineSegment] = []
@@ -826,15 +882,23 @@ struct NostrEventReaderDocument: Equatable {
             }
 
             for inline in inlines {
-                if let promoted = directPromotableImage(from: inline, outerLink: outerLink) {
+                if remainingImages > 0,
+                   let promoted = directPromotableImage(from: inline, outerLink: outerLink) {
+                    remainingImages -= 1
                     flushBuffer()
                     segments.append(.image(promoted))
                     continue
                 }
 
                 switch inline {
-                case .emph(let children) where containsPromotableImage(in: children, depth: depth + 1):
-                    for child in splitInlineSegments(children, outerLink: outerLink, depth: depth + 1) {
+                case .emph(let children)
+                    where remainingImages > 0 && containsPromotableImage(in: children, depth: depth + 1):
+                    for child in splitInlineSegments(
+                        children,
+                        outerLink: outerLink,
+                        depth: depth + 1,
+                        remainingImages: &remainingImages
+                    ) {
                         switch child {
                         case .inlines(let sub): buffer.append(.emph(children: sub))
                         case .image(let img):
@@ -843,8 +907,14 @@ struct NostrEventReaderDocument: Equatable {
                         }
                     }
 
-                case .strong(let children) where containsPromotableImage(in: children, depth: depth + 1):
-                    for child in splitInlineSegments(children, outerLink: outerLink, depth: depth + 1) {
+                case .strong(let children)
+                    where remainingImages > 0 && containsPromotableImage(in: children, depth: depth + 1):
+                    for child in splitInlineSegments(
+                        children,
+                        outerLink: outerLink,
+                        depth: depth + 1,
+                        remainingImages: &remainingImages
+                    ) {
                         switch child {
                         case .inlines(let sub): buffer.append(.strong(children: sub))
                         case .image(let img):
@@ -853,8 +923,14 @@ struct NostrEventReaderDocument: Equatable {
                         }
                     }
 
-                case .strikethrough(let children) where containsPromotableImage(in: children, depth: depth + 1):
-                    for child in splitInlineSegments(children, outerLink: outerLink, depth: depth + 1) {
+                case .strikethrough(let children)
+                    where remainingImages > 0 && containsPromotableImage(in: children, depth: depth + 1):
+                    for child in splitInlineSegments(
+                        children,
+                        outerLink: outerLink,
+                        depth: depth + 1,
+                        remainingImages: &remainingImages
+                    ) {
                         switch child {
                         case .inlines(let sub): buffer.append(.strikethrough(children: sub))
                         case .image(let img):
@@ -864,13 +940,18 @@ struct NostrEventReaderDocument: Equatable {
                     }
 
                 case .link(let dest, let title, let children, let classification, let verdict)
-                    where containsPromotableImage(in: children, depth: depth + 1):
+                    where remainingImages > 0 && containsPromotableImage(in: children, depth: depth + 1):
                     let linkURL = outerLink ?? MarkdownMessageBuilder.allowedLinkURL(
                         verdict: verdict,
                         fallbackDest: dest,
                         classification: classification
                     )
-                    for child in splitInlineSegments(children, outerLink: linkURL, depth: depth + 1) {
+                    for child in splitInlineSegments(
+                        children,
+                        outerLink: linkURL,
+                        depth: depth + 1,
+                        remainingImages: &remainingImages
+                    ) {
                         switch child {
                         case .inlines(let sub):
                             buffer.append(
@@ -919,7 +1000,7 @@ struct NostrEventReaderDocument: Equatable {
         }
 
         private func containsPromotableImage(inBlocks blocks: [MarkdownBlockFfi], depth: Int) -> Bool {
-            guard depth < MarkdownMessageBuilder.maxRenderDepth else { return false }
+            guard remainingImageSlots > 0, depth < MarkdownMessageBuilder.maxRenderDepth else { return false }
             for block in blocks {
                 switch block {
                 case .paragraph(let inlines), .heading(_, let inlines):
@@ -948,7 +1029,7 @@ struct NostrEventReaderDocument: Equatable {
         }
 
         private func containsPromotableImage(in inlines: [MarkdownInlineFfi], depth: Int) -> Bool {
-            guard depth < MarkdownMessageBuilder.maxRenderDepth else { return false }
+            guard remainingImageSlots > 0, depth < MarkdownMessageBuilder.maxRenderDepth else { return false }
             for inline in inlines {
                 if directPromotableImage(from: inline, outerLink: nil) != nil {
                     return true

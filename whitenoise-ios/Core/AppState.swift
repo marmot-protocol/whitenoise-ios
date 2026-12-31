@@ -471,7 +471,7 @@ final class AppState {
     let appLock = AppLockController()
     /// Tracks profile reads by account and publishes a generation for bulk consumers.
     @ObservationIgnored let profileStore = ProfileStore()
-    @ObservationIgnored let nostrPublicEventStore = NostrPublicEventStore()
+    @ObservationIgnored let nostrPublicEventStore: NostrPublicEventStore
     @ObservationIgnored private var recentDirectChatPeers = RecentDirectChatPeerStore()
     @ObservationIgnored private var recentCreatedChatRows = RecentCreatedChatRowStore()
     /// True only while `signOut()` is tearing down the departing account. Set
@@ -639,6 +639,7 @@ final class AppState {
         client: MarmotClient?,
         notifications: AppNotifications,
         attachmentPolicyBridge: AttachmentPolicyBridge? = nil,
+        nostrPublicEventStore: NostrPublicEventStore? = nil,
         conversationDraftStore: ConversationDraftStore? = nil,
         signUpDraftStore: SignUpDraftStore? = nil,
         accountDefaults: UserDefaults = .standard,
@@ -700,6 +701,7 @@ final class AppState {
             hostPerformanceRecorder: hostPerformanceRecorder
         )
         self.accountStore = AccountStore(defaults: accountDefaults)
+        self.nostrPublicEventStore = nostrPublicEventStore ?? NostrPublicEventStore()
         self.notifications = notifications
         self.signUpDraftStore = signUpDraftStore ?? SignUpDraftStore()
         self.conversationDraftStore = conversationDraftStore ?? ConversationDraftStore()

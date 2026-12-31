@@ -143,7 +143,11 @@ struct NostrEventReaderView: View {
     }
 
     private var isTemporarilyCovered: Bool {
-        fullscreenImage != nil || pendingExternalLink != nil || selectedProfileNpub != nil
+        // `selectedProfileNpub` pushes inside `NavigationStack` without
+        // disappearing the outer stack, so it must NOT suppress `onDisappear`
+        // invalidation when the reader sheet is swipe-dismissed while the
+        // author profile is pushed.
+        fullscreenImage != nil || pendingExternalLink != nil
     }
 
     var body: some View {
@@ -215,9 +219,9 @@ struct NostrEventReaderView: View {
         }
         .onDisappear {
             syncRelativeTimestampSchedule(relativeSeconds: [], isVisible: false)
-            // Presenting fullscreen image, link confirmation, or pushed author
-            // profile temporarily covers the reader on iOS without dismissing it.
-            // Keep the image session alive until actual reader dismissal.
+            // Presenting fullscreen image or link confirmation temporarily
+            // covers the reader on iOS without dismissing it. Keep the image
+            // session alive until actual reader dismissal.
             guard !isTemporarilyCovered else { return }
             activeImageSession.invalidate()
         }
@@ -383,35 +387,30 @@ struct NostrEventReaderView: View {
             }
 
         case .image(let imageItem):
-            let quoteDepth: Int = switch imageItem.container {
-            case .blockQuote(let depth): depth
-            case .none, .listItem: 0
-            }
-            let listIndentDepth: Int = switch imageItem.container {
-            case .listItem(let depth, _): depth
-            case .none, .blockQuote: 0
-            }
-            let listMarker: MarkdownDisplayListItem.Marker? = switch imageItem.container {
-            case .listItem(_, let marker): marker
-            case .none, .blockQuote: nil
-            }
-            wrappedReaderContent(quoteDepth: quoteDepth, listIndentDepth: listIndentDepth) {
+            wrappedReaderContent(
+                quoteDepth: imageItem.container.quoteDepth,
+                listIndentDepth: imageItem.container.listIndentDepth
+            ) {
                 HStack(alignment: .top, spacing: 6) {
-                    if let listMarker {
+                    if let listMarker = imageItem.container.listMarker {
                         listMarkerView(listMarker)
                             .padding(.top, 2)
                     }
                     NostrReaderImageSlotView(
                         item: imageItem,
                         session: session,
-                        showsInlineConsentButton: showsInlineConsentButton
-                    ) { loadedImage in
-                        fullscreenImage = NostrFullscreenImageItem(
-                            id: imageItem.id,
-                            image: loadedImage,
-                            altText: imageItem.altText
-                        )
-                    }
+                        showsInlineConsentButton: showsInlineConsentButton,
+                        onOpenFullscreen: { loadedImage in
+                            fullscreenImage = NostrFullscreenImageItem(
+                                id: imageItem.id,
+                                image: loadedImage,
+                                altText: imageItem.altText
+                            )
+                        },
+                        onOpenLink: imageItem.linkURL.map { linkURL in
+                            { _ = handleReaderLink(linkURL, verdicts: linkVerdicts) }
+                        }
+                    )
                 }
             }
 
@@ -454,10 +453,10 @@ struct NostrEventReaderView: View {
                         .frame(width: 3)
                 }
                 content()
+                    .padding(.leading, leadingIndent)
                     .layoutPriority(1)
             }
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.leading, leadingIndent)
         } else {
             content()
                 .padding(.leading, leadingIndent)
@@ -554,6 +553,21 @@ struct NostrReaderImageSlotView: View {
     let session: NostrReaderImageSession
     var showsInlineConsentButton: Bool = true
     let onOpenFullscreen: (UIImage) -> Void
+    var onOpenLink: (() -> Void)?
+
+    nonisolated static func retryAccessibilityLabel(for altText: String?) -> String {
+        let retry = L10n.string("Retry")
+        guard let altText, !altText.isEmpty else { return retry }
+        return "\(retry), \(altText)"
+    }
+
+    nonisolated static func linkDisplayLabel(for url: URL) -> String {
+        MessageLinkTarget(url: url)?.displayText ?? ContentSanitizer.textRun(url.absoluteString)
+    }
+
+    nonisolated static func openLinkAccessibilityLabel(for url: URL) -> String {
+        "\(L10n.string("Open Link")), \(linkDisplayLabel(for: url))"
+    }
 
     var body: some View {
         let state = session.state(for: item)
@@ -571,12 +585,36 @@ struct NostrReaderImageSlotView: View {
                     failedPlaceholder
                 }
             }
+
+            if let linkURL = item.linkURL, let onOpenLink {
+                linkedImageDestinationButton(url: linkURL, action: onOpenLink)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: session.loadTaskID(for: item)) {
             guard session.hasConsented else { return }
             session.loadIfNeeded(item)
         }
+    }
+
+    private func linkedImageDestinationButton(url: URL, action: @escaping () -> Void) -> some View {
+        let displayLabel = Self.linkDisplayLabel(for: url)
+        return Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: "link")
+                    .font(.caption)
+                    .accessibilityHidden(true)
+                Text(verbatim: displayLabel)
+                    .font(.caption)
+                    .underline()
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .foregroundStyle(Color.accentColor)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Self.openLinkAccessibilityLabel(for: url))
+        .accessibilityAddTraits(.isLink)
     }
 
     @ViewBuilder
@@ -688,13 +726,21 @@ struct NostrReaderImageSlotView: View {
 
     private var failedPlaceholder: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle")
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                Text(L10n.string("Couldn't load image"))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.string("Couldn't load image"))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    if let altText = item.altText, !altText.isEmpty {
+                        Text(verbatim: altText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
 
             WNButton(
@@ -705,6 +751,7 @@ struct NostrReaderImageSlotView: View {
             ) {
                 session.retry(item)
             }
+            .accessibilityLabel(Self.retryAccessibilityLabel(for: item.altText))
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
