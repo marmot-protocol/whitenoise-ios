@@ -287,16 +287,20 @@ extension NativeAvatarBubble {
     }
 }
 
-/// A roster can be larger than the window's identity sidecar. Keep initials
-/// until MDK projects a target, even when the directory has a picture URL.
+/// A roster can be larger than the window's identity sidecar. Only people
+/// outside the projection keep their existing MDK directory loader.
 struct ConversationMemberAvatar: View {
     let conversation: ConversationViewModel?
     let memberID: String
     let title: String
 
     var body: some View {
-        NativeAvatarBubble(seed: memberID, title: title, asset: conversation?.profileAvatarAsset(for: memberID),
-                           ownerAccountIdHex: memberID, groupIdHex: conversation?.group.groupIdHex)
-            .environment(\.requestsAvatars, conversation?.fetchesAvatar(for: memberID) == true)
+        if let url = conversation?.directoryAvatarURL(for: memberID) {
+            AvatarBubble(seed: memberID, title: title, pictureURL: url)
+        } else {
+            NativeAvatarBubble(seed: memberID, title: title, asset: conversation?.profileAvatarAsset(for: memberID),
+                               ownerAccountIdHex: memberID, groupIdHex: conversation?.group.groupIdHex)
+                .environment(\.requestsAvatars, conversation?.fetchesAvatar(for: memberID) == true)
+        }
     }
 }

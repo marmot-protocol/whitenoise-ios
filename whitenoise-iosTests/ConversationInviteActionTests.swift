@@ -95,7 +95,7 @@ struct ConversationInviteActionTests {
         #expect(viewModel.selectedAvatarURL == URL(string: avatarUrl))
     }
 
-    @Test func memberPicturesWaitForBothAcceptanceAndAnOpaqueTarget() async throws {
+    @Test func onlyUnprojectedAllowedMembersUseDirectoryPictures() async throws {
         let appState = AppState.test()
         appState.activeAccountRef = "account-ref"
         let memberHex = hex("55")
@@ -113,7 +113,7 @@ struct ConversationInviteActionTests {
             forAccountIdHex: memberHex
         )
         let asset = AvatarAssetFfi(target: "member-picture", reference: nil, availability: .missing,
-                                   acquisition: .idle, contentRevision: 0, byteCount: 0)
+                                   acquisition: .heldForPolicy, contentRevision: 0, byteCount: 0)
         let pending = group(
             name: "invited",
             pendingConfirmation: true,
@@ -146,18 +146,29 @@ struct ConversationInviteActionTests {
 
         #expect(viewModel.hasPendingInvite)
         #expect(viewModel.profileAvatarAsset(for: memberHex) == nil)
+        var noIdentity = window(isPending: true)
+        noIdentity.identities = []
+        viewModel.installConversationWindow(noIdentity)
+        #expect(viewModel.directoryAvatarURL(for: memberHex) == nil)
 
         _ = await viewModel.acceptInvite()
-        var accepted = window(isPending: false)
-        accepted.identities = []
-        viewModel.installConversationWindow(accepted)
+        noIdentity.pendingConfirmation = false
+        viewModel.installConversationWindow(noIdentity)
         #expect(!viewModel.hasPendingInvite)
-        #expect(appState.avatarURL(forAccountIdHex: memberHex) == URL(string: memberAvatarURL))
+        #expect(viewModel.directoryAvatarURL(for: memberHex) == URL(string: memberAvatarURL))
         #expect(viewModel.profileAvatarAsset(for: memberHex) == nil)
         #expect(viewModel.avatarReveal(for: memberHex) == nil)
+        viewModel.applyBlockedAuthors([memberHex])
+        #expect(viewModel.directoryAvatarURL(for: memberHex) == nil)
+        viewModel.applyBlockedAuthors([])
 
-        viewModel.installConversationWindow(window(isPending: false))
+        var projected = window(isPending: false)
+        viewModel.installConversationWindow(projected)
         #expect(viewModel.profileAvatarAsset(for: memberHex) == asset)
+        #expect(viewModel.directoryAvatarURL(for: memberHex) == nil)
+        projected.identities[0].avatarAsset = nil
+        viewModel.installConversationWindow(projected)
+        #expect(viewModel.directoryAvatarURL(for: memberHex) == nil)
     }
 
     @Test func declineAppliesArchivedInactiveGroup() async throws {

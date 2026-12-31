@@ -240,7 +240,8 @@ struct ProfileContentView: View {
     }
 
     private var profilePictureURL: URL? {
-        guard avatarConversation == nil, visibleProfileID != nil else { return nil }
+        guard let hex = visibleProfileID, avatarConversation?.hasProfileAvatarProjection(for: hex) != true,
+              avatarConversation?.fetchesAvatar(for: hex) != false else { return nil }
         return ContentSanitizer.imageURL(effectiveProfile?.picture)
     }
 
@@ -260,7 +261,7 @@ struct ProfileContentView: View {
 
     @ViewBuilder
     private func profileAvatar(maxPixelSize: Int = NativeAvatarImageCache.thumbnailPixelSize) -> some View {
-        if let avatarConversation, let hex = model.hex {
+        if let avatarConversation, let hex = model.hex, avatarConversation.hasProfileAvatarProjection(for: hex) {
             NativeAvatarBubble(seed: hex, title: title, asset: profileAsset, maxPixelSize: maxPixelSize,
                                ownerAccountIdHex: hex, groupIdHex: avatarConversation.group.groupIdHex)
                 .environment(\.requestsAvatars, avatarConversation.fetchesAvatar(for: hex))

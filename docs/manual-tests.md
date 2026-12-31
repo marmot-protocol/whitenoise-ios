@@ -1349,6 +1349,10 @@ byte-array path.
       of an accepted group and a person you follow. Use profile pictures on
       public HTTPS hosts outside the default servers. The pictures load without
       a tap in Chats, the conversation and the corresponding profile.
+- [ ] Choose a group member with a known directory picture who is absent from
+      the loaded messages. Check their picture in Group Info, the @-mention
+      picker and their profile. Set Chat Avatars to Off and confirm a tap on
+      their profile reveals the picture. Restore default settings.
 - [ ] For an uncached picture held by policy, tap the hand badge once. The
       picture appears on the same screen when the download finishes. Revisit
       the accepted chat, then quit and reopen offline. The stored picture

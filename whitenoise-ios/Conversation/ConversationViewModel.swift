@@ -945,6 +945,16 @@ final class ConversationViewModel {
 
     private var requestingAvatars: Set<String> = []
 
+    func hasProfileAvatarProjection(for member: String) -> Bool {
+        (windowHeader != nil && member == headerAvatarOwnerAccountIdHex) || windowIdentities[member] != nil
+    }
+
+    /// A projected placeholder is authoritative. Only unprojected people use the directory.
+    func directoryAvatarURL(for member: String) -> URL? {
+        guard fetchesAvatar(for: member), !hasProfileAvatarProjection(for: member) else { return nil }
+        return appState?.avatarURL(forAccountIdHex: member)
+    }
+
     func profileAvatarAsset(for member: String) -> AvatarAssetFfi? {
         guard showsAvatars, openedAccountRef == appState?.activeAccountRef,
               !timelineStore.isBlockedAuthor(member) else { return nil }

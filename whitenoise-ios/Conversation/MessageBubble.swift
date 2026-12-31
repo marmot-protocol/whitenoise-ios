@@ -2302,7 +2302,9 @@ private struct GroupMessageIdentityLane: View {
     private var title: String { projectedName ?? L10n.string("Unknown user") }
 
     private var avatar: some View {
-        ConversationMemberAvatar(conversation: conversation, memberID: accountIdHex, title: title)
+        NativeAvatarBubble(seed: accountIdHex, title: title, asset: conversation?.profileAvatarAsset(for: accountIdHex),
+                           ownerAccountIdHex: accountIdHex, groupIdHex: conversation?.group.groupIdHex)
+            .environment(\.requestsAvatars, conversation?.fetchesAvatar(for: accountIdHex) == true)
     }
 }
 
