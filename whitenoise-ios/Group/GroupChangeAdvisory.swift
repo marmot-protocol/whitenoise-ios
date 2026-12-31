@@ -64,6 +64,7 @@ enum GroupChangeAdvisoryRetry {
         _ change: () async throws -> Result,
         catchUp: () async throws -> GroupCatchUpOutcomeFfi? = { nil },
         isCurrent: () -> Bool = { true },
+        runtimeGeneration: () -> Int = { 0 },
         consent: (GroupChangeAdvisory) async -> Bool,
         acknowledge: (GroupChangeAdvisory) async throws -> Void
     ) async throws -> Result {
@@ -78,6 +79,7 @@ enum GroupChangeAdvisoryRetry {
                 if advisory == .catchingUp, !didAttemptCatchUp {
                     didAttemptCatchUp = true
                     guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
+                    let catchUpGeneration = runtimeGeneration()
                     let outcome: GroupCatchUpOutcomeFfi?
                     do {
                         outcome = try await catchUp()
@@ -86,7 +88,10 @@ enum GroupChangeAdvisoryRetry {
                     } catch {
                         outcome = nil
                     }
-                    guard !Task.isCancelled, isCurrent(), outcome != .cancelled else {
+                    guard !Task.isCancelled,
+                          isCurrent(),
+                          runtimeGeneration() == catchUpGeneration,
+                          outcome != .cancelled else {
                         throw CancellationError()
                     }
                     if outcome == .caughtUp || outcome == .notBehind {
@@ -109,6 +114,7 @@ enum GroupChangeAdvisoryRetry {
         prompter: GroupChangeAdvisoryPrompter,
         isInvite: Bool = false,
         isCurrent: () -> Bool = { true },
+        runtimeGeneration: () -> Int = { 0 },
         client: () throws -> MarmotClient,
         accountRef: String,
         groupIdHex: String,
@@ -120,6 +126,7 @@ enum GroupChangeAdvisoryRetry {
                 try await client().catchUpGroup(accountRef: accountRef, groupIdHex: groupIdHex, maxWaitMs: nil)
             },
             isCurrent: isCurrent,
+            runtimeGeneration: runtimeGeneration,
             consent: { advisory in
                 await prompter.requestConsent(for: advisory, isInvite: isInvite)
             },

@@ -101,6 +101,24 @@ struct GroupRecoveryModelTests {
         )
         #expect(withMissing.missingOwnMessagesNote != nil)
         #expect(withMissing.showsInConversationBanner)
+
+        let retryingHealed = SiblingChatRecoveryPresentation.content(
+            status: siblingStatus(.healed, confirmedMissingOwnMessageIds: [hex("99")]),
+            isRequesting: true,
+            error: nil
+        )
+        #expect(retryingHealed?.isInProgress == true)
+        #expect(retryingHealed?.tone == .inProgress)
+        #expect(retryingHealed?.title != withMissing.title)
+        #expect(retryingHealed?.missingOwnMessagesNote == withMissing.missingOwnMessagesNote)
+
+        let failedWithMissing = SiblingChatRecoveryPresentation.content(
+            status: siblingStatus(.healed, confirmedMissingOwnMessageIds: [hex("99")]),
+            isRequesting: false,
+            error: DeviceGroupRefusal(reason: "device_group_busy").message
+        )
+        #expect(failedWithMissing?.isError == true)
+        #expect(failedWithMissing?.missingOwnMessagesNote == withMissing.missingOwnMessagesNote)
     }
 
     @Test func siblingRepairVisibilityRequiresOrdinaryChatAndLinkableAccount() {
@@ -241,6 +259,46 @@ struct GroupRecoveryModelTests {
             await staleRefresh.value
 
             #expect(model.status?.siblingRecovery?.state == .probing)
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func aLateSiblingRepairResponseCannotOverwriteANewerOverlappingRefresh() async throws {
+        try await withTestClient { client in
+            let appState = readyAppState(client: client)
+            let mdk = SiblingResyncStub(groupID: groupID)
+            let model = GroupRecoveryModel(calls: mdk.calls)
+            let checkpoint = AsyncTestCheckpoint()
+            let offer = GroupRejoinInvitationFfi(
+                welcomeIdHex: hex("77"),
+                welcomerAccountIdHex: hex("88"),
+                epoch: 5,
+                localStateToken: "tok-1"
+            )
+            let awaitingStatus = GroupRecoveryStatusFfi(
+                groupIdHex: groupID, automaticRecoveryFailed: false, pendingReinvites: 0,
+                failedReinvites: 0, rejoinInvitations: [offer], historyMayBeIncomplete: false,
+                historyNoticeIds: [], siblingRecovery: siblingStatus(.awaitingConfirmation)
+            )
+            mdk.onStatus = { awaitingStatus }
+            mdk.onResync = {
+                await checkpoint.pause()
+                return GroupRecoveryStatusFfi(
+                    groupIdHex: self.groupID, automaticRecoveryFailed: false, pendingReinvites: 0,
+                    failedReinvites: 0, rejoinInvitations: [], historyMayBeIncomplete: false,
+                    historyNoticeIds: [], siblingRecovery: self.siblingStatus(.probing)
+                )
+            }
+
+            let repairTask = Task { await model.requestSiblingResync(using: appState, groupID: groupID) }
+            await checkpoint.waitUntilPaused()
+            await model.refresh(using: appState, groupID: groupID)
+            #expect(model.status?.siblingRecovery?.state == .awaitingConfirmation)
+            await checkpoint.release()
+            #expect(await repairTask.value)
+
+            #expect(model.status?.siblingRecovery?.state == .awaitingConfirmation)
+            #expect(model.status?.rejoinInvitations == [offer])
         }
     }
 

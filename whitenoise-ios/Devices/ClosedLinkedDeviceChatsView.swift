@@ -178,7 +178,7 @@ struct ClosedLinkedDeviceChatsView: View {
               let accountRef = appState.activeAccountRef else { return }
         enablingGroupId = row.groupIdHex
         errorMessage = nil
-        let generation = appState.runtimeGeneration
+        var generation = appState.runtimeGeneration
         defer { enablingGroupId = nil }
         do {
             appState.present(.warning(
@@ -187,11 +187,12 @@ struct ClosedLinkedDeviceChatsView: View {
             ))
             let result = try await GroupChangeAdvisoryRetry.perform(
                 prompter: advisoryPrompter,
-                isCurrent: {
-                    appState.activeAccountRef == accountRef
-                        && appState.runtimeGeneration == generation
+                isCurrent: { appState.activeAccountRef == accountRef },
+                runtimeGeneration: { appState.runtimeGeneration },
+                client: {
+                    generation = appState.runtimeGeneration
+                    return try appState.currentMarmotClient()
                 },
-                client: { try appState.currentMarmotClient() },
                 accountRef: accountRef,
                 groupIdHex: row.groupIdHex
             ) { client in

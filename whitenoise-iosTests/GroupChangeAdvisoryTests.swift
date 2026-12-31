@@ -293,6 +293,130 @@ struct GroupChangeAdvisoryTests {
         #expect(catchUpCalls == 0)
     }
 
+    @Test func runtimeTeardownThrowingDuringCatchUpNeverPrompts() async {
+        var generation = 1
+        var asked = 0
+        await #expect(throws: CancellationError.self) {
+            try await GroupChangeAdvisoryRetry.perform({
+                throw MarmotKitError.GroupCatchingUp(groupIdHex: group)
+            }, catchUp: {
+                generation = 2
+                throw MarmotKitError.StorageClosed(details: "closed")
+            }, runtimeGeneration: {
+                generation
+            }, consent: { _ in
+                asked += 1
+                return true
+            }, acknowledge: { _ in })
+        }
+        #expect(asked == 0)
+    }
+
+    @Test func runtimeRestartWhileConsentIsPendingStillAcknowledgesAndRetries() async throws {
+        var generation = 1
+        var attempts = 0
+        var acknowledged = 0
+        let result = try await GroupChangeAdvisoryRetry.perform({
+            attempts += 1
+            if attempts == 1 { throw MarmotKitError.GroupCatchingUp(groupIdHex: group) }
+            return "published"
+        }, catchUp: {
+            .stillBehind
+        }, runtimeGeneration: {
+            generation
+        }, consent: { _ in
+            generation = 2
+            return true
+        }, acknowledge: { _ in
+            acknowledged += 1
+        })
+
+        #expect(result == "published")
+        #expect(attempts == 2)
+        #expect(acknowledged == 1)
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func addToGroupInviteRunsCatchUpBeforePromptingAndAbortsOnTeardown() async throws {
+        try await withTestClient { client in
+            let primary = accountSummary("primary", byte: "a1")
+            let appState = AppState.test(
+                client: client,
+                runtimeClientFactory: { _, _, _, _ in client },
+                runtimeStarter: { _ in },
+                runtimeCloser: { _ in }
+            )
+            appState.setPhase(.onboarding)
+            appState.accountStore.accounts = [primary]
+            appState.activeAccountRef = primary.label
+            let prompter = GroupChangeAdvisoryPrompter()
+            let summary = SendSummaryFfi(published: 1, messageIds: [hex("11")])
+            let groupRecord = whitenoise_iosTests.group(name: "Group", id: group)
+            let inviteResult = GroupInviteResultFfi(
+                invite: InviteMembersResultFfi(
+                    summary: summary,
+                    memberOutcomes: []
+                ),
+                details: GroupDetailsFfi(group: groupRecord, members: []),
+                managementState: managementState(isSelfAdmin: true, isLastAdmin: false)
+            )
+            var inviteAttempts = 0
+            var catchUpCalls = 0
+            let calls = AddToGroupInviteCalls(
+                canInvite: { _, _, _ in true },
+                invite: { _, _, _, _, _ in
+                    inviteAttempts += 1
+                    if inviteAttempts == 1 { throw MarmotKitError.GroupCatchingUp(groupIdHex: self.group) }
+                    return inviteResult
+                },
+                catchUp: { _, _, _ in
+                    catchUpCalls += 1
+                    return .caughtUp
+                }
+            )
+
+            let result = try await AddToGroupInviteCalls.perform(
+                accountRef: primary.label,
+                groupIdHex: group,
+                contactNpub: "npub1contact",
+                role: .member,
+                prompter: prompter,
+                using: appState,
+                calls: calls
+            )
+            #expect(result == summary)
+            #expect(inviteAttempts == 2)
+            #expect(catchUpCalls == 1)
+            #expect(prompter.prompt == nil)
+
+            let initialGeneration = appState.runtimeGeneration
+            let teardownCalls = AddToGroupInviteCalls(
+                canInvite: { _, _, _ in true },
+                invite: { _, _, _, _, _ in throw MarmotKitError.GroupCatchingUp(groupIdHex: self.group) },
+                catchUp: { state, _, _ in
+                    await state.runtimeLifecycle.startRuntimeSuspension().value
+                    await state.runtimeLifecycle.startForegroundActivation().value
+                    state.accountStore.accounts = [primary]
+                    state.activeAccountRef = primary.label
+                    throw MarmotKitError.StorageClosed(details: "closed")
+                }
+            )
+            await #expect(throws: CancellationError.self) {
+                _ = try await AddToGroupInviteCalls.perform(
+                    accountRef: primary.label,
+                    groupIdHex: group,
+                    contactNpub: "npub1contact",
+                    role: .member,
+                    prompter: prompter,
+                    using: appState,
+                    calls: teardownCalls
+                )
+            }
+            #expect(appState.runtimeGeneration > initialGeneration)
+            #expect(prompter.prompt == nil)
+        }
+    }
+
     private func shownPrompt(_ prompter: GroupChangeAdvisoryPrompter) async throws -> GroupChangeAdvisoryPrompter.Prompt {
         for _ in 0..<1_000 {
             if let prompt = prompter.prompt { return prompt }

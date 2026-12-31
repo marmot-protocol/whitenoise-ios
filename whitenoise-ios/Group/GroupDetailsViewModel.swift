@@ -1074,15 +1074,14 @@ final class GroupDetailsViewModel {
         return try await GroupChangeAdvisoryRetry.perform(
             change,
             catchUp: {
-                let catchUpGeneration = appState.runtimeGeneration
-                let outcome = try await appState.currentMarmotClient().catchUpGroup(
+                try await appState.currentMarmotClient().catchUpGroup(
                     accountRef: accountRef,
                     groupIdHex: groupIdHex,
                     maxWaitMs: nil
                 )
-                return appState.runtimeGeneration == catchUpGeneration ? outcome : .cancelled
             },
             isCurrent: isCurrent,
+            runtimeGeneration: { appState.runtimeGeneration },
             consent: { advisory in
                 await self.advisoryPrompter.requestConsent(for: advisory, isInvite: isInvite)
             },

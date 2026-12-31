@@ -223,11 +223,10 @@ nonisolated struct AddToGroupInviteCalls: Sendable {
                 ).invite.requireSummary()
             },
             catchUp: {
-                let catchUpGeneration = appState.runtimeGeneration
-                let outcome = try await calls.catchUp(appState, accountRef, groupIdHex)
-                return appState.runtimeGeneration == catchUpGeneration ? outcome : .cancelled
+                try await calls.catchUp(appState, accountRef, groupIdHex)
             },
             isCurrent: { appState.activeAccountRef == accountRef },
+            runtimeGeneration: { appState.runtimeGeneration },
             consent: { advisory in
                 await prompter.requestConsent(for: advisory, isInvite: true)
             },

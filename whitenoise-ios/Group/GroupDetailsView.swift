@@ -59,6 +59,7 @@ struct GroupDetailsView: View {
     @State private var contactIdentity = ProfileAddressVerificationModel()
     @State private var confirmsSiblingRepair = false
     @State private var rejoinSelection: GroupRejoinSelection?
+    @State private var recoveryRoute: RuntimeEventRouter.GroupRecoveryUpdate?
 
     private var isAdmin: Bool {
         viewModel.canEditGroup && !viewModel.isGroupDisbandingOrDisbanded
@@ -291,6 +292,24 @@ struct GroupDetailsView: View {
         .onDisappear {
             model.advisoryPrompter.cancelPending()
             model.cancelSharedMediaLoad()
+            if appState.runtimeEvents.groupDetailsRecoveryRoute?.id == recoveryRoute?.id {
+                appState.runtimeEvents.groupDetailsRecoveryRoute = nil
+            }
+        }
+        .onAppear {
+            updateRecoveryRoute()
+        }
+        .onChange(of: appState.activeAccount?.accountIdHex) { _, _ in
+            updateRecoveryRoute()
+        }
+        .onChange(of: viewModel.group.groupIdHex) { _, _ in
+            updateRecoveryRoute()
+        }
+        .task(id: appState.runtimeEvents.groupRecoveryUpdate) {
+            guard let update = appState.runtimeEvents.groupRecoveryUpdate,
+                  update.groupID == viewModel.group.groupIdHex,
+                  update.accountID == appState.activeAccount?.accountIdHex else { return }
+            await viewModel.handleGroupStateUpdated(using: appState)
         }
         .fullScreenCover(item: $sharedMediaGallery) { gallery in
             MessageMediaFullscreenGalleryView(
@@ -985,6 +1004,22 @@ struct GroupDetailsView: View {
         }
     }
 
+    private func updateRecoveryRoute() {
+        guard let accountID = appState.activeAccount?.accountIdHex else {
+            if appState.runtimeEvents.groupDetailsRecoveryRoute?.id == recoveryRoute?.id {
+                appState.runtimeEvents.groupDetailsRecoveryRoute = nil
+            }
+            recoveryRoute = nil
+            return
+        }
+        let route = RuntimeEventRouter.GroupRecoveryUpdate(
+            accountID: accountID,
+            groupID: viewModel.group.groupIdHex
+        )
+        recoveryRoute = route
+        appState.runtimeEvents.groupDetailsRecoveryRoute = route
+    }
+
     private var canOfferSiblingRepair: Bool {
         SiblingChatRecoveryPresentation.canOfferRepair(
             group: viewModel.group,
@@ -1013,7 +1048,7 @@ struct GroupDetailsView: View {
                 )
                 .padding(.vertical, 2)
             }
-            if siblingStatus?.state == .awaitingConfirmation {
+            if siblingStatus.map(SiblingChatRecoveryPresentation.display(for:))?.leadsToRejoinConfirmation == true {
                 ForEach(rejoinOffers, id: \.welcomeIdHex) { offer in
                     Button {
                         rejoinSelection = GroupRejoinSelection.make(for: offer, using: appState)

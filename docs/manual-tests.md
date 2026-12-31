@@ -495,11 +495,20 @@ microphone on a Mac without one.
       is back online (mdk#2562).
 - [ ] Make a group change while the group is catching up (for example, admin
       device offline while two other admins change the group, then reconnect
-      and immediately rename). The "This chat may be out of date" alert appears
-      over whichever screen made the change (Group Info, Edit, Add Members,
-      Disappearing Messages, or a member's profile). Wait changes nothing and
-      shows an inline note without an error toast; Continue anyway publishes.
-      An invite uses the stronger invitation warning.
+      and immediately rename). MDK first tries a short single-chat catch-up
+      (`catchUpGroup`) and publishes automatically when it catches up. When the
+      chat is still behind after the budget (for example, with the group's
+      relay still unreachable), the "This chat may be out of date" alert
+      appears over whichever screen made the change (Group Info, Edit, Add
+      Members, Disappearing Messages, or a member's profile). Wait changes
+      nothing and shows an inline note without an error toast; Continue anyway
+      publishes. An invite uses the stronger invitation warning.
+- [ ] With two linked devices on the same profile, open a stuck or diverged
+      chat's Group/Chat Info on the affected device while keeping White Noise
+      open on the healthy device, tap **Repair from Another Device**, and
+      confirm. Progress updates live while staying on Info (and in the
+      conversation recovery banner), leads to **Review Rejoin Invitation** when
+      confirmation is required, and keeps existing message history.
 - [ ] Block one group relay right after a group change, wait two minutes, then
       make another change. "Last group change not delivered" appears; Continue
       anyway publishes the change.

@@ -3028,7 +3028,7 @@ final class ConversationViewModel {
         isEnablingAccountDevices = true
         defer { isEnablingAccountDevices = false }
         let groupIdHex = group.groupIdHex
-        let generation = appState.runtimeGeneration
+        var generation = appState.runtimeGeneration
         do {
             appState.present(.warning(
                 L10n.string("Turning on linked devices…"),
@@ -3039,9 +3039,12 @@ final class ConversationViewModel {
                 isCurrent: { [weak self] in
                     appState.activeAccountRef == accountRef
                         && self?.group.groupIdHex == groupIdHex
-                        && appState.runtimeGeneration == generation
                 },
-                client: { try appState.currentMarmotClient() },
+                runtimeGeneration: { appState.runtimeGeneration },
+                client: {
+                    generation = appState.runtimeGeneration
+                    return try appState.currentMarmotClient()
+                },
                 accountRef: accountRef,
                 groupIdHex: groupIdHex
             ) { client in
@@ -3385,6 +3388,8 @@ final class ConversationViewModel {
         } catch let declined as GroupChangeAdvisoryDeclined {
             // Leaving the invite bar cancels the change; only a chosen Wait warns.
             if !Task.isCancelled { appState.present(.warning(declined.advisory.declinedMessage)) }
+            return nil
+        } catch is CancellationError {
             return nil
         } catch {
             Haptics.error()

@@ -45,6 +45,8 @@ final class RuntimeEventRouter {
     let pollVotesInvalidation = PollVotesInvalidation()
     // Review is a separate destination; timeline visibility ends when it is pushed.
     @ObservationIgnored var moderationProjectionRoute: GroupRecoveryUpdate?
+    // Chat/Group Info is also pushed over the conversation, ending timeline visibility.
+    @ObservationIgnored var groupDetailsRecoveryRoute: GroupRecoveryUpdate?
     @ObservationIgnored private(set) var refusedIntentAnnouncements = RefusedIntentAnnouncements()
     @ObservationIgnored private var checkedRetainedUndeliveredChanges = false
 
@@ -144,7 +146,9 @@ final class RuntimeEventRouter {
         }
         if case .groupStateUpdated(let accountID, let accountLabel, let groupID) = event {
             host.contactsMayHaveChanged()
-            if host.activeAccount?.accountIdHex == accountID, host.visibleChat?.groupIdHex == groupID {
+            if host.activeAccount?.accountIdHex == accountID,
+               host.visibleChat?.groupIdHex == groupID
+                || (groupDetailsRecoveryRoute?.accountID == accountID && groupDetailsRecoveryRoute?.groupID == groupID) {
                 groupRecoveryUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
             }
             host.rescheduleRetentionSweep()
@@ -172,7 +176,9 @@ final class RuntimeEventRouter {
         }
         // The open chat offers the repair in its recovery area.
         if case .groupEvent(let accountID, _, let groupID, .groupHydrationQuarantined) = event,
-           host.activeAccount?.accountIdHex == accountID, host.visibleChat?.groupIdHex == groupID {
+           host.activeAccount?.accountIdHex == accountID,
+           host.visibleChat?.groupIdHex == groupID
+            || (groupDetailsRecoveryRoute?.accountID == accountID && groupDetailsRecoveryRoute?.groupID == groupID) {
             groupRecoveryUpdate = GroupRecoveryUpdate(accountID: accountID, groupID: groupID)
         }
         host.updateAccountStores(for: event)

@@ -13,12 +13,10 @@ nonisolated struct InviteDeclineCalls: Sendable {
 
     static let live = InviteDeclineCalls(
         selfDemote: { appState, prompter, accountRef, groupIdHex in
-            let generation = appState.runtimeGeneration
-            return try await GroupChangeAdvisoryRetry.perform(
+            try await GroupChangeAdvisoryRetry.perform(
                 prompter: prompter,
-                isCurrent: {
-                    appState.activeAccountRef == accountRef && appState.runtimeGeneration == generation
-                },
+                isCurrent: { appState.activeAccountRef == accountRef },
+                runtimeGeneration: { appState.runtimeGeneration },
                 client: {
                     try appState.currentMarmotClient()
                 },

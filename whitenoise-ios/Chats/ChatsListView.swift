@@ -2456,7 +2456,8 @@ struct ChatsListView: View {
         }, selfDemote: {
             _ = try await GroupChangeAdvisoryRetry.perform(
                 prompter: leaveAdvisoryPrompter,
-                isCurrent: { leaveContextIsCurrent(liveContext) },
+                isCurrent: { appState.activeAccountRef == accountRef },
+                runtimeGeneration: { appState.runtimeGeneration },
                 client: {
                     liveContext = .init(accountRef: accountRef, runtimeGeneration: appState.runtimeGeneration)
                     return try appState.currentMarmotClient()

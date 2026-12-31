@@ -57,6 +57,55 @@ nonisolated enum SiblingChatRecoveryPresentation {
         }
     }
 
+    struct Content: Equatable, Sendable {
+        let title: String
+        let message: String
+        let missingOwnMessagesNote: String?
+        let isError: Bool
+        let tone: Tone
+
+        var isInProgress: Bool { !isError && tone == .inProgress }
+    }
+
+    /// Resolves what the recovery banner/section shows from live status, an
+    /// active request and a failed start. In-flight requests take precedence
+    /// over a prior terminal result, and missing-message warnings stay visible
+    /// regardless of errors or retries.
+    static func content(
+        status: SiblingChatRecoveryStatusFfi?,
+        isRequesting: Bool,
+        error: String?
+    ) -> Content? {
+        let display = status.map(Self.display(for:))
+        let missingNote = display?.missingOwnMessagesNote
+        if isRequesting {
+            return Content(
+                title: L10n.string("Checking your other devices…"),
+                message: L10n.string("Asking your other linked devices for a working copy of this chat. Keep White Noise open on one where the chat works."),
+                missingOwnMessagesNote: missingNote,
+                isError: false,
+                tone: .inProgress
+            )
+        }
+        if let error {
+            return Content(
+                title: L10n.string("Couldn’t start chat repair"),
+                message: error,
+                missingOwnMessagesNote: missingNote,
+                isError: true,
+                tone: .warning
+            )
+        }
+        guard let display else { return nil }
+        return Content(
+            title: display.title,
+            message: display.message,
+            missingOwnMessagesNote: missingNote,
+            isError: false,
+            tone: display.tone
+        )
+    }
+
     static var actionTitle: String { L10n.string("Repair from Another Device") }
     static var confirmationTitle: String { L10n.string("Repair from Another Device?") }
     static var confirmationMessage: String {
@@ -312,21 +361,28 @@ final class GroupRecoveryModel {
             runtimeGeneration = appState.runtimeGeneration
         }
         let context = generation
+        let ticket = UUID()
         isRequestingSiblingResync = true
         siblingResyncError = nil
-        readTicket = UUID()
+        readTicket = ticket
         defer { if generation == context { isRequestingSiblingResync = false } }
         do {
             let lease = try appState.runtimeLifecycle.beginForegroundRuntimeMutation()
             defer { appState.runtimeLifecycle.endForegroundRuntimeMutation(lease) }
             let next = try await calls.requestSiblingResync(lease.client, account, groupID)
             guard !Task.isCancelled, generation == context, matches(appState) else { return false }
-            readTicket = UUID()
             guard next.groupIdHex == groupID else { return false }
-            status = next
-            errorMessage = nil
             showedSiblingRepairThisSession = true
-            return true
+            if readTicket == ticket {
+                readTicket = UUID()
+                status = next
+                errorMessage = nil
+                return true
+            }
+            // A refresh overlapped while this request was suspended; re-read
+            // authoritatively instead of letting the earlier response win.
+            await refresh(using: appState, groupID: groupID)
+            return !Task.isCancelled && generation == context && matches(appState)
         } catch {
             guard !Task.isCancelled, generation == context, matches(appState) else { return false }
             siblingResyncError = SiblingChatRecoveryPresentation.errorMessage(for: error)

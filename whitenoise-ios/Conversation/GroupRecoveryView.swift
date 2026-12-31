@@ -196,59 +196,46 @@ struct SiblingChatRecoveryStatusContent: View {
     let error: String?
 
     var body: some View {
-        let display = status.map(SiblingChatRecoveryPresentation.display(for:))
-        HStack(alignment: .top, spacing: 10) {
-            leadingIcon(display: display)
-            VStack(alignment: .leading, spacing: 4) {
-                if let error {
-                    Text(L10n.string("Couldn’t start chat repair"))
+        if let content = SiblingChatRecoveryPresentation.content(
+            status: status,
+            isRequesting: isRequesting,
+            error: error
+        ) {
+            HStack(alignment: .top, spacing: 10) {
+                leadingIcon(content: content)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(content.title)
                         .font(.subheadline.weight(.semibold))
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(error)
+                    Text(content.message)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                } else if let display {
-                    Text(display.title)
-                        .font(.subheadline.weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(display.message)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let note = display.missingOwnMessagesNote {
+                    if let note = content.missingOwnMessagesNote {
                         Text(note)
                             .font(.footnote)
                             .foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                } else if isRequesting {
-                    Text(L10n.string("Checking your other devices…"))
-                        .font(.subheadline.weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(L10n.string("Asking your other linked devices for a working copy of this chat. Keep White Noise open on one where the chat works."))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .accessibilityElement(children: .combine)
         }
-        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
-    private func leadingIcon(display: SiblingChatRecoveryPresentation.Display?) -> some View {
-        if error != nil {
+    private func leadingIcon(content: SiblingChatRecoveryPresentation.Content) -> some View {
+        if content.isError {
             Image(systemName: "exclamationmark.triangle")
                 .foregroundStyle(.orange)
                 .accessibilityHidden(true)
-        } else if isRequesting || display?.isInProgress == true {
+        } else if content.isInProgress {
             ProgressView()
                 .controlSize(.small)
                 .padding(.top, 2)
                 .accessibilityHidden(true)
-        } else if let display {
-            switch display.tone {
+        } else {
+            switch content.tone {
             case .success:
                 Image(systemName: "checkmark.circle")
                     .foregroundStyle(.green)
