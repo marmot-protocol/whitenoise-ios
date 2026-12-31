@@ -1,19 +1,82 @@
 import SwiftUI
 import MarmotKit
 
+struct GroupRejoinSelection: Identifiable {
+    let id = UUID()
+    let offer: GroupRejoinInvitationFfi
+    let authorName: String
+    let authorIdentity: String
+
+    @MainActor
+    static func make(for offer: GroupRejoinInvitationFfi, using appState: AppState) -> Self {
+        Self(
+            offer: offer,
+            authorName: appState.displayName(forAccountIdHex: offer.welcomerAccountIdHex),
+            authorIdentity: (try? appState.currentMarmotClient())?.npub(accountIdHex: offer.welcomerAccountIdHex)
+                ?? offer.welcomerAccountIdHex
+        )
+    }
+}
+
+extension View {
+    func groupRejoinInvitationSheet(
+        selection: Binding<GroupRejoinSelection?>,
+        model: GroupRecoveryModel,
+        appState: AppState,
+        onRejoined: @escaping () async -> Void
+    ) -> some View {
+        self
+            .onChange(of: appState.activeAccountRef) { selection.wrappedValue = nil }
+            .onChange(of: appState.runtimeGeneration) { selection.wrappedValue = nil }
+            .sheet(item: selection) { selected in
+                NavigationStack {
+                    Form {
+                        Section("Invited by") {
+                            Text(selected.authorName)
+                            Text(selected.authorIdentity)
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
+                        }
+                        Section {
+                            Text("Rejoining replaces this device’s current group state with the invited copy. Your saved message history is kept.")
+                            Text("Only rejoin if you trust this invitation. A newer group version alone does not make it trustworthy.")
+                        }
+                        Section {
+                            Button("Rejoin Group") {
+                                Task {
+                                    let succeeded = await model.decide(selected.offer, confirm: true, using: appState)
+                                    selection.wrappedValue = nil
+                                    if succeeded { await onRejoined() }
+                                }
+                            }
+                            Button("Decline Invitation", role: .destructive) {
+                                Task {
+                                    _ = await model.decide(selected.offer, confirm: false, using: appState)
+                                    selection.wrappedValue = nil
+                                }
+                            }
+                        }
+                        .disabled(model.isBusy)
+                    }
+                    .navigationTitle("Rejoin Group?")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { selection.wrappedValue = nil }.disabled(model.isBusy)
+                        }
+                    }
+                    .interactiveDismissDisabled(model.isBusy)
+                }
+                .appAppearance()
+            }
+    }
+}
+
 struct GroupRecoveryView: View {
     @Environment(AppState.self) private var appState
     let model: GroupRecoveryModel
     let groupID: String
     let onRejoined: () async -> Void
-    @State private var selection: RejoinSelection?
-
-    private struct RejoinSelection: Identifiable {
-        let id = UUID()
-        let offer: GroupRejoinInvitationFfi
-        let authorName: String
-        let authorIdentity: String
-    }
+    @State private var selection: GroupRejoinSelection?
 
     var body: some View {
         let peerAlerts = appState.peerPqKeyAlerts.alerts(forGroupIdHex: groupID)
@@ -68,6 +131,13 @@ struct GroupRecoveryView: View {
                     Task { await model.dismissRefusal(using: appState, groupID: groupID) }
                 }
             }
+            if model.showsSiblingRecoveryBanner {
+                SiblingChatRecoveryBanner(
+                    status: model.status?.siblingRecovery,
+                    isRequesting: model.isRequestingSiblingResync,
+                    error: model.siblingResyncError
+                )
+            }
             if let status = model.status {
                 if status.historyMayBeIncomplete, !status.historyNoticeIds.isEmpty {
                     HistoryNoticeBanner(
@@ -96,12 +166,7 @@ struct GroupRecoveryView: View {
                 }
                 ForEach(status.rejoinInvitations, id: \.welcomeIdHex) { offer in
                     Button {
-                        selection = RejoinSelection(
-                            offer: offer,
-                            authorName: appState.displayName(forAccountIdHex: offer.welcomerAccountIdHex),
-                            authorIdentity: (try? appState.currentMarmotClient())?.npub(accountIdHex: offer.welcomerAccountIdHex)
-                                ?? offer.welcomerAccountIdHex
-                        )
+                        selection = GroupRejoinSelection.make(for: offer, using: appState)
                     } label: {
                         Label("Review Rejoin Invitation", systemImage: "arrow.triangle.2.circlepath")
                     }
@@ -115,48 +180,107 @@ struct GroupRecoveryView: View {
         .font(.callout)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(showsContent ? 12 : 0)
-        .onChange(of: appState.activeAccountRef) { selection = nil }
-        .onChange(of: appState.runtimeGeneration) { selection = nil }
-        .sheet(item: $selection) { selected in
-            NavigationStack {
-                Form {
-                    Section("Invited by") {
-                        Text(selected.authorName)
-                        Text(selected.authorIdentity)
-                            .font(.caption.monospaced())
-                            .textSelection(.enabled)
+        .groupRejoinInvitationSheet(
+            selection: $selection,
+            model: model,
+            appState: appState,
+            onRejoined: onRejoined
+        )
+    }
+}
+
+/// Progress or result of repairing this chat from another linked device.
+struct SiblingChatRecoveryStatusContent: View {
+    let status: SiblingChatRecoveryStatusFfi?
+    let isRequesting: Bool
+    let error: String?
+
+    var body: some View {
+        let display = status.map(SiblingChatRecoveryPresentation.display(for:))
+        HStack(alignment: .top, spacing: 10) {
+            leadingIcon(display: display)
+            VStack(alignment: .leading, spacing: 4) {
+                if let error {
+                    Text(L10n.string("Couldn’t start chat repair"))
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if let display {
+                    Text(display.title)
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(display.message)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let note = display.missingOwnMessagesNote {
+                        Text(note)
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    Section {
-                        Text("Rejoining replaces this device’s current group state with the invited copy. Your saved message history is kept.")
-                        Text("Only rejoin if you trust this invitation. A newer group version alone does not make it trustworthy.")
-                    }
-                    Section {
-                        Button("Rejoin Group") {
-                            Task {
-                                let succeeded = await model.decide(selected.offer, confirm: true, using: appState)
-                                selection = nil
-                                if succeeded { await onRejoined() }
-                            }
-                        }
-                        Button("Decline Invitation", role: .destructive) {
-                            Task {
-                                _ = await model.decide(selected.offer, confirm: false, using: appState)
-                                selection = nil
-                            }
-                        }
-                    }
-                    .disabled(model.isBusy)
+                } else if isRequesting {
+                    Text(L10n.string("Checking your other devices…"))
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(L10n.string("Asking your other linked devices for a working copy of this chat. Keep White Noise open on one where the chat works."))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .navigationTitle("Rejoin Group?")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { selection = nil }.disabled(model.isBusy)
-                    }
-                }
-                .interactiveDismissDisabled(model.isBusy)
             }
-            .appAppearance()
         }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func leadingIcon(display: SiblingChatRecoveryPresentation.Display?) -> some View {
+        if error != nil {
+            Image(systemName: "exclamationmark.triangle")
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+        } else if isRequesting || display?.isInProgress == true {
+            ProgressView()
+                .controlSize(.small)
+                .padding(.top, 2)
+                .accessibilityHidden(true)
+        } else if let display {
+            switch display.tone {
+            case .success:
+                Image(systemName: "checkmark.circle")
+                    .foregroundStyle(.green)
+                    .accessibilityHidden(true)
+            case .neutral:
+                Image(systemName: "checkmark.circle")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            case .warning:
+                Image(systemName: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                    .accessibilityHidden(true)
+            case .inProgress:
+                ProgressView()
+                    .controlSize(.small)
+                    .padding(.top, 2)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+struct SiblingChatRecoveryBanner: View {
+    let status: SiblingChatRecoveryStatusFfi?
+    let isRequesting: Bool
+    let error: String?
+
+    var body: some View {
+        SiblingChatRecoveryStatusContent(status: status, isRequesting: isRequesting, error: error)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12, style: .continuous))
     }
 }
 

@@ -19,7 +19,11 @@ struct DeviceLinkPresentationTests {
     }
 
     @Test func refusalsAreWordedForPeopleNotAsTheirReasonCode() {
-        let reasons = ["device_group_busy", "too_many_devices", "this_device", "something_new"]
+        let reasons = [
+            "device_group_busy", "too_many_devices", "this_device",
+            "not_trusted_device_group", "device_group_forbidden", "sender_not_tagged",
+            "something_new"
+        ]
         for reason in reasons {
             let message = DeviceGroupRefusal(reason: reason).message
             #expect(!message.isEmpty)

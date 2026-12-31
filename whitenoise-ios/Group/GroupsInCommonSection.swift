@@ -151,6 +151,26 @@ nonisolated struct AddToGroupInviteCalls: Sendable {
     var invite: @MainActor (
         AppState, _ accountRef: String, _ groupIdHex: String, _ memberRef: String, _ initialAdminRefs: [String]
     ) async throws -> GroupInviteResultFfi
+    var catchUp: @MainActor (AppState, _ accountRef: String, _ groupIdHex: String) async throws -> GroupCatchUpOutcomeFfi
+
+    init(
+        canInvite: @escaping @MainActor (AppState, _ accountRef: String, _ groupIdHex: String) async throws -> Bool,
+        invite: @escaping @MainActor (
+            AppState, _ accountRef: String, _ groupIdHex: String, _ memberRef: String, _ initialAdminRefs: [String]
+        ) async throws -> GroupInviteResultFfi,
+        catchUp: @escaping @MainActor (AppState, _ accountRef: String, _ groupIdHex: String) async throws -> GroupCatchUpOutcomeFfi = {
+            appState, accountRef, groupIdHex in
+            try await appState.currentMarmotClient().catchUpGroup(
+                accountRef: accountRef,
+                groupIdHex: groupIdHex,
+                maxWaitMs: nil
+            )
+        }
+    ) {
+        self.canInvite = canInvite
+        self.invite = invite
+        self.catchUp = catchUp
+    }
 
     static let live = AddToGroupInviteCalls(
         canInvite: { appState, accountRef, groupIdHex in
@@ -202,6 +222,12 @@ nonisolated struct AddToGroupInviteCalls: Sendable {
                     initialAdminRefs
                 ).invite.requireSummary()
             },
+            catchUp: {
+                let catchUpGeneration = appState.runtimeGeneration
+                let outcome = try await calls.catchUp(appState, accountRef, groupIdHex)
+                return appState.runtimeGeneration == catchUpGeneration ? outcome : .cancelled
+            },
+            isCurrent: { appState.activeAccountRef == accountRef },
             consent: { advisory in
                 await prompter.requestConsent(for: advisory, isInvite: true)
             },
@@ -428,7 +454,8 @@ struct AddToGroupSheet: View {
             appState.present(.success(L10n.string("Added to group"), message: group.title))
             dismiss()
         } catch {
-            guard isCurrent(accountRef: accountRef, runtimeGeneration: runtimeGeneration) else { return }
+            guard isCurrent(accountRef: accountRef, runtimeGeneration: runtimeGeneration),
+                  !(error is CancellationError) else { return }
             if error is GroupChangeAdvisoryDeclined {
                 self.error = UserFacingError.message(for: error)
                 return

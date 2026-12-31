@@ -57,6 +57,8 @@ struct GroupDetailsView: View {
     @State private var blockedUsers = BlockedUsersModel()
     @State private var blockReload = 0
     @State private var contactIdentity = ProfileAddressVerificationModel()
+    @State private var confirmsSiblingRepair = false
+    @State private var rejoinSelection: GroupRejoinSelection?
 
     private var isAdmin: Bool {
         viewModel.canEditGroup && !viewModel.isGroupDisbandingOrDisbanded
@@ -127,6 +129,9 @@ struct GroupDetailsView: View {
                     }
                 )
                 relaysSection
+            }
+            if shouldShowSiblingRecoverySection {
+                siblingRecoverySection
             }
             if viewModel.moderation.canModerateReports {
                 Section {
@@ -324,6 +329,7 @@ struct GroupDetailsView: View {
             await model.refreshVisibleDebugState(using: appState)
         }
         .task(id: "\(viewModel.group.groupIdHex)/\(appState.activeAccountRef ?? "")/\(appState.runtimeGeneration)") {
+            await viewModel.recovery.refresh(using: appState, groupID: viewModel.group.groupIdHex)
             if openAddMembersOnAppear, !didOpenRequestedAddMembers, isAdmin, !isDirectMessage {
                 didOpenRequestedAddMembers = true
                 model.showAddMembers = true
@@ -360,6 +366,29 @@ struct GroupDetailsView: View {
         } message: {
             Text("Linked devices will turn on automatically soon, or you can turn them on right now. This can’t be turned off.")
         }
+        .alert(SiblingChatRecoveryPresentation.confirmationTitle, isPresented: $confirmsSiblingRepair) {
+            Button(L10n.string("Repair")) {
+                Task {
+                    _ = await viewModel.recovery.requestSiblingResync(
+                        using: appState,
+                        groupID: viewModel.group.groupIdHex
+                    )
+                }
+            }
+            Button(L10n.string("Cancel"), role: .cancel) {}
+        } message: {
+            Text(SiblingChatRecoveryPresentation.confirmationMessage)
+        }
+        .groupRejoinInvitationSheet(
+            selection: $rejoinSelection,
+            model: viewModel.recovery,
+            appState: appState,
+            onRejoined: {
+                await viewModel.refreshGroupManagement()
+                await viewModel.refreshAccountDevicesActivation()
+                onGroupChanged(viewModel.group)
+            }
+        )
         .task(id: model.muteExpiresAt) {
             guard let deadline = model.muteExpiresAt else { return }
             do {
@@ -370,6 +399,7 @@ struct GroupDetailsView: View {
         }
         .refreshable {
             model.loadMuteState(using: appState)
+            await viewModel.recovery.refresh(using: appState, groupID: viewModel.group.groupIdHex)
             if !isDirectMessage {
                 await model.loadSharedMedia(using: appState, force: true)
             }
@@ -952,6 +982,69 @@ struct GroupDetailsView: View {
             Text("Settings")
         } footer: {
             Text("Archiving hides the chat from your main list. It doesn't notify anyone.")
+        }
+    }
+
+    private var canOfferSiblingRepair: Bool {
+        SiblingChatRecoveryPresentation.canOfferRepair(
+            group: viewModel.group,
+            account: appState.activeAccount,
+            deviceLinksAvailable: appState.deviceLinks.isAvailable
+        )
+    }
+
+    private var shouldShowSiblingRecoverySection: Bool {
+        canOfferSiblingRepair
+            || viewModel.recovery.status?.siblingRecovery != nil
+            || viewModel.recovery.isRequestingSiblingResync
+            || viewModel.recovery.siblingResyncError != nil
+    }
+
+    @ViewBuilder
+    private var siblingRecoverySection: some View {
+        let siblingStatus = viewModel.recovery.status?.siblingRecovery
+        let rejoinOffers = viewModel.recovery.status?.rejoinInvitations ?? []
+        Section {
+            if siblingStatus != nil || viewModel.recovery.isRequestingSiblingResync || viewModel.recovery.siblingResyncError != nil {
+                SiblingChatRecoveryStatusContent(
+                    status: siblingStatus,
+                    isRequesting: viewModel.recovery.isRequestingSiblingResync,
+                    error: viewModel.recovery.siblingResyncError
+                )
+                .padding(.vertical, 2)
+            }
+            if siblingStatus?.state == .awaitingConfirmation {
+                ForEach(rejoinOffers, id: \.welcomeIdHex) { offer in
+                    Button {
+                        rejoinSelection = GroupRejoinSelection.make(for: offer, using: appState)
+                    } label: {
+                        Label("Review Rejoin Invitation", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .disabled(viewModel.recovery.isBusy)
+                }
+            }
+            if canOfferSiblingRepair {
+                Button {
+                    confirmsSiblingRepair = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Label(
+                            SiblingChatRecoveryPresentation.actionTitle,
+                            systemImage: "arrow.triangle.2.circlepath"
+                        )
+                        if viewModel.recovery.isRequestingSiblingResync {
+                            Spacer(minLength: 8)
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(.rect)
+                }
+                .disabled(viewModel.recovery.isRequestingSiblingResync)
+            }
+        } header: {
+            Text("Recovery")
         }
     }
 

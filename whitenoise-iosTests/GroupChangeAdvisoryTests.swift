@@ -136,6 +136,163 @@ struct GroupChangeAdvisoryTests {
         #expect(prompter.prompt == nil)
     }
 
+    @Test(arguments: [GroupCatchUpOutcomeFfi.caughtUp, .notBehind])
+    func catchingUpRetriesOnceWithoutPromptingWhenRecovered(outcome: GroupCatchUpOutcomeFfi) async throws {
+        var attempts = 0
+        var catchUpCalls = 0
+        var asked = 0
+        var acknowledged = 0
+        let result = try await GroupChangeAdvisoryRetry.perform({
+            attempts += 1
+            if attempts == 1 { throw MarmotKitError.GroupCatchingUp(groupIdHex: group) }
+            return "published"
+        }, catchUp: {
+            catchUpCalls += 1
+            return outcome
+        }, consent: { _ in
+            asked += 1
+            return true
+        }, acknowledge: { _ in
+            acknowledged += 1
+        })
+
+        #expect(result == "published")
+        #expect(attempts == 2)
+        #expect(catchUpCalls == 1)
+        #expect(asked == 0)
+        #expect(acknowledged == 0)
+    }
+
+    @Test(arguments: [GroupCatchUpOutcomeFfi.stillBehind, .timedOut])
+    func catchingUpFallsThroughToConsentWithoutExtraRetryWhenNotRecovered(outcome: GroupCatchUpOutcomeFfi) async throws {
+        var attempts = 0
+        var catchUpCalls = 0
+        var asked: [GroupChangeAdvisory] = []
+        var acknowledged: [GroupChangeAdvisory] = []
+        let result = try await GroupChangeAdvisoryRetry.perform({
+            attempts += 1
+            if attempts == 1 { throw MarmotKitError.GroupCatchingUp(groupIdHex: group) }
+            return "published"
+        }, catchUp: {
+            catchUpCalls += 1
+            return outcome
+        }, consent: {
+            asked.append($0)
+            return true
+        }, acknowledge: {
+            acknowledged.append($0)
+        })
+
+        #expect(result == "published")
+        #expect(attempts == 2)
+        #expect(catchUpCalls == 1)
+        #expect(asked == [.catchingUp])
+        #expect(acknowledged == [.catchingUp])
+    }
+
+    @Test func recurringGroupCatchingUpAfterRecoveryNeverLoopsCatchUp() async throws {
+        var attempts = 0
+        var catchUpCalls = 0
+        var asked = 0
+        var acknowledged = 0
+        let result = try await GroupChangeAdvisoryRetry.perform({
+            attempts += 1
+            if attempts <= 2 { throw MarmotKitError.GroupCatchingUp(groupIdHex: group) }
+            return "published"
+        }, catchUp: {
+            catchUpCalls += 1
+            return .caughtUp
+        }, consent: { _ in
+            asked += 1
+            return true
+        }, acknowledge: { _ in
+            acknowledged += 1
+        })
+
+        #expect(result == "published")
+        #expect(attempts == 3)
+        #expect(catchUpCalls == 1)
+        #expect(asked == 1)
+        #expect(acknowledged == 1)
+    }
+
+    @Test func catchUpFailureFallsThroughToConsentWithoutLooping() async throws {
+        var attempts = 0
+        var catchUpCalls = 0
+        var asked = 0
+        let result = try await GroupChangeAdvisoryRetry.perform({
+            attempts += 1
+            if attempts == 1 { throw MarmotKitError.GroupCatchingUp(groupIdHex: group) }
+            return "published"
+        }, catchUp: {
+            catchUpCalls += 1
+            throw MarmotKitError.Runtime(details: "relay offline")
+        }, consent: { _ in
+            asked += 1
+            return true
+        }, acknowledge: { _ in })
+
+        #expect(result == "published")
+        #expect(attempts == 2)
+        #expect(catchUpCalls == 1)
+        #expect(asked == 1)
+    }
+
+    @Test func cancelledCatchUpOrAccountSwitchStopsWithoutRetryingOrPrompting() async {
+        var attempts = 0
+        var asked = 0
+        await #expect(throws: CancellationError.self) {
+            try await GroupChangeAdvisoryRetry.perform({
+                attempts += 1
+                throw MarmotKitError.GroupCatchingUp(groupIdHex: group)
+            }, catchUp: {
+                .cancelled
+            }, consent: { _ in
+                asked += 1
+                return true
+            }, acknowledge: { _ in })
+        }
+        #expect(attempts == 1)
+        #expect(asked == 0)
+
+        var current = true
+        var switchedAttempts = 0
+        var switchedAsked = 0
+        await #expect(throws: CancellationError.self) {
+            try await GroupChangeAdvisoryRetry.perform({
+                switchedAttempts += 1
+                throw MarmotKitError.GroupCatchingUp(groupIdHex: group)
+            }, catchUp: {
+                current = false
+                return .caughtUp
+            }, isCurrent: {
+                current
+            }, consent: { _ in
+                switchedAsked += 1
+                return true
+            }, acknowledge: { _ in })
+        }
+        #expect(switchedAttempts == 1)
+        #expect(switchedAsked == 0)
+    }
+
+    @Test func commitUndeliveredNeverCallsCatchUp() async throws {
+        var attempts = 0
+        var catchUpCalls = 0
+        let result = try await GroupChangeAdvisoryRetry.perform({
+            attempts += 1
+            if attempts == 1 { throw MarmotKitError.GroupCommitUndelivered(groupIdHex: group) }
+            return "ok"
+        }, catchUp: {
+            catchUpCalls += 1
+            return .caughtUp
+        }, consent: { _ in true }, acknowledge: { _ in })
+
+        #expect(result == "ok")
+        #expect(attempts == 2)
+        #expect(catchUpCalls == 0)
+    }
+
     private func shownPrompt(_ prompter: GroupChangeAdvisoryPrompter) async throws -> GroupChangeAdvisoryPrompter.Prompt {
         for _ in 0..<1_000 {
             if let prompt = prompter.prompt { return prompt }

@@ -3036,6 +3036,11 @@ final class ConversationViewModel {
             ))
             let result = try await GroupChangeAdvisoryRetry.perform(
                 prompter: prompter,
+                isCurrent: { [weak self] in
+                    appState.activeAccountRef == accountRef
+                        && self?.group.groupIdHex == groupIdHex
+                        && appState.runtimeGeneration == generation
+                },
                 client: { try appState.currentMarmotClient() },
                 accountRef: accountRef,
                 groupIdHex: groupIdHex
@@ -3068,7 +3073,8 @@ final class ConversationViewModel {
             guard appState.activeAccountRef == accountRef,
                   group.groupIdHex == groupIdHex,
                   appState.runtimeGeneration == generation,
-                  !Task.isCancelled else { return nil }
+                  !Task.isCancelled,
+                  !(error is CancellationError) else { return nil }
             _ = await refreshGroupManagement()
             await refreshAccountDevicesActivation()
             guard appState.activeAccountRef == accountRef,
