@@ -2245,8 +2245,18 @@ final class AppState {
     /// refreshes can complete out of order — only the newest may commit, so an
     /// older fetch can't overwrite fresher badge counts.
     @MainActor
-    func refreshAccountUnreadSummaries(using leasedClient: MarmotClient? = nil) async {
+    func refreshAccountUnreadSummaries(
+        using leasedClient: MarmotClient? = nil,
+        awaitBadgeWrite: Bool = true
+    ) async {
         guard !blocksAccountWork else { return }
+        func finishBadgeUpdate() async {
+            if awaitBadgeWrite {
+                await synchronizeApplicationBadge()
+            } else {
+                scheduleApplicationBadgeSynchronization()
+            }
+        }
         let targetAccounts: [AccountSummaryFfi]
         if accounts.isEmpty {
             // Cold UI-less notification actions run on an ephemeral frozen
@@ -2255,13 +2265,13 @@ final class AppState {
             // updates stay accurate without wiping the badge on failure.
             guard let leasedClient, phase == .bootstrapping else {
                 accountUnreadStore.refreshed(from: [], accounts: [])
-                await synchronizeApplicationBadge()
+                await finishBadgeUpdate()
                 return
             }
             guard let loadedAccounts = try? await leasedClient.listAccounts() else { return }
             guard !loadedAccounts.isEmpty else {
                 accountUnreadStore.refreshed(from: [], accounts: [])
-                await synchronizeApplicationBadge()
+                await finishBadgeUpdate()
                 return
             }
             targetAccounts = loadedAccounts
@@ -2298,12 +2308,12 @@ final class AppState {
                 accounts: targetAccounts,
                 preservingUpdatesAfter: incrementalBaseline
             )
-            await synchronizeApplicationBadge()
+            await finishBadgeUpdate()
         } catch {
             guard generation == unreadSummaryRefreshGeneration else { return }
             guard !accounts.isEmpty else { return }
             accountUnreadStore.pruneToCurrentAccounts(accounts)
-            await synchronizeApplicationBadge()
+            await finishBadgeUpdate()
         }
     }
 
