@@ -4,9 +4,9 @@ import PackageDescription
 // Keep the release identifier, immutable tag, checksum, and generated Swift
 // source synchronized. `scripts/sync-bindings.sh` updates them together from a
 // published MarmotKit release.
-let marmotKitReleaseID = "0.26.0-rc.3"
-let marmotKitReleaseTag = "marmotkit-v0.26.0-rc.3"
-let marmotKitChecksum = "a082b8dd294dd6b06648ec918c2dafb935c176242d927962f5a4a94e83057948"
+let marmotKitReleaseID = "0.26.0-rc.4"
+let marmotKitReleaseTag = "marmotkit-v0.26.0-rc.4"
+let marmotKitChecksum = "2f2b01c30d2659f49a6569a9a667a3471b528e4da2f059ecf3fd88b116c20aa1"
 let marmotKitBinaryURL = "https://github.com/marmot-protocol/mdk/releases/download/\(marmotKitReleaseTag)/MarmotKitFFI-\(marmotKitReleaseID).xcframework.zip"
 // Explicit local pin: never silently link an older remote binary to new Swift.
 let marmotKitLocalPath: String? = nil
