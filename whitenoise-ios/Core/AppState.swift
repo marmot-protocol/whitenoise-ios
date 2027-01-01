@@ -292,7 +292,7 @@ final class AppState {
     }
 
     /// Per-account unread totals (account-switcher badges).
-    @ObservationIgnored let accountUnreadStore: AccountUnreadStore
+    @ObservationIgnored let accountUnreadStore = AccountUnreadStore()
 
     private struct WeakReadMarker {
         weak var value: ConversationReadMarker?
@@ -730,7 +730,6 @@ final class AppState {
         self.diagnosticsConsent = DeviceDiagnosticsConsent()
         let preferenceDefaults = preferenceDefaults ?? .standard
         self.preferenceDefaults = preferenceDefaults
-        self.accountUnreadStore = AccountUnreadStore(defaults: preferenceDefaults)
         self.developerMode = preferenceDefaults.bool(forKey: Self.developerModeKey)
         self.streamingDebugMode = preferenceDefaults.bool(forKey: Self.streamingDebugModeKey)
         self.startupDiagnosticsEnabled = StartupDiagnosticsPreference.isEnabled(preferenceDefaults)
@@ -1143,10 +1142,7 @@ final class AppState {
         routesAway: Bool = true
     ) async -> [WipeFailureItem] {
         var localCleanupFailures: [WipeFailureItem] = []
-        if let removedAccountIdHex {
-            toastState.discardQueued(forAccount: removedAccountIdHex)
-            accountUnreadStore.removePersistedTotal(forAccountIdHex: removedAccountIdHex)
-        }
+        if let removedAccountIdHex { toastState.discardQueued(forAccount: removedAccountIdHex) }
         latestAccountAttention = nil
         pendingInviteAvatarReveals.clear(account: removedRef)
         avatarManualReveals.clear(account: removedRef)
@@ -1283,7 +1279,6 @@ final class AppState {
         StickerDefaultPackLedger(defaults: preferenceDefaults).clear(accountRef: accountRef)
         var notifiedAs: (ids: Set<String>, refs: Set<String>) = ([], accountRef.isEmpty ? [] : [accountRef])
         if let accountIdHex, !accountIdHex.isEmpty {
-            accountUnreadStore.removePersistedTotal(forAccountIdHex: accountIdHex)
             ChatMuteStore.clearAll(accountIdHex: accountIdHex, defaults: sharedDefaults)
             profileStore.clearContactNicknames(ownerAccountIdHex: accountIdHex)
             PostLinkChatsNoticeDismissal.clear(accountIdHex: accountIdHex, defaults: preferenceDefaults)
@@ -1559,7 +1554,6 @@ final class AppState {
             navigation.clearPendingProfile()
             navigation.clearPendingChat()
             accountUnreadStore.pruneToCurrentAccounts([])
-            accountUnreadStore.clearPersistedTotals()
             scheduleApplicationBadgeSynchronization()
             developerMode = false
             streamingDebugMode = false
@@ -2066,7 +2060,6 @@ final class AppState {
                pendingAccountSetup === setupAtReadStart,
                signInAttempts.revision == attemptRevision {
                 sweepUnlinkedNotifications(in: localAccounts)
-                accountUnreadStore.prunePersistedTotals(durableAccounts: localAccounts)
             }
             throw error
         }
@@ -2089,7 +2082,6 @@ final class AppState {
             onboardingRecoveryAccounts = recoveryAccounts
         }
         sweepUnlinkedNotifications(in: localAccounts)
-        accountUnreadStore.prunePersistedTotals(durableAccounts: localAccounts)
         if !blocksAccountWork {
             deviceLinks.remindUnlinkedProfiles(readyAccounts)
         }
@@ -2220,6 +2212,7 @@ final class AppState {
             }
         }
         let targetAccounts: [AccountSummaryFfi]
+        let usedColdLoadedAccounts: Bool
         if accounts.isEmpty {
             // Cold UI-less notification actions run on an ephemeral frozen
             // runtime without running durable bootstrap, so `accounts` is still
@@ -2237,8 +2230,10 @@ final class AppState {
                 return
             }
             targetAccounts = loadedAccounts
+            usedColdLoadedAccounts = true
         } else {
             targetAccounts = accounts
+            usedColdLoadedAccounts = false
         }
 #if DEBUG
         if let beforeUnreadSummaryRefreshForTesting {
@@ -2268,16 +2263,18 @@ final class AppState {
             if leasedClient != nil {
                 latestAccountAttention = nil
             }
+            let commitAccounts = usedColdLoadedAccounts && accounts.isEmpty ? targetAccounts : accounts
             accountUnreadStore.refreshed(
                 from: summaries,
-                accounts: targetAccounts,
+                accounts: commitAccounts,
                 preservingUpdatesAfter: incrementalBaseline
             )
             await finishBadgeUpdate()
         } catch {
             guard generation == unreadSummaryRefreshGeneration else { return }
-            guard !targetAccounts.isEmpty else { return }
-            accountUnreadStore.pruneToCurrentAccounts(targetAccounts)
+            let commitAccounts = usedColdLoadedAccounts && accounts.isEmpty ? targetAccounts : accounts
+            guard !commitAccounts.isEmpty || !usedColdLoadedAccounts else { return }
+            accountUnreadStore.pruneToCurrentAccounts(commitAccounts)
             await finishBadgeUpdate()
         }
     }

@@ -248,41 +248,6 @@ struct RemovedProfileDataTests {
             "Friend", ownerAccountIdHex: account.accountIdHex, contactAccountIdHex: hex("f6"), defaults: defaults)
         PostLinkChatsNoticeDismissal.dismiss(
             accountIdHex: account.accountIdHex, slotIdHex: hex("07"), defaults: defaults)
-        AccountUnreadStore(defaults: defaults).update(
-            accountIdHex: account.accountIdHex,
-            chatListRows: [
-                ChatListRowFfi(
-                    groupIdHex: chat,
-                    pinned: false,
-                    pinnedPosition: nil,
-                    archived: false,
-                    pendingConfirmation: false,
-                    title: "Chat",
-                    groupName: "Chat",
-                    avatarUrl: nil,
-                    avatar: nil,
-                    lastMessage: nil,
-                    unreadCount: 3,
-                    hasUnread: true,
-                    manuallyMarkedUnread: false,
-                    unreadMentionCount: 0,
-                    unreadMention: false,
-                    firstUnreadMessageIdHex: hex("d4"),
-                    lastReadMessageIdHex: nil,
-                    lastReadTimelineAt: nil,
-                    conversationCreatedAt: 1,
-                    activitySortAt: 1,
-                    updatedAt: 1,
-                    selfMembership: .member,
-                    conversationKind: .group,
-                    muted: false,
-                    mutedUntilMs: nil,
-                    leaveRequestPending: false,
-                    leaveRequestedAtMs: nil
-                ),
-            ],
-            accounts: [account]
-        )
         let lockdown = LockdownModeStore(defaults: defaults, detect: { true }, onChange: {})
         lockdown.setAvatarScope(.contacts)
         let media = MediaAutoDownloadStore(

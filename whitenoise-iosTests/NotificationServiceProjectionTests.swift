@@ -671,6 +671,64 @@ struct NotificationServiceProjectionTests {
         #expect(badgeCount == 3)
     }
 
+    @Test func notificationServiceStorageReaderSkipsBadgeWhenEligibleProfileIsOmittedFromSummaries() async {
+        let activeA = AccountSummaryFfi(
+            label: "alice",
+            accountIdHex: "alice-id",
+            localSigning: true,
+            signedOut: false,
+            running: true
+        )
+        let activeB = AccountSummaryFfi(
+            label: "bob",
+            accountIdHex: "bob-id",
+            localSigning: true,
+            signedOut: false,
+            running: false
+        )
+        // Profile A has 0 unread, but eligible profile B is omitted (unreadable).
+        // Must return nil to preserve the existing system badge rather than writing 0.
+        let omittedBadgeCount = await NotificationServiceStorageReader.applicationBadgeCount(
+            readAccounts: { [activeA, activeB] },
+            readSummaries: {
+                [
+                    AccountUnreadFfi(
+                        accountIdHex: activeA.accountIdHex,
+                        unreadCount: 0,
+                        unreadConversations: 0,
+                        attentionOnlyConversations: 0,
+                        hasUnread: false
+                    ),
+                ]
+            }
+        )
+        #expect(omittedBadgeCount == nil)
+
+        // When summaries cover every eligible profile with 0 unread, returns 0 cleanly.
+        let completeZeroBadgeCount = await NotificationServiceStorageReader.applicationBadgeCount(
+            readAccounts: { [activeA, activeB] },
+            readSummaries: {
+                [
+                    AccountUnreadFfi(
+                        accountIdHex: activeA.accountIdHex,
+                        unreadCount: 0,
+                        unreadConversations: 0,
+                        attentionOnlyConversations: 0,
+                        hasUnread: false
+                    ),
+                    AccountUnreadFfi(
+                        accountIdHex: activeB.accountIdHex,
+                        unreadCount: 0,
+                        unreadConversations: 0,
+                        attentionOnlyConversations: 0,
+                        hasUnread: false
+                    ),
+                ]
+            }
+        )
+        #expect(completeZeroBadgeCount == 0)
+    }
+
     @Test func noDataCollectionKeepsGenericFallback() {
         let collection = BackgroundNotificationCollectionFfi(
             status: .noData,

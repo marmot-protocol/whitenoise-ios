@@ -81,7 +81,7 @@ final class ConversationReadMarker {
 
     private var pendingWatermark: Watermark?
     private var inFlightFlush: (taskID: UUID, watermark: Watermark)?
-    private var isSuspensionFlushInProgress = false
+    private var suspensionFlushID: UUID?
     private var pendingAccountRef: String?
     private var flushedWatermark: Watermark?
     private var lastNotifiedReadBoundary: ReadBoundary = .none
@@ -676,7 +676,7 @@ final class ConversationReadMarker {
     /// Failures or timeouts preserve the pending watermark for foreground retry.
     func flushPendingReadMarksForSuspension(using client: MarmotClient) async -> Bool {
         defer { notifyReadBoundaryChangedIfNeeded() }
-        guard let appState, !isSuspensionFlushInProgress else { return false }
+        guard let appState, suspensionFlushID == nil else { return false }
         promoteUnplacedSavedMarkerIfPossible()
         pruneSupersededPendingWatermark()
 
@@ -704,11 +704,14 @@ final class ConversationReadMarker {
         let flushID = UUID()
         let startedRuntimeGeneration = appState.runtimeGeneration
         let savedMarkerGenerationBeforeAwait = unplacedSavedMarkerGeneration
+        let admissionSequenceBeforeRead = appState.notifications.currentNotificationAdmissionSequence
         pendingWatermark = nil
         inFlightFlush = (taskID: flushID, watermark: watermark)
-        isSuspensionFlushInProgress = true
+        suspensionFlushID = flushID
         defer {
-            isSuspensionFlushInProgress = false
+            if suspensionFlushID == flushID {
+                suspensionFlushID = nil
+            }
             if inFlightFlush?.taskID == flushID {
                 inFlightFlush = nil
             }
@@ -768,6 +771,7 @@ final class ConversationReadMarker {
                         groupIdHex: groupIdHex,
                         readMessageIdHexes: [messageIdHex],
                         conversationStillHasUnread: true,
+                        maxAdmittedSequence: admissionSequenceBeforeRead,
                         shouldRemoveDeliveredNotifications: canReconcile
                     )
                 }
@@ -812,10 +816,8 @@ final class ConversationReadMarker {
     /// so a foreground resume can flush it through `flushIfNeeded()`.
     func suspendPendingReadMarks() {
         defer { notifyReadBoundaryChangedIfNeeded() }
-        if !isSuspensionFlushInProgress {
-            if let interrupted = inFlightFlush?.watermark {
-                preservePendingWatermarkForRetry(interrupted, accountRef: nil)
-            }
+        if let inFlight = inFlightFlush, inFlight.taskID != suspensionFlushID {
+            preservePendingWatermarkForRetry(inFlight.watermark, accountRef: nil)
             inFlightFlush = nil
         }
         readMarkTask?.cancel()

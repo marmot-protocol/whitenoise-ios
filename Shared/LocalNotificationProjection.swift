@@ -70,14 +70,24 @@ nonisolated enum ApplicationBadgeCountProjection {
         return Int(min(total, UInt64(Int.max)))
     }
 
+    /// Returns `nil` when any eligible (signed-in, linked) account has no
+    /// corresponding summary entry so callers preserve the existing system
+    /// badge instead of treating an unreadable or omitted profile as zero.
     static func count<S: Sequence>(
         for summaries: S,
         accounts: [AccountSummaryFfi]
-    ) -> Int where S.Element == AccountUnreadFfi {
+    ) -> Int? where S.Element == AccountUnreadFfi {
         let eligibleAccountIds = Set(
             accounts.filter { !$0.signedOut && !$0.unlinked }.map(\.accountIdHex)
         )
-        return count(for: summaries.filter { eligibleAccountIds.contains($0.accountIdHex) })
+        var eligibleSummaries: [AccountUnreadFfi] = []
+        var coveredAccountIds: Set<String> = []
+        for summary in summaries where eligibleAccountIds.contains(summary.accountIdHex) {
+            eligibleSummaries.append(summary)
+            coveredAccountIds.insert(summary.accountIdHex)
+        }
+        guard coveredAccountIds == eligibleAccountIds else { return nil }
+        return count(for: eligibleSummaries)
     }
 
     static func contribution(for summary: AccountUnreadFfi) -> UInt64 {

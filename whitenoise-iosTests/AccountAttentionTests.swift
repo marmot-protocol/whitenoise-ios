@@ -69,47 +69,9 @@ struct AccountAttentionTests {
         #expect(cursor.sequence == 6)
     }
 
-    @Test func unavailableAccountReusesPersistedTotalAcrossRelaunchSoReadyProfileUpdatesBadge() throws {
-        let suiteName = "AccountAttentionTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
+    @Test func unavailableAccountWithoutInMemoryTotalSuppressesBadgeClearUntilReady() {
         let accounts = [account("a"), account("b")]
-        let initialStore = AccountUnreadStore(defaults: defaults)
-        initialStore.applyAttention(snapshot([
-            entry("a", .ready(total: total(4))),
-            entry("b", .ready(total: total(2))),
-        ]), accounts: accounts)
-        #expect(initialStore.applicationBadgeCount() == 6)
-
-        // Simulate cold relaunch: profile A was read down to 0 while profile B
-        // is unavailable since startup. B reuses its last-known persisted total
-        // so the app badge lowers from 6 to 2 instead of stalling at nil.
-        let relaunched = AccountUnreadStore(defaults: defaults)
-        relaunched.applyAttention(snapshot([
-            entry("a", .ready(total: total(0))),
-            entry("b", .unavailable(reason: .readFailed)),
-        ]), accounts: accounts)
-        #expect(relaunched.applicationBadgeCount() == 2)
-        #expect(relaunched.unavailableAccountIds == ["b"])
-        #expect(relaunched.badgeCount(forAccountIdHex: "b") == nil)
-
-        // Linked-device read sync later reports B ready at 0 -> badge clears.
-        relaunched.applyAttention(snapshot([
-            entry("a", .ready(total: total(0))),
-            entry("b", .ready(total: total(0))),
-        ]), accounts: accounts)
-        #expect(relaunched.applicationBadgeCount() == 0)
-        #expect(relaunched.unavailableAccountIds.isEmpty)
-    }
-
-    @Test func unavailableAccountWithoutPersistedTotalStillSuppressesBadgeClear() throws {
-        let suiteName = "AccountAttentionTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let accounts = [account("a"), account("b")]
-        let store = AccountUnreadStore(defaults: defaults)
+        let store = AccountUnreadStore()
         store.applyAttention(snapshot([
             entry("a", .ready(total: total(0))),
             entry("b", .unavailable(reason: .preparing)),
@@ -124,14 +86,10 @@ struct AccountAttentionTests {
         #expect(store.applicationBadgeCount() == 3)
     }
 
-    @Test func finiteRefreshOmittedSignedInAccountPreservesUnavailabilityAndLastKnownTotal() throws {
-        let suiteName = "AccountAttentionTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
+    @Test func finiteRefreshOmittedSignedInAccountPreservesInMemoryTotalOrSuppressesClear() {
         let accounts = [account("a"), account("b")]
-        let initialStore = AccountUnreadStore(defaults: defaults)
-        initialStore.refreshed(from: [
+        let store = AccountUnreadStore()
+        store.refreshed(from: [
             AccountUnreadFfi(
                 accountIdHex: "a",
                 unreadCount: 3,
@@ -147,12 +105,10 @@ struct AccountAttentionTests {
                 hasUnread: true
             ),
         ], accounts: accounts)
-        #expect(initialStore.applicationBadgeCount() == 5)
+        #expect(store.applicationBadgeCount() == 5)
 
-        // Relaunch where MDK's legacy summary omits unreadable profile B:
-        // B stays unavailable using its persisted 2 instead of inventing 0.
-        let relaunched = AccountUnreadStore(defaults: defaults)
-        relaunched.refreshed(from: [
+        // Omitting unreadable profile B reuses its in-memory total instead of inventing 0.
+        store.refreshed(from: [
             AccountUnreadFfi(
                 accountIdHex: "a",
                 unreadCount: 0,
@@ -161,11 +117,11 @@ struct AccountAttentionTests {
                 hasUnread: false
             ),
         ], accounts: accounts)
-        #expect(relaunched.unavailableAccountIds == ["b"])
-        #expect(relaunched.applicationBadgeCount() == 2)
+        #expect(store.unavailableAccountIds == ["b"])
+        #expect(store.applicationBadgeCount() == 2)
 
         // Omitting a never-known signed-in account suppresses badge clear.
-        relaunched.refreshed(from: [
+        store.refreshed(from: [
             AccountUnreadFfi(
                 accountIdHex: "a",
                 unreadCount: 0,
@@ -174,11 +130,11 @@ struct AccountAttentionTests {
                 hasUnread: false
             ),
         ], accounts: [account("a"), account("c")])
-        #expect(relaunched.unavailableAccountIds == ["c"])
-        #expect(relaunched.applicationBadgeCount() == nil)
+        #expect(store.unavailableAccountIds == ["c"])
+        #expect(store.applicationBadgeCount() == nil)
 
-        // Signing out B drops its persisted total so a relaunch clears cleanly.
-        relaunched.refreshed(from: [
+        // Signing out B drops it cleanly so the badge clears to 0.
+        store.refreshed(from: [
             AccountUnreadFfi(
                 accountIdHex: "a",
                 unreadCount: 0,
@@ -187,75 +143,22 @@ struct AccountAttentionTests {
                 hasUnread: false
             ),
         ], accounts: [account("a"), account("b", signedOut: true)])
-        #expect(relaunched.applicationBadgeCount() == 0)
-        let afterSignOut = AccountUnreadStore(defaults: defaults)
-        afterSignOut.applyAttention(snapshot([
-            entry("a", .ready(total: total(0))),
-            entry("b", .unavailable(reason: .readFailed)),
-        ]), accounts: [account("a"), account("b")])
-        #expect(afterSignOut.applicationBadgeCount() == nil)
+        #expect(store.applicationBadgeCount() == 0)
     }
 
-    @Test func aggregateReadFailurePreservesLastKnownBadgeOrSkipsWhenUnknown() throws {
-        let suiteName = "AccountAttentionTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+    @Test func aggregateReadFailurePreservesInMemoryBadgeOrSkipsWhenUnknown() {
+        let store = AccountUnreadStore()
+        store.applyAttention(snapshot([entry("a", .ready(total: total(4)))]), accounts: [account("a")])
 
-        let knownStore = AccountUnreadStore(defaults: defaults)
-        knownStore.applyAttention(snapshot([entry("a", .ready(total: total(4)))]), accounts: [account("a")])
+        // Known in-memory total for `a` is preserved across aggregate read failure.
+        store.pruneToCurrentAccounts([account("a")])
+        #expect(store.applicationBadgeCount() == 4)
 
-        // Fresh store with empty in-memory projection (before first attention update):
-        // an aggregate read failure reuses the persisted total for `a` instead of publishing 0.
-        let withPersisted = AccountUnreadStore(defaults: defaults)
-        withPersisted.pruneToCurrentAccounts([account("a")])
-        #expect(withPersisted.applicationBadgeCount() == 4)
-
-        // When an eligible profile has no persisted total, aggregate read failure
-        // marks it unavailable and skips writing the badge (`nil`) instead of 0.
-        withPersisted.pruneToCurrentAccounts([account("a"), account("b")])
-        #expect(withPersisted.unavailableAccountIds.contains("b"))
-        #expect(withPersisted.applicationBadgeCount() == nil)
-    }
-
-    @Test func attentionUpdateForSubsetOfAccountsPreservesPersistedTotalForOmittedStoredProfile() throws {
-        let suiteName = "AccountAttentionTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let initial = AccountUnreadStore(defaults: defaults)
-        initial.applyAttention(
-            snapshot([
-                entry("a", .ready(total: total(1))),
-                entry("b", .ready(total: total(3))),
-            ]),
-            accounts: [account("a"), account("b")]
-        )
-
-        // Omitting `b` from ready routing accounts (e.g. failed onboarding checkpoint read)
-        // must NOT drop `b`'s persisted total when `a` receives an attention update.
-        let relaunched = AccountUnreadStore(defaults: defaults)
-        relaunched.applyAttention(snapshot([entry("a", .ready(total: total(0)))]), accounts: [account("a")])
-
-        // When `b` later appears as unavailable in attention, its persisted total 3 is still intact.
-        relaunched.applyAttention(
-            snapshot([
-                entry("a", .ready(total: total(0))),
-                entry("b", .unavailable(reason: .readFailed)),
-            ]),
-            accounts: [account("a"), account("b")]
-        )
-        #expect(relaunched.applicationBadgeCount() == 3)
-
-        // Durable inventory pruning drops a profile only once absent or signed out on disk.
-        relaunched.prunePersistedTotals(durableAccounts: [account("a"), account("b")])
-        let stillKept = AccountUnreadStore(defaults: defaults)
-        stillKept.pruneToCurrentAccounts([account("b")])
-        #expect(stillKept.applicationBadgeCount() == 3)
-
-        relaunched.prunePersistedTotals(durableAccounts: [account("a")])
-        let pruned = AccountUnreadStore(defaults: defaults)
-        pruned.pruneToCurrentAccounts([account("b")])
-        #expect(pruned.applicationBadgeCount() == nil)
+        // When an eligible profile has no known in-memory total, aggregate read
+        // failure marks it unavailable and skips writing the badge (`nil`) instead of 0.
+        store.pruneToCurrentAccounts([account("a"), account("b")])
+        #expect(store.unavailableAccountIds.contains("b"))
+        #expect(store.applicationBadgeCount() == nil)
     }
 
     private func account(_ id: String, signedOut: Bool = false) -> AccountSummaryFfi {
