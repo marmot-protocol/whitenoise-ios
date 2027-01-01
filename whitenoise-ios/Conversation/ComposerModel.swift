@@ -626,7 +626,8 @@ final class ComposerModel {
                     retainedReferences[attachment.id] = verified.reference
                     timelineStore.mediaProjections.retainOwnSend(
                         attachment.displayItem,
-                        plaintextSha256: verified.reference.plaintextSha256
+                        plaintextSha256: verified.reference.plaintextSha256,
+                        matchesPublishedPlaintext: verified.matchesLocalPlaintext
                     )
                 }
                 let sent: LocalSendAcceptanceFfi?

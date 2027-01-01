@@ -143,16 +143,18 @@ final class ConversationMediaLoader {
 
     /// A file for the share sheet. MDK's handoff lease when it has a source slot for
     /// the item; otherwise the host's own export of bytes it already holds.
+    /// Pre-sanitized display-only own-send bytes are stripped so exports always
+    /// resolve the published bytes from MDK.
     func shareFile(for media: MessageMediaAttachment, demand: AttachmentDemand = .explicit,
                    control: MediaFileTransferControlFfi) async throws -> AttachmentShareFile {
-        var requested = media
+        var requested = media.forPublishedExport
         requested.demand = demand
         if let openHandoff, let lease = try await openHandoff(requested, control) {
             return AttachmentShareFile(lease: lease)
         }
         let producerEpoch = MessageMediaCache.currentProducerEpoch()
         let data = try await load(requested)
-        guard let url = await MediaPlaybackFileStore.fileURL(for: media, data: data, producerEpoch: producerEpoch) else {
+        guard let url = await MediaPlaybackFileStore.fileURL(for: requested, data: data, producerEpoch: producerEpoch) else {
             throw AttachmentReadError.unavailable
         }
         return AttachmentShareFile(hostURL: url)
@@ -4710,6 +4712,16 @@ private struct ForwardMediaPayload: Identifiable {
 }
 
 enum MessageMediaFullscreenPresentation {
+    /// Prepared fullscreen bytes may only be forwarded immediately when the
+    /// item is not carrying a pre-sanitized display-only overlay; otherwise
+    /// forwarding resolves the published sanitized bytes from MDK.
+    static func immediateForwardData(
+        for item: MessageMediaAttachment,
+        preparedData: Data?
+    ) -> Data? {
+        item.localDataIsDisplayOnly ? nil : preparedData
+    }
+
     /// Leave detail for zooming, with a hard ceiling on peer-controlled bitmap allocation.
     static func fullscreenMaxPixelSize(forLongestScreenEdge longestEdge: CGFloat) -> Int {
         guard longestEdge.isFinite, longestEdge >= 1 else { return 1 }
@@ -5163,7 +5175,10 @@ struct MessageMediaFullscreenGalleryView: View {
 
     private func forwardSelectedMedia() {
         guard let prepared = currentPreparedMedia else { return }
-        if let data = prepared.data {
+        if let data = MessageMediaFullscreenPresentation.immediateForwardData(
+            for: prepared.item,
+            preparedData: prepared.data
+        ) {
             forwardMedia = ForwardMediaPayload(
                 id: prepared.id,
                 item: prepared.item,
@@ -5173,7 +5188,7 @@ struct MessageMediaFullscreenGalleryView: View {
             return
         }
         guard mediaActionTask == nil else { return }
-        let item = prepared.item
+        let item = prepared.item.forPublishedExport
         let pendingSelection = prepared.pendingSelection
         let taskID = UUID()
         mediaActionTaskID = taskID

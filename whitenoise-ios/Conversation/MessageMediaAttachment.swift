@@ -323,6 +323,11 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
     let dim: String?
     private(set) var localData: Data?
     private(set) var localDataToken: MediaDataContentToken?
+    /// True when `localData` holds pre-upload bytes that MDK rewrote on upload
+    /// (for example, lossless image metadata stripping). Display surfaces may
+    /// render it immediately, while exports (Save, Share, Forward) must resolve
+    /// the published bytes from MDK instead.
+    var localDataIsDisplayOnly = false
     let thumbnail: UIImage?
     let thumbhash: String?
     let durationSeconds: Double?
@@ -485,6 +490,23 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
         return copy
     }
 
+    /// Local bytes that match the published attachment (or an unsent draft) and
+    /// are safe to export without first resolving from MDK.
+    var exportableLocalData: Data? {
+        localDataIsDisplayOnly ? nil : localData
+    }
+
+    /// Returns a copy without any pre-sanitized display-only bytes so export
+    /// paths resolve the published bytes from MDK instead.
+    var forPublishedExport: Self {
+        guard localDataIsDisplayOnly else { return self }
+        var copy = self
+        copy.localData = nil
+        copy.localDataToken = nil
+        copy.localDataIsDisplayOnly = false
+        return copy
+    }
+
     /// A content-hash overlay can display a matching own send on another message.
     /// Opening a sourced transcript page must still go through that page's original slot.
     var forTranscriptPage: Self {
@@ -492,6 +514,7 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
         if AttachmentHandoffSource(self) != .none {
             copy.localData = nil
             copy.localDataToken = nil
+            copy.localDataIsDisplayOnly = false
         }
         return copy
     }
@@ -634,6 +657,7 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
             && lhs.mediaType == rhs.mediaType
             && lhs.dim == rhs.dim
             && lhs.localDataToken == rhs.localDataToken
+            && lhs.localDataIsDisplayOnly == rhs.localDataIsDisplayOnly
             && lhs.durationSeconds == rhs.durationSeconds
             && lhs.waveformSamples == rhs.waveformSamples
             && lhs.rejectionKind == rhs.rejectionKind
@@ -647,6 +671,7 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
         hasher.combine(mediaType)
         hasher.combine(dim)
         hasher.combine(localDataToken)
+        hasher.combine(localDataIsDisplayOnly)
         hasher.combine(durationSeconds)
         hasher.combine(waveformSamples)
         hasher.combine(rejectionKind)
