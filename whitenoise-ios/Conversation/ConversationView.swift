@@ -451,6 +451,7 @@ private struct ConversationComposerInputView: View {
                 },
                 caretOverride: composer.caretOverride,
                 mentionCandidates: mentionCandidates,
+                avatarConversation: viewModel,
                 slashCommandSessionToken: slashCommandSessionToken,
                 slashCommandCandidates: slashCommandCandidates,
                 onSlashCommandSelect: { candidate in
@@ -1175,7 +1176,8 @@ struct ConversationView: View {
                 }
             }
             .navigationDestination(item: $senderProfileTarget) { target in
-                ProfileContentView(npub: target.npub, allowsRemoteAvatars: viewModel?.showsAvatars ?? false)
+                ProfileContentView(npub: target.npub, allowsRemoteAvatars: viewModel?.showsAvatars ?? false,
+                                   avatarConversation: viewModel)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbarRole(.editor)
             }
@@ -1778,6 +1780,7 @@ struct ConversationView: View {
         } else if let blockedPeerNpub {
             BlockedConversationNotice(
                 npub: blockedPeerNpub,
+                avatarConversation: viewModel,
                 canUnblock: blockedUsers.canMutate,
                 isUnblocking: blockedUsers.isSaving,
                 onUnblock: unblockConversationPeer
@@ -2027,11 +2030,11 @@ struct ConversationView: View {
     @ViewBuilder
     private var conversationTitle: some View {
         let chrome = conversationChrome
-        let revealsAvatars = viewModel?.offersAvatarReveal == true && !isSelectingMessages
+        let reveal = isSelectingMessages ? nil : viewModel?.avatarReveal()
         HStack(spacing: 10) {
-            if revealsAvatars, let viewModel {
+            if let reveal, let viewModel {
                 Button {
-                    viewModel.revealAvatars()
+                    Task { await viewModel.revealAvatars(reveal) }
                 } label: {
                     headerAvatar(viewModel: viewModel, title: chrome.title)
                         .overlay(alignment: .bottomTrailing) { AvatarRevealBadge() }
@@ -2040,7 +2043,7 @@ struct ConversationView: View {
                 .accessibilityLabel(L10n.string("Profile and Group Pictures"))
                 .accessibilityHint(L10n.string("Tap to load"))
             }
-            conversationTitleButton(chrome: chrome, showsAvatar: !revealsAvatars)
+            conversationTitleButton(chrome: chrome, showsAvatar: reveal == nil)
         }
     }
 
@@ -3133,8 +3136,7 @@ struct ConversationView: View {
             omittedReactionKinds: viewModel.windowReactions[record.messageIdHex]?.omittedKinds ?? 0,
             projectedReactionTotal: viewModel.windowReactions[record.messageIdHex]?.totalCount,
             identityName: viewModel.windowDisplayName,
-            identityAvatar: viewModel.windowAvatarURL,
-            identityAvatarAsset: viewModel.identityAvatarAsset(for:),
+            avatarConversation: viewModel,
             onTapReaction: canReact ? { tally in
                 Task { await handleReactionTap(tally, on: record, viewModel: viewModel) }
             } : nil,

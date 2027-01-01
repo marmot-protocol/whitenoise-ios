@@ -173,7 +173,9 @@ final class AddMembersSheetViewModel {
             dismiss()
         } catch {
             isInviting = false
-            self.error = UserFacingError.message(for: error)
+            if !(error is CancellationError) {
+                self.error = UserFacingError.message(for: error)
+            }
         }
     }
 }

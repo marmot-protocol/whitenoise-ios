@@ -1209,8 +1209,9 @@ final class AppState {
             }
         }
 
-        if !destructive,
-           let index = accountStore.accounts.firstIndex(where: { $0.label == removedRef }) {
+        if destructive {
+            accountStore.accounts.removeAll { $0.label == removedRef }
+        } else if let index = accountStore.accounts.firstIndex(where: { $0.label == removedRef }) {
             let existing = accountStore.accounts[index]
             accountStore.accounts[index] = AccountSummaryFfi(
                 label: existing.label,
@@ -1227,9 +1228,6 @@ final class AppState {
         do {
             try await refreshAccounts()
         } catch {
-            if destructive {
-                accountStore.accounts.removeAll { $0.label == removedRef }
-            }
             accountUnreadStore.pruneToCurrentAccounts(accounts)
             scheduleApplicationBadgeSynchronization()
             localCleanupFailures.append(WipeFailureItem(
@@ -1489,12 +1487,6 @@ final class AppState {
 
     @MainActor
     var attachmentPolicyBridge: AttachmentPolicyBridge { runtimeLifecycle.attachmentPolicyBridge }
-
-    @MainActor
-    var isAttachmentPolicyReconciled: Bool {
-        guard let client = try? currentMarmotClient() else { return false }
-        return attachmentPolicyBridge.isAttached(to: client)
-    }
 
     @MainActor
     var allowsAutomaticAttachmentPolicySync: Bool {

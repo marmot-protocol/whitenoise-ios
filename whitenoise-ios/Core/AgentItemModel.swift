@@ -727,11 +727,13 @@ nonisolated enum AgentItemBody: Equatable, Sendable, CustomDebugStringConvertibl
         let options: [String]?
         let optionLabels: [String: String]
         let approve: Bool
+        let ownerOnly: Bool
 
         enum CodingKeys: String, CodingKey {
             case id, label, value, options
             case optionLabels = "option_labels"
             case approve
+            case ownerOnly = "owner_only"
         }
 
         init(
@@ -740,7 +742,8 @@ nonisolated enum AgentItemBody: Equatable, Sendable, CustomDebugStringConvertibl
             value: String? = nil,
             options: [String]? = nil,
             optionLabels: [String: String] = [:],
-            approve: Bool = false
+            approve: Bool = false,
+            ownerOnly: Bool = false
         ) {
             self.id = id
             self.label = label
@@ -748,6 +751,7 @@ nonisolated enum AgentItemBody: Equatable, Sendable, CustomDebugStringConvertibl
             self.options = options
             self.optionLabels = optionLabels
             self.approve = approve
+            self.ownerOnly = ownerOnly
         }
 
         init(from decoder: Decoder) throws {
@@ -758,6 +762,21 @@ nonisolated enum AgentItemBody: Equatable, Sendable, CustomDebugStringConvertibl
             options = try? container.decodeIfPresent([String].self, forKey: .options)
             optionLabels = (try? container.decodeIfPresent(LossyStringDictionary.self, forKey: .optionLabels))?.values ?? [:]
             approve = (try? container.decodeIfPresent(Bool.self, forKey: .approve)) ?? false
+            ownerOnly = (try? container.decodeIfPresent(Bool.self, forKey: .ownerOnly)) ?? false
+        }
+
+        /// Whether the current viewer may change this setting.
+        /// Non-owner-only settings are always editable. Owner-only settings require
+        /// the viewer to match the agent's stated owner; when the agent does not
+        /// state an owner, current editable behaviour is preserved.
+        func isEditable(ownerHex: String?, myAccountId: String?) -> Bool {
+            guard ownerOnly else { return true }
+            let trimmedOwner = ownerHex?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !trimmedOwner.isEmpty else { return true }
+            return AgentRightsPresentation.isViewerOwner(
+                ownerHex: trimmedOwner,
+                myAccountId: myAccountId
+            ) == true
         }
 
         /// Display label for a raw wire value (`option_labels[rawValue] ?? rawValue`, D-201).

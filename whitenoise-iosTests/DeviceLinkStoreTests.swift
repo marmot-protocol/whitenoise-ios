@@ -337,8 +337,13 @@ struct DeviceLinkStoreTests {
                 prompts: [linkPrompt("mismatch-ended-1", .comparing(code: linkCode()))]
             )
             await store.refresh(using: f.appState)
-            f.decline = { _, _ in throw MarmotKitError.Refused(code: "unknown_prompt") }
+            var mismatchEndedIDs: [String] = []
+            f.reportPromptMismatch = { _, promptID in
+                mismatchEndedIDs.append(promptID)
+                throw MarmotKitError.Refused(code: "unknown_prompt")
+            }
             await store.reportEmojiMismatch(promptID: "mismatch-ended-1", using: f.appState)
+            #expect(mismatchEndedIDs == ["mismatch-ended-1"])
             f.snapshots[f.primary.label] = deviceLinkSnapshot(
                 prompts: [linkPrompt("mismatch-ended-2", .preparing)]
             )
@@ -406,22 +411,38 @@ struct DeviceLinkStoreTests {
             #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: "secondary-req-1"))
 
             // 4. Normal path: tapping "They Don't Match" followed by "OK"
-            //    (`reportEmojiMismatch`) declines the prompt without double-counting it.
+            //    (`reportEmojiMismatch`) reports prompt mismatch (not generic decline),
+            //    surfaces `.codesDiffer`, and counts only one refusal.
             f.appState.activeAccountRef = f.primary.label
             store.resetForErasure()
+            f.decline = nil
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot()
             f.snapshots[f.primary.label] = deviceLinkSnapshot(
                 prompts: [linkPrompt("mismatch-ok-1", .comparing(code: linkCode()))]
             )
             await store.refresh(using: f.appState)
-            var declinedIDs: [String] = []
-            f.decline = { _, promptID in
-                declinedIDs.append(promptID)
-                return deviceLinkSnapshot(prompts: [linkPrompt(promptID, .comparing(code: linkCode()))])
+            var mismatchPromptIDs: [String] = []
+            f.reportPromptMismatch = { _, promptID in
+                mismatchPromptIDs.append(promptID)
+                return deviceLinkSnapshot(prompts: [linkPrompt(promptID, .ended(reason: .codesDiffer))])
             }
             store.recordEmojiMismatchRefusal(promptID: "mismatch-ok-1", using: f.appState)
             await store.reportEmojiMismatch(promptID: "mismatch-ok-1", using: f.appState)
-            #expect(declinedIDs == ["mismatch-ok-1"])
-            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: "mismatch-ok-1"))
+            #expect(mismatchPromptIDs == ["mismatch-ok-1"])
+            #expect(store.prompt("mismatch-ok-1")?.state == .ended(reason: .codesDiffer))
+            #expect(store.pendingPrompts.isEmpty)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == nil)
+
+            // Even if a stale snapshot briefly keeps the same prompt waiting, the single
+            // refusal must not double-count into `.repeatedLinkRequests`.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("mismatch-ok-1", .comparing(code: linkCode()))]
+            )
+            await store.refresh(using: f.appState)
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: false)
+                    == .linkRequest(promptID: "mismatch-ok-1")
+            )
 
             f.snapshots[f.primary.label] = deviceLinkSnapshot(
                 prompts: [linkPrompt("mismatch-ok-2", .preparing)]
@@ -452,10 +473,19 @@ struct DeviceLinkStoreTests {
                     == .linkRequest(promptID: "after-cancel")
             )
 
-            // 2. New-device emoji mismatch ("They Don't Match") counts as a refusal for that profile.
+            // 2. New-device emoji mismatch ("They Don't Match") calls reportDeviceLinkMismatch
+            //    (not cancelDeviceLink), surfaces `.codesDiffer`, and counts as one refusal for that profile.
+            f.cancelLink = nil
+            var newDeviceMismatchAccounts: [String] = []
+            f.reportMismatch = { _, account in
+                newDeviceMismatchAccounts.append(account)
+                return deviceLinkSnapshot(newDevice: .ended(reason: .codesDiffer))
+            }
             f.snapshots[f.primary.label] = deviceLinkSnapshot(newDevice: .comparing(code: linkCode()))
             await store.refresh(using: f.appState)
             try await store.reportNewDeviceEmojiMismatch(using: f.appState)
+            #expect(newDeviceMismatchAccounts == [f.primary.label])
+            #expect(store.newDeviceStep == .ended(.codesDiffer))
 
             f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("after-mismatch", .preparing)])
             await store.refresh(using: f.appState)
@@ -477,7 +507,7 @@ struct DeviceLinkStoreTests {
             f.appState.activeAccountRef = f.primary.label
             f.snapshots[f.primary.label] = deviceLinkSnapshot(newDevice: .comparing(code: linkCode()))
             await store.refresh(using: f.appState)
-            f.cancelLink = { _, _ in throw MarmotKitError.Refused(code: "no_link_in_progress") }
+            f.reportMismatch = { _, _ in throw MarmotKitError.Refused(code: "no_link_in_progress") }
             await #expect(throws: MarmotKitError.self) {
                 try await store.reportNewDeviceEmojiMismatch(using: f.appState)
             }
@@ -2874,6 +2904,7 @@ extension DeviceLinkStoreTests {
             defer { releaseFirstRefresh.signal() }
             let pauseNextPrimarySnapshot = Mutex(false)
             let failNextListAccounts = Mutex(false)
+            let observeRefreshCount = Mutex(0)
 
             let appState = AppState.test(
                 client: client,
@@ -2898,6 +2929,9 @@ extension DeviceLinkStoreTests {
                             firstRefreshPaused.signal()
                             await releaseFirstRefresh.hold()
                         }
+                        if accountIdHex == secondary.accountIdHex {
+                            observeRefreshCount.withLock { $0 += 1 }
+                        }
                         return nil
                     }
                 )
@@ -2917,6 +2951,10 @@ extension DeviceLinkStoreTests {
                 using: appState
             )
             #expect(appState.deviceLinks.unlinkedNotice?.accountIdHex == primary.accountIdHex)
+            // Let the two background refreshes fired by `observe(.deviceUnlinked)` finish
+            // before arming the pause for `firstLeave`'s refresh.
+            try await eventually { observeRefreshCount.withLock { $0 } >= 2 }
+            await Task.yield()
 
             // 1. Tap Later on the first unlink notice: dismisses primary's notice so secondary's
             //    queued notice appears, while primary's `leaveUnlinkedAccount` pauses in refresh.
@@ -2984,6 +3022,7 @@ extension DeviceLinkStoreTests {
 
             let scheduled = Mutex<[String]>([])
             let notifications = AppNotifications.test(
+                authorizationStatusProvider: { .authorized },
                 localNotificationsEnabledProvider: { _ in true },
                 notificationRequestScheduler: { request in
                     scheduled.withLock { $0.append(request.identifier) }
@@ -3073,6 +3112,268 @@ extension DeviceLinkStoreTests {
             try await eventually {
                 Set(scheduled.withLock { $0 }) == expectedIDs
             }
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func destructiveWipeSupersededByFailingUnlinkRefreshRemovesWipedAccount() async throws {
+        enum RefreshFailure: Error { case transient }
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Wipe superseded by unlink refresh hung", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+
+            let relays = ["wss://relay.invalid.test"]
+            let primary = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: relays,
+                bootstrapRelays: relays
+            ).account
+            let secondarySnapshot = try await client.marmot.beginOnboarding(
+                nsec: TestKeys.randomNsec(),
+                options: AccountSetupOptions.importOptions(runtimeRelays: relays)
+            )
+            let secondary = try #require(
+                try await client.listAccounts().first { $0.accountIdHex == secondarySnapshot.accountIdHex }
+            )
+            #expect(primary.accountIdHex != secondary.accountIdHex)
+
+            let firstRefreshEntered = TestLatch()
+            let releaseFirstRefresh = TestLatch()
+            defer { releaseFirstRefresh.signal() }
+            let refreshAttempt = Mutex(0)
+            let appState = AppState.test(
+                client: client,
+                accountRefreshReads: AccountRefreshReads(
+                    listAccounts: { liveClient in
+                        let attempt = refreshAttempt.withLock { n -> Int in
+                            n += 1
+                            return n
+                        }
+                        if attempt == 1 {
+                            firstRefreshEntered.signal()
+                            await releaseFirstRefresh.hold()
+                            return try await liveClient.listAccounts()
+                        }
+                        throw RefreshFailure.transient
+                    },
+                    onboardingSnapshot: { liveClient, accountID in
+                        try await liveClient.onboardingSnapshot(accountID: accountID)
+                    }
+                )
+            )
+            appState.setAppSceneActive(true)
+            appState.setPhase(.ready)
+            appState.accountStore.accounts = [primary, secondary]
+            appState.activeAccountRef = primary.label
+
+            // 1. Start destructive wipe of primary; pause inside its post-wipe `refreshAccounts()`.
+            let wipeTask = Task { @MainActor in
+                await appState.signOutAndWipeActiveAccount()
+            }
+            try await firstRefreshEntered.wait()
+
+            // Even while post-wipe refresh is paused, the wiped row is already removed locally.
+            #expect(!appState.accounts.contains { $0.accountIdHex == primary.accountIdHex })
+
+            // 2. While the wipe's refresh is paused, an overlapping `leaveUnlinkedAccount`
+            //    advances the membership revision and its own refresh throws.
+            await appState.leaveUnlinkedAccount(accountIdHex: secondary.accountIdHex)
+
+            // 3. Release the wipe's superseded refresh: it exits via the revision guard, yet
+            //    primary remains absent and secondary remains signedOut+unlinked.
+            releaseFirstRefresh.signal()
+            let wiped = await wipeTask.value
+            #expect(wiped)
+            #expect(!appState.accounts.contains { $0.accountIdHex == primary.accountIdHex })
+            let secondaryRow = try #require(appState.accounts.first { $0.accountIdHex == secondary.accountIdHex })
+            #expect(secondaryRow.signedOut)
+            #expect(secondaryRow.unlinked)
+            #expect(!appState.isAccountEligibleForDeviceSecurity(
+                accountIdHex: primary.accountIdHex,
+                accountRef: primary.label
+            ))
+            #expect(!appState.isAccountEligibleForDeviceSecurity(
+                accountIdHex: secondary.accountIdHex,
+                accountRef: secondary.label
+            ))
+        }
+    }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func resyncAfterFailedExitReadsLiveCompromiseWarningAndStopsIfScopeChanges() async throws {
+        try await withTestClient { client in
+            let watchdog = MarmotFixtureWatchdog.start("Resync live compromise test hung", breaking: client)
+            defer { watchdog.cancel() }
+            try await client.startRuntime()
+
+            let profileA = AccountSummaryFfi(
+                label: "profile-a",
+                accountIdHex: hex("a1"),
+                localSigning: true,
+                externalSigning: false,
+                signedOut: false,
+                running: true,
+                unlinked: false
+            )
+            let profileB = AccountSummaryFfi(
+                label: "profile-b",
+                accountIdHex: hex("b2"),
+                localSigning: true,
+                externalSigning: false,
+                signedOut: false,
+                running: true,
+                unlinked: false
+            )
+            let signIn = UnrecognizedSignInFfi(
+                slotIdHex: hex("f1"),
+                client: "Unknown Client",
+                appearedAt: 4_000,
+                lastSeenAt: 4_000,
+                beforeThisDevice: false,
+                signedIn: true,
+                state: .prompt,
+                linkedBySlotIdHex: nil,
+                previouslyLinkedHere: false,
+                otherPqKey: false
+            )
+            let warning = CompromiseWarningItemFfi(
+                reason: .rejectedSignIn,
+                slotIdHex: hex("f2"),
+                keyPackageRefHex: nil,
+                occurredAt: 4_100
+            )
+            let compromiseID = LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                accountIdHex: profileA.accountIdHex,
+                kind: .compromise
+            )
+            let signInID = LocalNotificationProjection.deviceSecurityNotificationIdentifier(
+                accountIdHex: profileA.accountIdHex,
+                kind: .signIn
+            )
+
+            // Case 1: Compromise warning arrives while `syncSignInNotifications` awaits -> must post, not withdraw.
+            let signInEntered = TestLatch()
+            let releaseSignIn = TestLatch()
+            defer { releaseSignIn.signal() }
+            let holdNextSignIn = Mutex(false)
+            let scheduled1 = Mutex<[String]>([])
+            let removed1 = Mutex<[String]>([])
+            let notifications1 = AppNotifications.test(
+                authorizationStatusProvider: { .authorized },
+                localNotificationsEnabledProvider: { _ in true },
+                deliveredNotificationIdentifiersRemover: { ids in removed1.withLock { $0.append(contentsOf: ids) } },
+                notificationRequestScheduler: { request in
+                    if request.identifier == signInID,
+                       holdNextSignIn.withLock({ armed -> Bool in
+                           guard armed else { return false }
+                           armed = false
+                           return true
+                       }) {
+                        signInEntered.signal()
+                        await releaseSignIn.hold()
+                    }
+                    scheduled1.withLock { $0.append(request.identifier) }
+                }
+            )
+            let warningBox1 = Mutex<[CompromiseWarningItemFfi]>([])
+            var calls1 = DeviceLinkCalls()
+            calls1.linkedDevices = { _, _ in [] }
+            calls1.chatsClosed = { _, _ in [] }
+            calls1.leftoverChats = { _, _ in 0 }
+            calls1.startedFresh = { _, _ in false }
+            calls1.signIns = { _, _ in [signIn] }
+            calls1.compromiseWarning = { _, _ in warningBox1.withLock { $0 } }
+            calls1.keyPackageOverdue = { _, _ in false }
+            calls1.historyImports = { _, _ in [] }
+
+            let defaults1 = IsolatedAccountDefaults.make()
+            let state1 = AppState.test(
+                client: client,
+                notifications: notifications1,
+                preferenceDefaults: defaults1,
+                deviceLinkCalls: calls1
+            )
+            notifications1.configure(appState: state1)
+            state1.setAppSceneActive(true)
+            state1.setPhase(.ready)
+            state1.accountStore.accounts = [profileA]
+            state1.activeAccountRef = profileA.label
+
+            await state1.deviceLinks.refresh(using: state1)
+            // Clear initial signIn schedule so resync has work to await.
+            defaults1.removeObject(forKey: DeviceSecurityAlertLedger.storageKey)
+            scheduled1.withLock { $0.removeAll() }
+            removed1.withLock { $0.removeAll() }
+
+            holdNextSignIn.withLock { $0 = true }
+            state1.deviceLinks.resyncSecurityNotificationsAfterFailedExit(accountRef: profileA.label, using: state1)
+            try await signInEntered.wait()
+
+            // A newer compromise warning arrives while `syncSignInNotifications` is in flight.
+            warningBox1.withLock { $0 = [warning] }
+            let refreshTask = Task { @MainActor in
+                await state1.deviceLinks.refresh(using: state1)
+            }
+            try await eventually { scheduled1.withLock { $0.contains(compromiseID) } }
+
+            releaseSignIn.signal()
+            await refreshTask.value
+            try await eventually { scheduled1.withLock { $0.contains(signInID) } }
+            await notifications1.drainNotificationCenterMutations()
+            #expect(!removed1.withLock { $0.contains(compromiseID) })
+
+            // Case 2: Active profile switches while `syncSignInNotifications` awaits -> must NOT post compromise for A.
+            let signInEntered2 = TestLatch()
+            let releaseSignIn2 = TestLatch()
+            defer { releaseSignIn2.signal() }
+            let holdNextSignIn2 = Mutex(false)
+            let scheduled2 = Mutex<[String]>([])
+            let notifications2 = AppNotifications.test(
+                authorizationStatusProvider: { .authorized },
+                localNotificationsEnabledProvider: { _ in true },
+                notificationRequestScheduler: { request in
+                    if request.identifier == signInID,
+                       holdNextSignIn2.withLock({ armed -> Bool in
+                           guard armed else { return false }
+                           armed = false
+                           return true
+                       }) {
+                        signInEntered2.signal()
+                        await releaseSignIn2.hold()
+                    }
+                    scheduled2.withLock { $0.append(request.identifier) }
+                }
+            )
+            var calls2 = calls1
+            calls2.compromiseWarning = { _, _ in [warning] }
+            let defaults2 = IsolatedAccountDefaults.make()
+            let state2 = AppState.test(
+                client: client,
+                notifications: notifications2,
+                preferenceDefaults: defaults2,
+                deviceLinkCalls: calls2
+            )
+            notifications2.configure(appState: state2)
+            state2.setAppSceneActive(true)
+            state2.setPhase(.ready)
+            state2.accountStore.accounts = [profileA, profileB]
+            state2.activeAccountRef = profileA.label
+
+            await state2.deviceLinks.refresh(using: state2)
+            defaults2.removeObject(forKey: DeviceSecurityAlertLedger.storageKey)
+            scheduled2.withLock { $0.removeAll() }
+
+            holdNextSignIn2.withLock { $0 = true }
+            state2.deviceLinks.resyncSecurityNotificationsAfterFailedExit(accountRef: profileA.label, using: state2)
+            try await signInEntered2.wait()
+
+            // Switch to profile B while profile A's sign-in resync is still awaiting.
+            state2.activeAccountRef = profileB.label
+            releaseSignIn2.signal()
+            try await eventually { scheduled2.withLock { $0.contains(signInID) } }
+            await Task.yield()
+            await notifications2.drainNotificationCenterMutations()
+            #expect(!scheduled2.withLock { $0.contains(compromiseID) })
         }
     }
 }

@@ -43,6 +43,12 @@ nonisolated struct DeviceGroupRefusal: Equatable {
             L10n.string("Enter a shorter device name.")
         case "no_device_group":
             L10n.string("This device isn’t linked to any other devices.")
+        case "not_trusted_device_group":
+            L10n.string("This device isn’t linked to another device yet. Link another device in Settings → Devices first.")
+        case "device_group_forbidden":
+            L10n.string("This chat can’t be repaired from another device.")
+        case "sender_not_tagged":
+            L10n.string("Your linked devices aren’t ready for chat repair yet. Try again in a moment.")
         case "unknown_device":
             L10n.string("That device is no longer in your device list.")
         case "device_group_busy":

@@ -314,6 +314,7 @@ final class GroupDetailsViewModel {
             appState.present(.success(L10n.string("Group info updated"), message: publishMessage(for: summary)))
             return true
         } catch {
+            guard !(error is CancellationError) else { return false }
             await refreshAfterFailedMutation(using: appState)
             actionError = UserFacingError.message(for: error)
             guard !(error is GroupChangeAdvisoryDeclined) else { return false }
@@ -482,9 +483,10 @@ final class GroupDetailsViewModel {
             }
         } catch {
             onProgress(.finishing)
+            onProgress(nil)
+            guard !(error is CancellationError) else { throw error }
             await refreshAfterFailedMutation(using: appState)
             actionError = UserFacingError.message(for: error)
-            onProgress(nil)
             if !(error is GroupChangeAdvisoryDeclined) {
                 Haptics.error()
                 appState.present(UserFacingError.toast(title: L10n.string("Couldn't update group image"), error: error))
@@ -1037,6 +1039,7 @@ final class GroupDetailsViewModel {
     }
 
     private func handleActionError(_ error: Error, title: String, using appState: AppState) {
+        guard !(error is CancellationError) else { return }
         let message = actionMessage(for: error, using: appState)
         actionError = message
         // Choosing Wait is not a failure; the inline note says nothing changed.
@@ -1045,8 +1048,8 @@ final class GroupDetailsViewModel {
         appState.present(.error(title, message: message))
     }
 
-    /// Runs one group change, asking before acknowledging MDK's advisory
-    /// `GroupCatchingUp`/`GroupCommitUndelivered` refusals and retrying.
+    /// Runs one group change, trying a single-group catch-up once on `GroupCatchingUp`
+    /// before asking to acknowledge MDK's advisory refusals and retrying.
     private func performGroupChange<Result>(
         accountRef: String,
         isInvite: Bool = false,
@@ -1065,8 +1068,20 @@ final class GroupDetailsViewModel {
         _ change: () async throws -> Result
     ) async throws -> Result {
         guard let groupIdHex = conversation?.group.groupIdHex else { throw GroupDetailsActionError.noActiveAccount }
+        let isCurrent = { [weak self] in
+            appState.activeAccountRef == accountRef && self?.conversation?.group.groupIdHex == groupIdHex
+        }
         return try await GroupChangeAdvisoryRetry.perform(
             change,
+            catchUp: {
+                try await appState.currentMarmotClient().catchUpGroup(
+                    accountRef: accountRef,
+                    groupIdHex: groupIdHex,
+                    maxWaitMs: nil
+                )
+            },
+            isCurrent: isCurrent,
+            runtimeGeneration: { appState.runtimeGeneration },
             consent: { advisory in
                 await self.advisoryPrompter.requestConsent(for: advisory, isInvite: isInvite)
             },

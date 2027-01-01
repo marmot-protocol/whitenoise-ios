@@ -47,9 +47,11 @@ final class DeviceLinkStoreFixture {
     var compromiseReadByAccount: ((String) async throws -> [CompromiseWarningItemFfi])?
     var start: ((Marmot, String) async throws -> DeviceLinkSnapshotFfi)?
     var cancelLink: ((Marmot, String) async throws -> DeviceLinkSnapshotFfi)?
+    var reportMismatch: ((Marmot, String) async throws -> DeviceLinkSnapshotFfi)?
     var rotate: ((Marmot, String) async throws -> Void)?
     var approval: ((String, String, String, Bool, Bool) async throws -> DeviceLinkSnapshotFfi)?
     var decline: ((String, String) async throws -> DeviceLinkSnapshotFfi)?
+    var reportPromptMismatch: ((String, String) async throws -> DeviceLinkSnapshotFfi)?
     var answerSignIn: ((String, String, SignInResponseFfi) async throws -> Void)?
     var dismissCompromise: ((String) async throws -> Void)?
     var rename: ((String, String, String) async throws -> Void)?
@@ -99,6 +101,10 @@ final class DeviceLinkStoreFixture {
             if let cancelLink = self.cancelLink { return try await cancelLink(marmot, account) }
             preconditionFailure("Unexpected cancelDeviceLink")
         }
+        calls.reportMismatch = { marmot, account in
+            if let reportMismatch = self.reportMismatch { return try await reportMismatch(marmot, account) }
+            preconditionFailure("Unexpected reportDeviceLinkMismatch")
+        }
         calls.rotateKeyPackage = { marmot, account in
             guard let rotate = self.rotate else { preconditionFailure("Unexpected rotateKeyPackage") }
             try await rotate(marmot, account)
@@ -110,6 +116,12 @@ final class DeviceLinkStoreFixture {
         calls.decline = { _, account, prompt in
             guard let decline = self.decline else { preconditionFailure("Unexpected declineDeviceLink") }
             return try await decline(account, prompt)
+        }
+        calls.reportPromptMismatch = { _, account, prompt in
+            guard let reportPromptMismatch = self.reportPromptMismatch else {
+                preconditionFailure("Unexpected reportDeviceLinkPromptMismatch")
+            }
+            return try await reportPromptMismatch(account, prompt)
         }
         calls.answerSignIn = { _, account, slot, response in
             guard let answerSignIn = self.answerSignIn else { preconditionFailure("Unexpected answerSignIn") }

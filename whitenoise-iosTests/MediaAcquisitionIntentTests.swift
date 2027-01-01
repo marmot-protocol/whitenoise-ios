@@ -434,7 +434,9 @@ struct MediaAcquisitionIntentTests {
             .appendingPathComponent("StreamPlaybackCache-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: cachesDirectory) }
 
-        let payload = Data((0..<(2 * 1024 * 1024 + 33)).map { UInt8($0 & 0xff) })
+        let byteCount = 2 * 1024 * 1024 + 33
+        let bytes: [UInt8] = (0..<byteCount).map { UInt8($0 & 0xff) }
+        let payload = Data(bytes)
         let digest = await MediaPlaintextHash.digest(payload)
         let reference = MediaAttachmentReferenceFfi(
             locators: [],

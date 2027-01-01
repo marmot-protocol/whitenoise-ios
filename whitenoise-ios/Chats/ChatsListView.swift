@@ -2519,10 +2519,17 @@ struct ChatsListView: View {
         }, readState: {
             try await readLeaveState(groupIdHex: groupIdHex, context: liveContext)
         }, selfDemote: {
-            _ = try await GroupChangeAdvisoryRetry.perform(prompter: leaveAdvisoryPrompter, client: {
-                liveContext = .init(accountRef: accountRef, runtimeGeneration: appState.runtimeGeneration)
-                return try appState.currentMarmotClient()
-            }, accountRef: accountRef, groupIdHex: groupIdHex) { client in
+            _ = try await GroupChangeAdvisoryRetry.perform(
+                prompter: leaveAdvisoryPrompter,
+                isCurrent: { appState.activeAccountRef == accountRef },
+                runtimeGeneration: { appState.runtimeGeneration },
+                client: {
+                    liveContext = .init(accountRef: accountRef, runtimeGeneration: appState.runtimeGeneration)
+                    return try appState.currentMarmotClient()
+                },
+                accountRef: accountRef,
+                groupIdHex: groupIdHex
+            ) { client in
                 try await client.selfDemoteAdminDetailed(accountRef: accountRef, groupIdHex: groupIdHex)
             }
         }, leave: {

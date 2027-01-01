@@ -1709,6 +1709,83 @@ struct AgentItemSupportTests {
         #expect(stopped.evaluatedState(nowUnixSeconds: 1_001) == .stopped(updatedAt: 1_000))
     }
 
+    @Test func sessionSettingDecodesOwnerOnlyTrueFalseAndMissing() throws {
+        let sessionJson = """
+        {
+          "type": "session",
+          "body": {
+            "harness_version": "0.2.0",
+            "settings": [
+              {"id": "answers", "label": "Answers in this group", "value": "mentions", "options": ["mentions", "all"], "owner_only": true},
+              {"id": "model", "label": "Model", "value": "gpt-5", "options": ["gpt-5"], "owner_only": false},
+              {"id": "mode", "label": "Mode", "value": "plan", "options": ["plan", "build"]},
+              {"id": "prompt", "label": "Who may prompt", "value": "everyone", "options": ["default", "owner", "everyone"], "owner_only": true},
+              {"id": "approve", "label": "Who may approve", "value": "owner", "options": ["default", "owner", "everyone"], "owner_only": "invalid"}
+            ]
+          }
+        }
+        """
+        guard case .session(let session) = AgentItemBody.parse(fieldsJson: sessionJson, expectedType: "session") else {
+            Issue.record("Expected session body")
+            return
+        }
+        let byId = Dictionary(uniqueKeysWithValues: session.settings.map { ($0.id, $0) })
+        #expect(byId["answers"]?.ownerOnly == true)
+        #expect(byId["model"]?.ownerOnly == false)
+        #expect(byId["mode"]?.ownerOnly == false)
+        #expect(byId["prompt"]?.ownerOnly == true)
+        #expect(byId["approve"]?.ownerOnly == false)
+    }
+
+    @Test func sessionSettingEditabilityRespectsOwnerOnlyAndStatedOwner() {
+        let owner = hex("11")
+        let otherMember = hex("22")
+
+        let ownerOnlyHarness = AgentItemBody.SessionSetting(
+            id: "answers",
+            label: "Answers in this group",
+            value: "mentions",
+            options: ["mentions", "all"],
+            ownerOnly: true
+        )
+        let ownerOnlyPermission = AgentItemBody.SessionSetting(
+            id: "prompt",
+            label: "Who may prompt",
+            value: "owner",
+            options: ["default", "owner", "everyone"],
+            ownerOnly: true
+        )
+        let editableSetting = AgentItemBody.SessionSetting(
+            id: "model",
+            label: "Model",
+            value: "gpt-5",
+            options: ["gpt-5"],
+            ownerOnly: false
+        )
+
+        // Owner can edit owner-only settings (case-insensitive pubkey comparison).
+        #expect(ownerOnlyHarness.isEditable(ownerHex: owner, myAccountId: owner))
+        #expect(ownerOnlyHarness.isEditable(ownerHex: owner.uppercased(), myAccountId: owner.lowercased()))
+        #expect(ownerOnlyPermission.isEditable(ownerHex: owner, myAccountId: owner))
+
+        // Another group member (or unknown active identity) cannot edit owner-only settings.
+        #expect(!ownerOnlyHarness.isEditable(ownerHex: owner, myAccountId: otherMember))
+        #expect(!ownerOnlyPermission.isEditable(ownerHex: owner, myAccountId: otherMember))
+        #expect(!ownerOnlyHarness.isEditable(ownerHex: owner, myAccountId: nil))
+        #expect(!ownerOnlyHarness.isEditable(ownerHex: owner, myAccountId: ""))
+
+        // If the agent does not state an owner, keep current editable behaviour.
+        #expect(ownerOnlyHarness.isEditable(ownerHex: nil, myAccountId: otherMember))
+        #expect(ownerOnlyHarness.isEditable(ownerHex: "", myAccountId: otherMember))
+        #expect(ownerOnlyHarness.isEditable(ownerHex: "   ", myAccountId: otherMember))
+        #expect(ownerOnlyPermission.isEditable(ownerHex: nil, myAccountId: otherMember))
+
+        // Settings without owner_only remain editable for everyone.
+        #expect(editableSetting.isEditable(ownerHex: owner, myAccountId: owner))
+        #expect(editableSetting.isEditable(ownerHex: owner, myAccountId: otherMember))
+        #expect(editableSetting.isEditable(ownerHex: nil, myAccountId: otherMember))
+    }
+
     @Test func repeatedSingleCardinalityTagsAreIgnoredOnKind9() {
         let singleCommentary = [MessageTagFfi(values: ["phase", "commentary"]), MessageTagFfi(values: ["turn", "t1"])]
         #expect(MessageSemantics.isAgentCommentary(tags: singleCommentary))
