@@ -4911,8 +4911,7 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     /**
      * Validate a canonical Signal pack link, then refuse before any network
      * call. The pinned importer cannot be address-pinned, so this command
-     * does not download, upload, or publish. External-signer rejection is
-     * unchanged for a future pinned fetch.
+     * does not download, upload, or publish.
      */
     func importSignalStickerPack(accountRef: String, signalLink: String, blossomServer: String?) async throws  -> StickerImportResultFfi
 
@@ -5406,7 +5405,8 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * fails with `PeerPqKeyUnconfirmed`.
      * Answers from the account's last published state: it waits for no
      * running work, and can miss an alert that work raised but has not
-     * published yet. Refresh on `PeerPqKeyAlertsChanged`.
+     * published yet. Until the opening account publishes its first state,
+     * it waits for it. Refresh on `PeerPqKeyAlertsChanged`.
      */
     func peerPqKeyAlerts(accountRef: String) async throws  -> [PeerPqKeyAlertFfi]
 
@@ -10982,8 +10982,7 @@ open func historyNotices(accountRef: String)async throws  -> [HistoryNoticeFfi] 
     /**
      * Validate a canonical Signal pack link, then refuse before any network
      * call. The pinned importer cannot be address-pinned, so this command
-     * does not download, upload, or publish. External-signer rejection is
-     * unchanged for a future pinned fetch.
+     * does not download, upload, or publish.
      */
 open func importSignalStickerPack(accountRef: String, signalLink: String, blossomServer: String?)async throws  -> StickerImportResultFfi  {
     return
@@ -12195,7 +12194,8 @@ open func pauseMaintenance(accountRef: String)async throws   {
      * fails with `PeerPqKeyUnconfirmed`.
      * Answers from the account's last published state: it waits for no
      * running work, and can miss an alert that work raised but has not
-     * published yet. Refresh on `PeerPqKeyAlertsChanged`.
+     * published yet. Until the opening account publishes its first state,
+     * it waits for it. Refresh on `PeerPqKeyAlertsChanged`.
      */
 open func peerPqKeyAlerts(accountRef: String)async throws  -> [PeerPqKeyAlertFfi]  {
     return
@@ -16944,9 +16944,10 @@ public func FfiConverterTypeMarmot_lower(_ value: Marmot) -> UnsafeMutableRawPoi
 
 /**
  * Cancellation and progress for one file-backed media operation. Create one
- * per operation; `processed_bytes` is monotonic across the copy into the
- * account's encrypted media store, the digest pass over that copy and the
- * body transfer, and is not a percentage. Cancellation observed before
+ * per operation. `progress` tells what it is doing and how far that is.
+ * `processed_bytes` is monotonic across the copy into the account's encrypted
+ * media store, the digest pass over that copy and the body transfer, and is
+ * not a percentage: it stands still while a body is sent again. Cancellation observed before
  * message admission starts prevents publication. Admission is not
  * interruptible once started; delivery follows the normal local-send status.
  */
@@ -16958,12 +16959,15 @@ public protocol MediaFileTransferControlFfiProtocol: AnyObject, Sendable {
 
     func processedBytes()  -> UInt64
 
+    func progress()  -> MediaFileTransferProgressFfi
+
 }
 /**
  * Cancellation and progress for one file-backed media operation. Create one
- * per operation; `processed_bytes` is monotonic across the copy into the
- * account's encrypted media store, the digest pass over that copy and the
- * body transfer, and is not a percentage. Cancellation observed before
+ * per operation. `progress` tells what it is doing and how far that is.
+ * `processed_bytes` is monotonic across the copy into the account's encrypted
+ * media store, the digest pass over that copy and the body transfer, and is
+ * not a percentage: it stands still while a body is sent again. Cancellation observed before
  * message admission starts prevents publication. Admission is not
  * interruptible once started; delivery follows the normal local-send status.
  */
@@ -17042,6 +17046,13 @@ open func isCancelled() -> Bool  {
 open func processedBytes() -> UInt64  {
     return try!  FfiConverterUInt64.lift(try! rustCall() {
     uniffi_marmot_uniffi_fn_method_mediafiletransfercontrolffi_processed_bytes(self.uniffiClonePointer(),$0
+    )
+})
+}
+
+open func progress() -> MediaFileTransferProgressFfi  {
+    return try!  FfiConverterTypeMediaFileTransferProgressFfi_lift(try! rustCall() {
+    uniffi_marmot_uniffi_fn_method_mediafiletransfercontrolffi_progress(self.uniffiClonePointer(),$0
     )
 })
 }
@@ -40187,6 +40198,119 @@ public func FfiConverterTypeMediaDownloadResultFfi_lift(_ buf: RustBuffer) throw
 #endif
 public func FfiConverterTypeMediaDownloadResultFfi_lower(_ value: MediaDownloadResultFfi) -> RustBuffer {
     return FfiConverterTypeMediaDownloadResultFfi.lower(value)
+}
+
+
+/**
+ * Where a file-backed media operation stands. Its bytes start again at 0 with
+ * each phase, each file of the batch and each attempt, so a bar over them
+ * goes back when a body is sent again.
+ */
+public struct MediaFileTransferProgressFfi {
+    public var phase: MediaFileTransferPhaseFfi
+    /**
+     * Bytes handled in this phase, for this file and attempt.
+     */
+    public var phaseBytes: UInt64
+    /**
+     * What `phase_bytes` counts up to; 0 while there is nothing to count.
+     * A ciphertext is 16 bytes longer than its file.
+     */
+    public var phaseTotalBytes: UInt64
+    /**
+     * How often this file has been offered to a server in this phase, from 1.
+     * While retrying, the attempts that failed so far; 0 in other phases.
+     */
+    public var attempt: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(phase: MediaFileTransferPhaseFfi,
+        /**
+         * Bytes handled in this phase, for this file and attempt.
+         */phaseBytes: UInt64,
+        /**
+         * What `phase_bytes` counts up to; 0 while there is nothing to count.
+         * A ciphertext is 16 bytes longer than its file.
+         */phaseTotalBytes: UInt64,
+        /**
+         * How often this file has been offered to a server in this phase, from 1.
+         * While retrying, the attempts that failed so far; 0 in other phases.
+         */attempt: UInt32) {
+        self.phase = phase
+        self.phaseBytes = phaseBytes
+        self.phaseTotalBytes = phaseTotalBytes
+        self.attempt = attempt
+    }
+}
+
+#if compiler(>=6)
+extension MediaFileTransferProgressFfi: Sendable {}
+#endif
+
+
+extension MediaFileTransferProgressFfi: Equatable, Hashable {
+    public static func ==(lhs: MediaFileTransferProgressFfi, rhs: MediaFileTransferProgressFfi) -> Bool {
+        if lhs.phase != rhs.phase {
+            return false
+        }
+        if lhs.phaseBytes != rhs.phaseBytes {
+            return false
+        }
+        if lhs.phaseTotalBytes != rhs.phaseTotalBytes {
+            return false
+        }
+        if lhs.attempt != rhs.attempt {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(phase)
+        hasher.combine(phaseBytes)
+        hasher.combine(phaseTotalBytes)
+        hasher.combine(attempt)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMediaFileTransferProgressFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MediaFileTransferProgressFfi {
+        return
+            try MediaFileTransferProgressFfi(
+                phase: FfiConverterTypeMediaFileTransferPhaseFfi.read(from: &buf),
+                phaseBytes: FfiConverterUInt64.read(from: &buf),
+                phaseTotalBytes: FfiConverterUInt64.read(from: &buf),
+                attempt: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MediaFileTransferProgressFfi, into buf: inout [UInt8]) {
+        FfiConverterTypeMediaFileTransferPhaseFfi.write(value.phase, into: &buf)
+        FfiConverterUInt64.write(value.phaseBytes, into: &buf)
+        FfiConverterUInt64.write(value.phaseTotalBytes, into: &buf)
+        FfiConverterUInt32.write(value.attempt, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMediaFileTransferProgressFfi_lift(_ buf: RustBuffer) throws -> MediaFileTransferProgressFfi {
+    return try FfiConverterTypeMediaFileTransferProgressFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMediaFileTransferProgressFfi_lower(_ value: MediaFileTransferProgressFfi) -> RustBuffer {
+    return FfiConverterTypeMediaFileTransferProgressFfi.lower(value)
 }
 
 
@@ -67104,6 +67228,130 @@ extension MediaAttachmentRejectionKindFfi: Equatable, Hashable {}
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * What a file-backed media operation is doing now.
+ */
+
+public enum MediaFileTransferPhaseFfi {
+
+    /**
+     * Copying one file, reading the source to match an existing client
+     * token (which then returns the saved receipt without staging a copy), or
+     * not started yet.
+     */
+    case preparing
+    /**
+     * Reading the copy of one file to find the digest of its ciphertext.
+     */
+    case encrypting
+    /**
+     * Sending one ciphertext to a server, or waiting for that server's
+     * answer once all of its bytes are sent.
+     */
+    case uploading
+    /**
+     * Every server failed for now: waiting before asking some of them again.
+     */
+    case retrying
+    /**
+     * Copying one uploaded ciphertext to a server of the deployment, which
+     * may fail without failing the upload.
+     */
+    case mirroring
+    /**
+     * Every file is uploaded: storing the result and, for an upload that also
+     * sends, admitting its message.
+     */
+    case finishing
+}
+
+
+#if compiler(>=6)
+extension MediaFileTransferPhaseFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMediaFileTransferPhaseFfi: FfiConverterRustBuffer {
+    typealias SwiftType = MediaFileTransferPhaseFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MediaFileTransferPhaseFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .preparing
+
+        case 2: return .encrypting
+
+        case 3: return .uploading
+
+        case 4: return .retrying
+
+        case 5: return .mirroring
+
+        case 6: return .finishing
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: MediaFileTransferPhaseFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .preparing:
+            writeInt(&buf, Int32(1))
+
+
+        case .encrypting:
+            writeInt(&buf, Int32(2))
+
+
+        case .uploading:
+            writeInt(&buf, Int32(3))
+
+
+        case .retrying:
+            writeInt(&buf, Int32(4))
+
+
+        case .mirroring:
+            writeInt(&buf, Int32(5))
+
+
+        case .finishing:
+            writeInt(&buf, Int32(6))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMediaFileTransferPhaseFfi_lift(_ buf: RustBuffer) throws -> MediaFileTransferPhaseFfi {
+    return try FfiConverterTypeMediaFileTransferPhaseFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMediaFileTransferPhaseFfi_lower(_ value: MediaFileTransferPhaseFfi) -> RustBuffer {
+    return FfiConverterTypeMediaFileTransferPhaseFfi.lower(value)
+}
+
+
+extension MediaFileTransferPhaseFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * Eligibility of one requested account, not a Welcome delivery receipt.
  */
 
@@ -82564,7 +82812,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_history_notices() != 5144) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_import_signal_sticker_pack() != 21694) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_import_signal_sticker_pack() != 18676) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_initialize_chat_read_state() != 22879) {
@@ -82741,7 +82989,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_pause_maintenance() != 52660) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_peer_pq_key_alerts() != 59931) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_peer_pq_key_alerts() != 24879) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_pending_external_tree_invites() != 6741) {
@@ -83408,6 +83656,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_mediafiletransfercontrolffi_processed_bytes() != 10989) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_mediafiletransfercontrolffi_progress() != 17336) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_messagedraftrevisionffi_includes_chat_list_version() != 40294) {
