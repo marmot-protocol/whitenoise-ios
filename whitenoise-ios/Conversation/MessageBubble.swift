@@ -4701,6 +4701,7 @@ private struct FullscreenMediaPrepared: Identifiable {
     let id: String
     let item: MessageMediaAttachment
     let data: Data?
+    var dataIsDisplayOnly: Bool = false
     var pendingSelection: MessageMediaGallery.PendingSelection? = nil
 }
 
@@ -4712,14 +4713,38 @@ private struct ForwardMediaPayload: Identifiable {
 }
 
 enum MessageMediaFullscreenPresentation {
-    /// Prepared fullscreen bytes may only be forwarded immediately when the
-    /// item is not carrying a pre-sanitized display-only overlay; otherwise
-    /// forwarding resolves the published sanitized bytes from MDK.
-    static func immediateForwardData(
+    enum ForwardSourceResolution: Equatable {
+        case immediate(Data)
+        case loadPublished(MessageMediaAttachment)
+    }
+
+    /// Prepared fullscreen bytes may only be forwarded immediately when neither
+    /// the captured bytes nor the current item are a pre-sanitized display-only
+    /// overlay; otherwise forwarding resolves the published bytes from MDK.
+    static func forwardSource(
         for item: MessageMediaAttachment,
-        preparedData: Data?
-    ) -> Data? {
-        item.localDataIsDisplayOnly ? nil : preparedData
+        preparedData: Data?,
+        preparedDataIsDisplayOnly: Bool
+    ) -> ForwardSourceResolution {
+        if let preparedData, !preparedDataIsDisplayOnly, !item.localDataIsDisplayOnly {
+            return .immediate(preparedData)
+        }
+        return .loadPublished(item.forPublishedExport)
+    }
+
+    /// Resolves the bytes submitted by the Forward chooser. If a pending photo
+    /// confirmed as a display-only overlay while the chooser was open, resolves
+    /// the published sanitized bytes instead of submitting the pre-upload bytes.
+    static func resolveSubmittedForwardData(
+        verified: MessageMediaAttachment?,
+        initialData: Data,
+        loadPublished: (MessageMediaAttachment) async throws -> Data
+    ) async throws -> Data? {
+        guard let verified else { return nil }
+        if verified.localDataIsDisplayOnly {
+            return try await loadPublished(verified.forPublishedExport)
+        }
+        return initialData
     }
 
     /// Leave detail for zooming, with a hard ceiling on peer-controlled bitmap allocation.
@@ -4958,9 +4983,17 @@ struct MessageMediaFullscreenGalleryView: View {
                 ForwardMessageSheet(
                     media: prepared.item,
                     data: prepared.data,
-                    verifySource: { item in
-                        if let transcriptHistory { return try await transcriptHistory.verifyForward(item, prepared.pendingSelection) }
-                        return try await gallery.mayExport(item, verify: nil)
+                    resolveSourceData: { item, initialData in
+                        if let transcriptHistory {
+                            let verified = try await transcriptHistory.verifyForward(item, prepared.pendingSelection)
+                            return try await MessageMediaFullscreenPresentation.resolveSubmittedForwardData(
+                                verified: verified,
+                                initialData: initialData,
+                                loadPublished: { try await onLoadMedia.data(for: $0, demand: .explicit) }
+                            )
+                        }
+                        guard try await gallery.mayExport(item, verify: nil) else { return nil }
+                        return initialData
                     },
                     viewModel: forwardingContext.viewModel,
                     destinationProvider: forwardingContext.destinationProvider
@@ -5035,6 +5068,7 @@ struct MessageMediaFullscreenGalleryView: View {
             onData: { data in
                 guard selectedItemID == item.id, selectedItem != nil else { return }
                 preparedMedia = FullscreenMediaPrepared(id: item.id, item: item, data: data,
+                    dataIsDisplayOnly: item.localDataIsDisplayOnly,
                     pendingSelection: gallery.pendingSelection(for: item.id))
             },
             onToggleChrome: toggleChrome,
@@ -5089,6 +5123,7 @@ struct MessageMediaFullscreenGalleryView: View {
     private var currentPreparedMedia: FullscreenMediaPrepared? {
         guard let selectedItem, let preparedMedia, selectedItem.canUseBytesPrepared(for: preparedMedia.item) else { return nil }
         return FullscreenMediaPrepared(id: selectedItem.id, item: selectedItem, data: preparedMedia.data,
+            dataIsDisplayOnly: preparedMedia.dataIsDisplayOnly || selectedItem.localDataIsDisplayOnly,
             pendingSelection: preparedMedia.pendingSelection)
     }
 
@@ -5175,10 +5210,13 @@ struct MessageMediaFullscreenGalleryView: View {
 
     private func forwardSelectedMedia() {
         guard let prepared = currentPreparedMedia else { return }
-        if let data = MessageMediaFullscreenPresentation.immediateForwardData(
+        let item: MessageMediaAttachment
+        switch MessageMediaFullscreenPresentation.forwardSource(
             for: prepared.item,
-            preparedData: prepared.data
+            preparedData: prepared.data,
+            preparedDataIsDisplayOnly: prepared.dataIsDisplayOnly
         ) {
+        case .immediate(let data):
             forwardMedia = ForwardMediaPayload(
                 id: prepared.id,
                 item: prepared.item,
@@ -5186,9 +5224,10 @@ struct MessageMediaFullscreenGalleryView: View {
                 pendingSelection: prepared.pendingSelection
             )
             return
+        case .loadPublished(let publishedItem):
+            item = publishedItem
         }
         guard mediaActionTask == nil else { return }
-        let item = prepared.item.forPublishedExport
         let pendingSelection = prepared.pendingSelection
         let taskID = UUID()
         mediaActionTaskID = taskID

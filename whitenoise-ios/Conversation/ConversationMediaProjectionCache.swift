@@ -314,6 +314,7 @@ nonisolated struct OwnSendMediaStore {
         )
         overlaid.localDataIsDisplayOnly = !own.matchesPublishedPlaintext
         overlaid.sourceHint = item.sourceHint
+        overlaid.ownerMessageIdHex = item.ownerMessageIdHex
         overlaid.demand = item.demand
         return overlaid
     }

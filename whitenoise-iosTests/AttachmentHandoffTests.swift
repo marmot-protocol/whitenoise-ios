@@ -1022,4 +1022,85 @@ struct AttachmentHandoffTests {
             #expect(try Data(contentsOf: unwrapped.url) == published)
         }
     }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func downloaderExplicitExportUsesPreservedOwnerMessageIdWhenUnsourced() async throws {
+        let preSanitized = Data("pre-sanitized-exif-photo".utf8)
+        let published = Data("sanitized-photo".utf8)
+        let publishedSha = await MediaPlaintextHash.digest(published)
+        let reference = MediaAttachmentReferenceFfi(
+            locators: [MediaLocatorFfi(kind: "blossom-v1", value: "https://example.com/sanitized.jpg")],
+            ciphertextSha256: String(repeating: "a", count: 64),
+            plaintextSha256: publishedSha,
+            nonceHex: String(repeating: "2", count: 24),
+            fileName: "photo.jpg",
+            mediaType: "image/jpeg",
+            version: .v2,
+            sourceEpoch: 3,
+            dim: nil,
+            thumbhash: nil
+        )
+
+        var store = OwnSendMediaStore()
+        let draft = MediaDraftAttachment(fileName: "photo.jpg", mediaType: "image/jpeg", data: preSanitized, dim: nil)
+        store.retain(draft.displayItem, plaintextSha256: publishedSha, matchesPublishedPlaintext: false)
+
+        var unsourcedRow = MessageMediaAttachment(
+            id: "row:0",
+            reference: reference,
+            fileName: "photo.jpg",
+            mediaType: "image/jpeg",
+            dim: nil,
+            localData: nil,
+            localTarget: nil
+        )
+        unsourcedRow.ownerMessageIdHex = "owner-message-unsourced"
+        let overlaid = store.overlay(unsourcedRow)
+        #expect(overlaid.localData == preSanitized)
+        #expect(overlaid.localDataIsDisplayOnly)
+        #expect(overlaid.ownerMessageIdHex == "owner-message-unsourced")
+
+        @MainActor final class EmptyMediaCache: ConversationMediaCacheAccessing {
+            let producerGeneration = 1
+            func isCurrent(_ producerGeneration: Int) -> Bool { producerGeneration == self.producerGeneration }
+            func cachedData(for reference: MediaAttachmentReferenceFfi) async -> Data? { nil }
+            func store(_ data: Data, for reference: MediaAttachmentReferenceFfi, producerGeneration: Int?) async {}
+        }
+
+        var downloadedMessageId: String?
+        let downloader = ConversationMediaDownloader(
+            cache: EmptyMediaCache(),
+            locatorResolver: { _ in ["93.184.216.34"] },
+            downloadMedia: { _, _, _, messageIdHex, _ in
+                downloadedMessageId = messageIdHex
+                return MediaDownloadResultFfi(
+                    plaintext: published,
+                    fileName: "photo.jpg",
+                    mediaType: "image/jpeg",
+                    sizeBytes: UInt64(published.count),
+                    verification: AttachmentVerificationFfi(
+                        kind: .jpeg,
+                        declaredMediaType: "image/jpeg",
+                        declaredMatch: .matches,
+                        openClass: .media,
+                        fileName: "photo.jpg"
+                    )
+                )
+            }
+        )
+
+        try await withTestClient { client in
+            let appState = AppState.test(client: client)
+            appState.activeAccountRef = "account-a"
+            var exportItem = overlaid.forPublishedExport
+            exportItem.demand = .explicit
+            let data = try await downloader.data(
+                for: exportItem,
+                groupIdHex: String(repeating: "ab", count: 32),
+                appState: appState
+            )
+            #expect(downloadedMessageId == "owner-message-unsourced")
+            #expect(data == published)
+        }
+    }
 }

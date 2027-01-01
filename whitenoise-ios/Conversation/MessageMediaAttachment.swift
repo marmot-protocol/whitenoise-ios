@@ -496,6 +496,12 @@ nonisolated struct MessageMediaAttachment: Identifiable, Hashable {
         localDataIsDisplayOnly ? nil : localData
     }
 
+    /// Whether this attachment may be shared from host-held own-send bytes when
+    /// MDK has not returned a handoff lease.
+    func canShareOwnBytesWithoutLease(direction: String) -> Bool {
+        direction == "sent" && exportableLocalData != nil
+    }
+
     /// Returns a copy without any pre-sanitized display-only bytes so export
     /// paths resolve the published bytes from MDK instead.
     var forPublishedExport: Self {
