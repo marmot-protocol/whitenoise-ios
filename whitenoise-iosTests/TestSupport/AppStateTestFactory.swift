@@ -13,8 +13,6 @@ extension AppState {
     /// The suites and directories are removed when the state is released.
     ///
     /// Not isolated:
-    /// - authorization, category and scheduling calls still go to the system
-    ///   `UNUserNotificationCenter` unless a test injects handlers;
     /// - without a `client`, `bootstrap()` builds its runtime through
     ///   `runtimeClientFactory`, which defaults to
     ///   `AppContainerConfig.productionMarmotRoot()`;
@@ -100,27 +98,33 @@ extension AppState {
 }
 
 extension AppNotifications {
-    /// Notifications that never wait for SpringBoard to set the app badge or
-    /// list notifications. `AppState` awaits those calls during suspension and
-    /// sign-out, and a freshly booted simulator can take minutes to answer.
+    /// Notifications isolated from the system `UNUserNotificationCenter`
+    /// (`center: nil`), so tests never block on SpringBoard XPC calls (badge
+    /// writes, listing, pending/delivered removals, category registration,
+    /// authorization, or scheduling) and never overwrite the shared delegate.
     @MainActor
     static func test(
         requestAuthorizationHandler: (() async throws -> Bool)? = nil,
         authorizationStatusProvider: (() async -> UNAuthorizationStatus)? = nil,
-        remoteNotificationRegistrar: (() -> Void)? = nil,
+        remoteNotificationRegistrar: (() -> Void)? = {},
         applicationBadgeCountSetter: @escaping (Int) async throws -> Void = { _ in },
         pendingNotificationDescriptorsProvider: @escaping () async -> [DeliveredNotificationDescriptor] = { [] },
         deliveredNotificationDescriptorsProvider: @escaping () async -> [DeliveredNotificationDescriptor] = { [] },
         pendingNotificationRequestsRemover: (@Sendable ([String]) -> Void)? = nil,
         deliveredNotificationIdentifiersRemover: (@Sendable ([String]) -> Void)? = nil,
+        notificationCategoriesSetter: (@Sendable (Set<UNNotificationCategory>) -> Void)? = nil,
+        activeNotificationCategoryIdentifiersProvider: (@Sendable () -> [String]?)? = nil,
+        quickReactionDefaultsSuiteName: String? = nil,
         notificationRequestScheduler: ((UNNotificationRequest) async throws -> Void)? = nil,
         notificationClock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         actionClock: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
         notificationPreviewModeProvider: @escaping @MainActor () -> NotificationPreviewMode = {
             NotificationPreviewStore.mode()
-        }
+        },
+        cleanupSessionID: String = UUID().uuidString
     ) -> AppNotifications {
         AppNotifications(
+            center: nil,
             requestAuthorizationHandler: requestAuthorizationHandler,
             authorizationStatusProvider: authorizationStatusProvider,
             remoteNotificationRegistrar: remoteNotificationRegistrar,
@@ -129,10 +133,14 @@ extension AppNotifications {
             deliveredNotificationDescriptorsProvider: deliveredNotificationDescriptorsProvider,
             pendingNotificationRequestsRemover: pendingNotificationRequestsRemover,
             deliveredNotificationIdentifiersRemover: deliveredNotificationIdentifiersRemover,
+            notificationCategoriesSetter: notificationCategoriesSetter,
+            activeNotificationCategoryIdentifiersProvider: activeNotificationCategoryIdentifiersProvider,
+            quickReactionDefaultsSuiteName: quickReactionDefaultsSuiteName,
             notificationRequestScheduler: notificationRequestScheduler,
             notificationClock: notificationClock,
             actionClock: actionClock,
-            notificationPreviewModeProvider: notificationPreviewModeProvider
+            notificationPreviewModeProvider: notificationPreviewModeProvider,
+            cleanupSessionID: cleanupSessionID
         )
     }
 }

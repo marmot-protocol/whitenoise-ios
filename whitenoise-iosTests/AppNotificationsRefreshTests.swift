@@ -1926,6 +1926,25 @@ struct AppNotificationsRefreshTests {
         #expect(posted.map(\.identifier) == ["action-failure:\(survivingRoute.notificationKey)"])
     }
 
+    @Test func testHelperIsolatesFromSystemNotificationCenter() async throws {
+        let notifications = AppNotifications.test()
+        notifications.installDelegate()
+        #expect(UNUserNotificationCenter.current().delegate !== notifications)
+        #expect(await notifications.authorizationStatus() == .notDetermined)
+        #expect(try await notifications.requestAuthorization() == false)
+
+        await notifications.present(update: Self.messageUpdate("msg-isolated"))
+        await notifications.reconcileDeliveredNotificationsAfterRead(
+            accountRef: "account-a",
+            groupIdHex: "group-a",
+            readMessageIdHexes: ["msg-isolated"],
+            conversationStillHasUnread: false
+        )
+        notifications.removeAllNotifications()
+        await notifications.drainNotificationCenterMutations()
+        await notifications.setApplicationBadgeCount(1)
+    }
+
     private static func messageUpdate(
         _ messageIdHex: String,
         accountRef: String = "account-a",
