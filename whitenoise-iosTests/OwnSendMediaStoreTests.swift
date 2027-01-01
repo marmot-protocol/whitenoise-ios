@@ -75,20 +75,54 @@ struct OwnSendMediaStoreTests {
             ) == .loadPublished(baseRow)
         )
 
+        // Re-selecting a fullscreen page after the overlay is evicted still remembers
+        // that its cached bytes came from a display-only preview.
+        var pageBytes = MessageMediaFullscreenPresentation.PreparedPageBytes()
+        pageBytes.adoptInitialIfNeeded(overlaid.localData, isDisplayOnly: overlaid.localDataIsDisplayOnly)
+        #expect(pageBytes.data == preSanitized)
+        #expect(pageBytes.isDisplayOnly)
+        // Overlay evicted: live gallery item now has `localData == nil` and `localDataIsDisplayOnly == false`,
+        // yet re-reporting `pageBytes` still forces published-byte resolution.
+        #expect(
+            MessageMediaFullscreenPresentation.forwardSource(
+                for: baseRow,
+                preparedData: pageBytes.data,
+                preparedDataIsDisplayOnly: pageBytes.isDisplayOnly
+            ) == .loadPublished(baseRow)
+        )
+
         // A pending photo that confirms as display-only while the Forward chooser is open
-        // resolves published bytes at submission instead of forwarding pre-sanitized bytes.
+        // resolves published bytes at submission and revalidates authorization after the load.
         var loadedItem: MessageMediaAttachment?
+        var verifyCalls = 0
         let submitted = try await MessageMediaFullscreenPresentation.resolveSubmittedForwardData(
-            verified: overlaid,
+            verify: {
+                verifyCalls += 1
+                return overlaid
+            },
             initialData: preSanitized,
             loadPublished: { item in
                 loadedItem = item
                 return published
             }
         )
+        #expect(verifyCalls == 2)
         #expect(loadedItem?.localData == nil)
         #expect(loadedItem?.ownerMessageIdHex == "owner-message-id")
         #expect(submitted == published)
+
+        // If the source is deleted or hidden while the published-byte load is suspended,
+        // submission refuses to forward the downloaded bytes.
+        var sourceStillVisible = true
+        let revokedSubmission = try await MessageMediaFullscreenPresentation.resolveSubmittedForwardData(
+            verify: { sourceStillVisible ? overlaid : nil },
+            initialData: preSanitized,
+            loadPublished: { _ in
+                sourceStillVisible = false
+                return published
+            }
+        )
+        #expect(revokedSubmission == nil)
 
         let unchangedData = Data([0x01, 0x02, 0x03])
         store.retain(draftItem(unchangedData), plaintextSha256: "unchanged-sha", matchesPublishedPlaintext: true)
@@ -105,13 +139,13 @@ struct OwnSendMediaStoreTests {
             ) == .immediate(unchangedData)
         )
         let unchangedSubmitted = try await MessageMediaFullscreenPresentation.resolveSubmittedForwardData(
-            verified: unchanged,
+            verify: { unchanged },
             initialData: unchangedData,
             loadPublished: { _ in Issue.record("Unchanged own send should not reload"); return Data() }
         )
         #expect(unchangedSubmitted == unchangedData)
         let missingSubmitted = try await MessageMediaFullscreenPresentation.resolveSubmittedForwardData(
-            verified: nil,
+            verify: { nil },
             initialData: unchangedData,
             loadPublished: { _ in Issue.record("Unavailable source should not reload"); return Data() }
         )
