@@ -39,8 +39,6 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
 
     var id: String { stableId }
 
-    var canonicalURI: String { "nostr:\(bech32)" }
-
     var compactLabel: String {
         guard bech32.count > Self.compactThreshold else { return bech32 }
         return "\(bech32.prefix(Self.compactPrefixLength))…\(bech32.suffix(Self.compactSuffixLength))"
@@ -128,73 +126,6 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
             collector.walkBlocks(document.blocks, depth: 0)
         }
         return collector.references
-    }
-
-    // MARK: - NIP-19 Encoding Helpers
-
-    static func encodeNote(eventIdHex: String) -> String? {
-        guard let bytes = decodeHex32(eventIdHex),
-              let data = NostrProfileReference.convertBits(bytes, from: 8, to: 5, pad: true)
-        else { return nil }
-        return NostrProfileReference.bech32Encode(hrp: "note", data: data)
-    }
-
-    static func encodeNevent(
-        eventIdHex: String,
-        authorPubkeyHex: String? = nil,
-        kind: UInt32? = nil,
-        relays: [String] = []
-    ) -> String? {
-        guard let eventBytes = decodeHex32(eventIdHex) else { return nil }
-        var tlv: [UInt8] = [0, 32] + eventBytes
-        for relay in relays {
-            let bytes = Array(relay.utf8)
-            guard bytes.count <= Int(UInt8.max) else { continue }
-            tlv.append(1)
-            tlv.append(UInt8(bytes.count))
-            tlv.append(contentsOf: bytes)
-        }
-        if let authorPubkeyHex {
-            guard let authorBytes = decodeHex32(authorPubkeyHex) else { return nil }
-            tlv.append(2)
-            tlv.append(32)
-            tlv.append(contentsOf: authorBytes)
-        }
-        if let kind {
-            tlv.append(3)
-            tlv.append(4)
-            tlv.append(contentsOf: bigEndianBytes(kind))
-        }
-        guard let data = NostrProfileReference.convertBits(tlv, from: 8, to: 5, pad: true) else { return nil }
-        return NostrProfileReference.bech32Encode(hrp: "nevent", data: data)
-    }
-
-    static func encodeNaddr(
-        identifier: String,
-        authorPubkeyHex: String,
-        kind: UInt32,
-        relays: [String] = []
-    ) -> String? {
-        let idBytes = Array(identifier.utf8)
-        guard idBytes.count <= Int(UInt8.max),
-              let authorBytes = decodeHex32(authorPubkeyHex)
-        else { return nil }
-        var tlv: [UInt8] = [0, UInt8(idBytes.count)] + idBytes
-        for relay in relays {
-            let bytes = Array(relay.utf8)
-            guard bytes.count <= Int(UInt8.max) else { continue }
-            tlv.append(1)
-            tlv.append(UInt8(bytes.count))
-            tlv.append(contentsOf: bytes)
-        }
-        tlv.append(2)
-        tlv.append(32)
-        tlv.append(contentsOf: authorBytes)
-        tlv.append(3)
-        tlv.append(4)
-        tlv.append(contentsOf: bigEndianBytes(kind))
-        guard let data = NostrProfileReference.convertBits(tlv, from: 8, to: 5, pad: true) else { return nil }
-        return NostrProfileReference.bech32Encode(hrp: "naddr", data: data)
     }
 
     // MARK: - Private NIP-19 TLV Decoding
@@ -317,15 +248,6 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
             | UInt32(bytes[3])
     }
 
-    private static func bigEndianBytes(_ value: UInt32) -> [UInt8] {
-        [
-            UInt8((value >> 24) & 0xFF),
-            UInt8((value >> 16) & 0xFF),
-            UInt8((value >> 8) & 0xFF),
-            UInt8(value & 0xFF),
-        ]
-    }
-
     private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
 
     private static func hexString(from bytes: [UInt8]) -> String {
@@ -338,27 +260,6 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
                 offset += 2
             }
             return count
-        }
-    }
-
-    private static func decodeHex32(_ hex: String) -> [UInt8]? {
-        guard hex.utf8.count == 64 else { return nil }
-        var bytes: [UInt8] = []
-        bytes.reserveCapacity(32)
-        var iterator = hex.utf8.makeIterator()
-        while let hi = iterator.next(), let lo = iterator.next() {
-            guard let hiVal = hexNibble(hi), let loVal = hexNibble(lo) else { return nil }
-            bytes.append((hiVal << 4) | loVal)
-        }
-        return bytes.count == 32 ? bytes : nil
-    }
-
-    private static func hexNibble(_ byte: UInt8) -> UInt8? {
-        switch byte {
-        case 0x30...0x39: byte - 0x30
-        case 0x61...0x66: byte - 0x61 + 10
-        case 0x41...0x46: byte - 0x41 + 10
-        default: nil
         }
     }
 

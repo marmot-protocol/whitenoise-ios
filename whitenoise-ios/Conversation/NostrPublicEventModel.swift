@@ -121,7 +121,6 @@ nonisolated struct NostrPublicEventCardModel: Equatable, Hashable, Sendable {
     let readerBody: String
     let coverImageURL: URL?
     let metadataImageURLs: [URL]
-    let shareReference: String?
 
     /// Single canonical timestamp displayed on cards and in the reader:
     /// an article's validated `published_at` when present, otherwise `created_at`.
@@ -130,8 +129,7 @@ nonisolated struct NostrPublicEventCardModel: Equatable, Hashable, Sendable {
     var displayDate: Date { Date(timeIntervalSince1970: TimeInterval(displayEpochSeconds)) }
 
     static func from(
-        event: NostrPublicEvent,
-        shareReference: String? = nil
+        event: NostrPublicEvent
     ) -> NostrPublicEventCardModel {
         let cardKind = resolveCardKind(for: event.kind)
         let rawTitle = resolveTitle(for: event, cardKind: cardKind)
@@ -153,8 +151,7 @@ nonisolated struct NostrPublicEventCardModel: Equatable, Hashable, Sendable {
             summary: summary,
             readerBody: readerBody,
             coverImageURL: coverImageURL,
-            metadataImageURLs: metadataImageURLs,
-            shareReference: shareReference
+            metadataImageURLs: metadataImageURLs
         )
     }
 
@@ -164,7 +161,7 @@ nonisolated struct NostrPublicEventCardModel: Equatable, Hashable, Sendable {
             guard let json = preview.eventJson,
                   let event = NostrPublicEvent.decode(from: json)
             else { return .invalid }
-            return .loaded(Self.from(event: event, shareReference: preview.shareReference))
+            return .loaded(Self.from(event: event))
         case .deleted:
             return .deleted
         case .missing:
@@ -320,15 +317,42 @@ nonisolated struct NostrReaderImageItem: Identifiable, Equatable, Hashable, Send
     var linkURL: URL?
 }
 
+enum NostrReaderTableCellSegment: Identifiable, Equatable {
+    case markdown(id: String, blocks: [MarkdownDisplayBlock])
+    case image(NostrReaderImageItem)
+
+    var id: String {
+        switch self {
+        case .markdown(let id, _): id
+        case .image(let item): item.id
+        }
+    }
+}
+
+struct NostrReaderTableCellItem: Identifiable, Equatable {
+    let id: String
+    let segments: [NostrReaderTableCellSegment]
+}
+
+struct NostrReaderTableRowItem: Identifiable, Equatable {
+    let id: String
+    let isHeader: Bool
+    let cells: [NostrReaderTableCellItem]
+    let quoteDepth: Int
+    let listIndentDepth: Int
+}
+
 enum NostrEventReaderItem: Identifiable, Equatable {
     case markdown(id: String, blocks: [MarkdownDisplayBlock], quoteDepth: Int = 0, listIndentDepth: Int = 0)
     case image(NostrReaderImageItem)
+    case tableRow(NostrReaderTableRowItem)
     case plainText(id: String, text: String)
 
     var id: String {
         switch self {
         case .markdown(let id, _, _, _): id
         case .image(let item): item.id
+        case .tableRow(let row): row.id
         case .plainText(let id, _): id
         }
     }
@@ -358,22 +382,31 @@ struct NostrEventReaderDocument: Equatable {
     ) -> NostrEventReaderDocument {
         var builder = Builder(
             mentionDisplayName: mentionDisplayName,
-            timestampContext: timestampContext
+            timestampContext: timestampContext,
+            coverImageURL: card.coverImageURL
         )
         let verdicts = document.map(MarkdownMessageBuilder.linkVerdicts(in:)) ?? [:]
 
         if let document, !document.blocks.isEmpty {
-            builder.walkBlocks(document.blocks, depth: 0, quoteDepth: 0, listIndentDepth: 0)
+            var noMarker: MarkdownDisplayListItem.Marker?
+            builder.walkBlocks(
+                document.blocks,
+                depth: 0,
+                quoteDepth: 0,
+                listIndentDepth: 0,
+                pendingListMarker: &noMarker
+            )
             builder.flushPendingBlocks(quoteDepth: 0, listIndentDepth: 0)
         } else if !card.readerBody.isEmpty {
             builder.appendPlainText(card.readerBody)
         }
 
         // Prepend the event's separate cover image once if it is not already
-        // present as an inline image in the body.
+        // present as an inline image in the body (counted within the 32-image cap).
         var finalItems = builder.items
         var finalImages = builder.images
         if let coverURL = card.coverImageURL,
+           finalImages.count < maxReaderImages,
            !builder.emittedImageURLs.contains(coverURL.absoluteString) {
             let coverItem = NostrReaderImageItem(
                 id: "cover:\(coverURL.absoluteString)",
@@ -424,6 +457,7 @@ struct NostrEventReaderDocument: Equatable {
     private struct Builder {
         let mentionDisplayName: MarkdownMentionResolver?
         let timestampContext: MarkdownTimestampRenderContext?
+        let coverImageURL: URL?
         var items: [NostrEventReaderItem] = []
         var images: [NostrReaderImageItem] = []
         var emittedImageURLs: Set<String> = []
@@ -431,16 +465,25 @@ struct NostrEventReaderDocument: Equatable {
         private var pendingBlocks: [MarkdownBlockFfi] = []
         private var nextMarkdownIndex = 0
         private var nextPlainIndex = 0
+        private var nextTableRowIndex = 0
+
+        /// Reserves 1 slot for a separate cover image unless that exact URL has
+        /// already been emitted inline, so cover + body images never exceed 32.
+        private var reservedCoverSlots: Int {
+            guard let coverImageURL else { return 0 }
+            return emittedImageURLs.contains(coverImageURL.absoluteString) ? 0 : 1
+        }
 
         private var remainingImageSlots: Int {
-            max(0, NostrEventReaderDocument.maxReaderImages - images.count)
+            max(0, NostrEventReaderDocument.maxReaderImages - images.count - reservedCoverSlots)
         }
 
         mutating func walkBlocks(
             _ blocks: [MarkdownBlockFfi],
             depth: Int,
             quoteDepth: Int,
-            listIndentDepth: Int
+            listIndentDepth: Int,
+            pendingListMarker: inout MarkdownDisplayListItem.Marker?
         ) {
             guard depth < MarkdownMessageBuilder.maxRenderDepth else { return }
             for block in blocks {
@@ -452,6 +495,7 @@ struct NostrEventReaderDocument: Equatable {
                             inlines,
                             quoteDepth: quoteDepth,
                             listIndentDepth: listIndentDepth,
+                            pendingListMarker: &pendingListMarker,
                             makeBlock: { .paragraph(inlines: $0) }
                         )
                     } else {
@@ -465,6 +509,7 @@ struct NostrEventReaderDocument: Equatable {
                             inlines,
                             quoteDepth: quoteDepth,
                             listIndentDepth: listIndentDepth,
+                            pendingListMarker: &pendingListMarker,
                             makeBlock: { .heading(level: level, inlines: $0) }
                         )
                     } else {
@@ -478,7 +523,8 @@ struct NostrEventReaderDocument: Equatable {
                             inner,
                             depth: depth + 1,
                             quoteDepth: quoteDepth + 1,
-                            listIndentDepth: listIndentDepth
+                            listIndentDepth: listIndentDepth,
+                            pendingListMarker: &pendingListMarker
                         )
                         flushPendingBlocks(quoteDepth: quoteDepth + 1, listIndentDepth: listIndentDepth)
                     } else {
@@ -508,13 +554,15 @@ struct NostrEventReaderDocument: Equatable {
                             summary,
                             quoteDepth: quoteDepth,
                             listIndentDepth: listIndentDepth,
+                            pendingListMarker: &pendingListMarker,
                             makeBlock: { .paragraph(inlines: [.strong(children: $0)]) }
                         )
                         walkBlocks(
                             body,
                             depth: depth + 1,
                             quoteDepth: quoteDepth + 1,
-                            listIndentDepth: listIndentDepth
+                            listIndentDepth: listIndentDepth,
+                            pendingListMarker: &pendingListMarker
                         )
                         flushPendingBlocks(quoteDepth: quoteDepth + 1, listIndentDepth: listIndentDepth)
                     } else {
@@ -653,13 +701,19 @@ struct NostrEventReaderDocument: Equatable {
                     }
                 } else {
                     flushWithMarkerIfNeeded()
+                    var nestedMarker: MarkdownDisplayListItem.Marker? = emittedMarker ? nil : itemMarker
+                    let nestedIndent = nestedMarker == nil ? listIndentDepth + 1 : listIndentDepth
                     walkBlocks(
                         [block],
                         depth: depth + 1,
                         quoteDepth: quoteDepth,
-                        listIndentDepth: listIndentDepth + 1
+                        listIndentDepth: nestedIndent,
+                        pendingListMarker: &nestedMarker
                     )
-                    flushPendingBlocks(quoteDepth: quoteDepth, listIndentDepth: listIndentDepth + 1)
+                    flushPendingBlocks(quoteDepth: quoteDepth, listIndentDepth: nestedIndent)
+                    if nestedMarker == nil {
+                        emittedMarker = true
+                    }
                 }
             }
             flushWithMarkerIfNeeded()
@@ -705,20 +759,67 @@ struct NostrEventReaderDocument: Equatable {
             }
 
             func emitImageTableRow(_ cells: [MarkdownTableCellFfi], bold: Bool) {
-                var joined: [MarkdownInlineFfi] = []
-                for cell in cells where !cell.inlines.isEmpty {
-                    if !joined.isEmpty {
-                        joined.append(.text(content: "  "))
+                let rowIndex = nextTableRowIndex
+                var builtCells: [NostrReaderTableCellItem] = []
+
+                for (cellIndex, cell) in cells.enumerated() where !cell.inlines.isEmpty {
+                    var remaining = remainingImageSlots
+                    let segments = splitInlineSegments(
+                        cell.inlines,
+                        outerLink: nil,
+                        depth: 0,
+                        remainingImages: &remaining
+                    )
+                    var cellSegments: [NostrReaderTableCellSegment] = []
+                    for (segIndex, segment) in segments.enumerated() {
+                        switch segment {
+                        case .inlines(let prose):
+                            let trimmed = trimEdgeBreaks(prose)
+                            guard !trimmed.isEmpty else { continue }
+                            let block: MarkdownBlockFfi = bold
+                                ? .paragraph(inlines: [.strong(children: trimmed)])
+                                : .paragraph(inlines: trimmed)
+                            if let displayBlocks = buildDisplayBlocks([block]), !displayBlocks.isEmpty {
+                                cellSegments.append(
+                                    .markdown(
+                                        id: "table-row-\(rowIndex)-cell-\(cellIndex)-md-\(segIndex)",
+                                        blocks: displayBlocks
+                                    )
+                                )
+                            }
+                        case .image(let promoted):
+                            if let imageItem = registerImage(
+                                promoted,
+                                quoteDepth: quoteDepth,
+                                listIndentDepth: listIndentDepth
+                            ) {
+                                cellSegments.append(.image(imageItem))
+                            }
+                        }
                     }
-                    joined.append(contentsOf: cell.inlines)
+                    if !cellSegments.isEmpty {
+                        builtCells.append(
+                            NostrReaderTableCellItem(
+                                id: "table-row-\(rowIndex)-cell-\(cellIndex)",
+                                segments: cellSegments
+                            )
+                        )
+                    }
                 }
-                guard !joined.isEmpty else { return }
-                emitSplitInlines(
-                    joined,
-                    quoteDepth: quoteDepth,
-                    listIndentDepth: listIndentDepth,
-                    makeBlock: { bold ? .paragraph(inlines: [.strong(children: $0)]) : .paragraph(inlines: $0) }
+
+                guard !builtCells.isEmpty else { return }
+                items.append(
+                    .tableRow(
+                        NostrReaderTableRowItem(
+                            id: "table-row-\(rowIndex)",
+                            isHeader: bold,
+                            cells: builtCells,
+                            quoteDepth: quoteDepth,
+                            listIndentDepth: listIndentDepth
+                        )
+                    )
                 )
+                nextTableRowIndex += 1
             }
 
             if !header.isEmpty {
@@ -760,11 +861,9 @@ struct NostrEventReaderDocument: Equatable {
             emitMarkdownBlocks(blocks, quoteDepth: quoteDepth, listIndentDepth: listIndentDepth)
         }
 
-        private mutating func emitMarkdownBlocks(
-            _ blocks: [MarkdownBlockFfi],
-            quoteDepth: Int,
-            listIndentDepth: Int
-        ) {
+        private mutating func buildDisplayBlocks(
+            _ blocks: [MarkdownBlockFfi]
+        ) -> [MarkdownDisplayBlock]? {
             let doc = MarkdownDocumentFfi(
                 blocks: blocks,
                 truncated: false,
@@ -778,7 +877,15 @@ struct NostrEventReaderDocument: Equatable {
                 maxNodes: NostrEventReaderDocument.maxReaderNodes
             )
             mergeTimestamps(built.timestamps)
-            if let displayBlocks = built.blocks, !displayBlocks.isEmpty {
+            return built.blocks
+        }
+
+        private mutating func emitMarkdownBlocks(
+            _ blocks: [MarkdownBlockFfi],
+            quoteDepth: Int,
+            listIndentDepth: Int
+        ) {
+            if let displayBlocks = buildDisplayBlocks(blocks), !displayBlocks.isEmpty {
                 items.append(
                     .markdown(
                         id: "md-\(nextMarkdownIndex)",
@@ -813,6 +920,7 @@ struct NostrEventReaderDocument: Equatable {
             _ inlines: [MarkdownInlineFfi],
             quoteDepth: Int,
             listIndentDepth: Int,
+            pendingListMarker: inout MarkdownDisplayListItem.Marker?,
             makeBlock: ([MarkdownInlineFfi]) -> MarkdownBlockFfi
         ) {
             var remaining = remainingImageSlots
@@ -829,18 +937,28 @@ struct NostrEventReaderDocument: Equatable {
                     guard !trimmed.isEmpty else { continue }
                     emitMarkdownBlocks([makeBlock(trimmed)], quoteDepth: quoteDepth, listIndentDepth: listIndentDepth)
                 case .image(let promoted):
-                    emitImage(promoted, quoteDepth: quoteDepth, listIndentDepth: listIndentDepth)
+                    let markerForImage = pendingListMarker
+                    pendingListMarker = nil
+                    emitImage(
+                        promoted,
+                        quoteDepth: quoteDepth,
+                        listIndentDepth: listIndentDepth,
+                        listMarker: markerForImage
+                    )
                 }
             }
         }
 
-        private mutating func emitImage(
+        private mutating func registerImage(
             _ promoted: PromotedImage,
             quoteDepth: Int,
             listIndentDepth: Int,
             listMarker: MarkdownDisplayListItem.Marker? = nil
-        ) {
-            guard images.count < NostrEventReaderDocument.maxReaderImages else { return }
+        ) -> NostrReaderImageItem? {
+            let isCoverMatch = coverImageURL?.absoluteString == promoted.url.absoluteString
+            guard remainingImageSlots > 0 || (isCoverMatch && images.count < NostrEventReaderDocument.maxReaderImages) else {
+                return nil
+            }
             let container = NostrReaderImageContainer(
                 quoteDepth: quoteDepth,
                 listIndentDepth: listIndentDepth,
@@ -854,9 +972,24 @@ struct NostrEventReaderDocument: Equatable {
                 container: container,
                 linkURL: promoted.linkURL
             )
-            items.append(.image(imageItem))
             images.append(imageItem)
             emittedImageURLs.insert(promoted.url.absoluteString)
+            return imageItem
+        }
+
+        private mutating func emitImage(
+            _ promoted: PromotedImage,
+            quoteDepth: Int,
+            listIndentDepth: Int,
+            listMarker: MarkdownDisplayListItem.Marker? = nil
+        ) {
+            guard let imageItem = registerImage(
+                promoted,
+                quoteDepth: quoteDepth,
+                listIndentDepth: listIndentDepth,
+                listMarker: listMarker
+            ) else { return }
+            items.append(.image(imageItem))
         }
 
         /// Recursively splits an inline sequence around any promotable image,

@@ -20,7 +20,6 @@ struct NostrEventReaderView: View {
     let reference: NostrPublicEventReference
     let card: NostrPublicEventCardModel
     let accountScope: String
-    let runtimeGeneration: Int
     var preparsedDocument: MarkdownDocumentFfi?
     var parseMarkdownOverride: (@Sendable (String) async -> MarkdownDocumentFfi)?
     var imageSessionOverride: NostrReaderImageSession?
@@ -32,7 +31,9 @@ struct NostrEventReaderView: View {
     var timestampRefreshSchedulerOverride: RelativeTimestampRefreshScheduler?
 
     @State private var parsedDocument: MarkdownDocumentFfi?
+    @State private var hasCompletedParseAttempt = false
     @State private var isParsingMarkdown = false
+    @State private var cachedDocument: NostrEventReaderDocument?
     @State private var ownedImageSession: NostrReaderImageSession
     @State private var ownedTimestampRefreshScheduler: RelativeTimestampRefreshScheduler
     @State private var relativeTimestampTick: UInt64 = 0
@@ -49,11 +50,20 @@ struct NostrEventReaderView: View {
         )
     }
 
+    nonisolated static func shouldShowLoadingState(
+        hasBody: Bool,
+        hasDocument: Bool,
+        isParsingMarkdown: Bool,
+        hasCompletedParseAttempt: Bool
+    ) -> Bool {
+        guard hasBody, !hasDocument else { return false }
+        return isParsingMarkdown || !hasCompletedParseAttempt
+    }
+
     init(
         reference: NostrPublicEventReference,
         card: NostrPublicEventCardModel,
         accountScope: String,
-        runtimeGeneration: Int,
         preparsedDocument: MarkdownDocumentFfi? = nil,
         parseMarkdownOverride: (@Sendable (String) async -> MarkdownDocumentFfi)? = nil,
         imageSessionOverride: NostrReaderImageSession? = nil,
@@ -67,7 +77,6 @@ struct NostrEventReaderView: View {
         self.reference = reference
         self.card = card
         self.accountScope = accountScope
-        self.runtimeGeneration = runtimeGeneration
         self.preparsedDocument = preparsedDocument
         self.parseMarkdownOverride = parseMarkdownOverride
         self.imageSessionOverride = imageSessionOverride
@@ -89,6 +98,15 @@ struct NostrEventReaderView: View {
         preparsedDocument ?? parsedDocument
     }
 
+    private var showsInitialParseLoading: Bool {
+        Self.shouldShowLoadingState(
+            hasBody: !card.readerBody.isEmpty,
+            hasDocument: activeDocument != nil,
+            isParsingMarkdown: isParsingMarkdown,
+            hasCompletedParseAttempt: hasCompletedParseAttempt
+        )
+    }
+
     private var resolvedLocale: Locale {
         localeOverride ?? AppLanguage.currentLocale
     }
@@ -101,12 +119,8 @@ struct NostrEventReaderView: View {
         )
     }
 
-    private var readerDocument: NostrEventReaderDocument {
-        // Observe clock & relative refresh ticks so rendered Markdown
-        // timestamps stay accurate across locale/time/resume changes.
-        _ = appState.markdownTimestampClock.generation
-        _ = relativeTimestampTick
-        return NostrEventReaderDocument.build(
+    private func buildReaderDocument() -> NostrEventReaderDocument {
+        NostrEventReaderDocument.build(
             for: card,
             document: activeDocument,
             mentionDisplayName: { entity in
@@ -117,6 +131,10 @@ struct NostrEventReaderView: View {
             },
             timestampContext: timestampContext
         )
+    }
+
+    private func rebuildReaderDocument() {
+        cachedDocument = buildReaderDocument()
     }
 
     private var activeImageSession: NostrReaderImageSession {
@@ -152,20 +170,16 @@ struct NostrEventReaderView: View {
 
     var body: some View {
         let _ = appState.markdownTimestampClock.formatGeneration
-        let document = readerDocument
         let session = activeImageSession
-        let relativeSeconds = document.timestamps.relativeUnixSeconds
+        let document = cachedDocument
+        let relativeSeconds = document?.timestamps.relativeUnixSeconds ?? []
 
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     readerHeader
 
-                    if document.imageItems.count > 1, !session.hasConsented {
-                        remoteImagesConsentBanner(imageCount: document.imageItems.count, session: session)
-                    }
-
-                    if isParsingMarkdown, document.items.isEmpty {
+                    if showsInitialParseLoading {
                         HStack(spacing: 10) {
                             ProgressView()
                             Text(L10n.string("Loading Nostr post…"))
@@ -173,7 +187,11 @@ struct NostrEventReaderView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .padding(.vertical, 8)
-                    } else {
+                    } else if let document {
+                        if document.imageItems.count > 1, !session.hasConsented {
+                            remoteImagesConsentBanner(session: session)
+                        }
+
                         ForEach(document.items) { item in
                             readerItemView(
                                 item,
@@ -187,14 +205,15 @@ struct NostrEventReaderView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 16)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: ChatSplitSelection.readableContentWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
             .background(Color(.systemBackground))
             .navigationTitle(card.cardKind.localizedLabel)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(L10n.string("Close")) {
+                ToolbarItem(placement: .cancellationAction) {
+                    WNIconButton(title: "Close", systemImage: "xmark", chrome: .container) {
                         closeReader()
                     }
                 }
@@ -215,7 +234,14 @@ struct NostrEventReaderView: View {
             }
         }
         .onAppear {
-            syncRelativeTimestampSchedule(relativeSeconds: relativeSeconds, isVisible: true)
+            activeImageSession.updateDisplayScale(displayScale)
+            if !showsInitialParseLoading, cachedDocument == nil {
+                rebuildReaderDocument()
+            }
+            syncRelativeTimestampSchedule(
+                relativeSeconds: cachedDocument?.timestamps.relativeUnixSeconds ?? [],
+                isVisible: true
+            )
         }
         .onDisappear {
             syncRelativeTimestampSchedule(relativeSeconds: [], isVisible: false)
@@ -225,8 +251,27 @@ struct NostrEventReaderView: View {
             guard !isTemporarilyCovered else { return }
             activeImageSession.invalidate()
         }
+        .onChange(of: displayScale) { _, updatedScale in
+            activeImageSession.updateDisplayScale(updatedScale)
+        }
         .onChange(of: relativeSeconds) { _, updated in
             syncRelativeTimestampSchedule(relativeSeconds: updated, isVisible: true)
+        }
+        .onChange(of: appState.markdownTimestampClock.generation) { _, _ in
+            guard !showsInitialParseLoading else { return }
+            rebuildReaderDocument()
+        }
+        .onChange(of: relativeTimestampTick) { _, _ in
+            guard !showsInitialParseLoading else { return }
+            rebuildReaderDocument()
+        }
+        .onChange(of: card) { _, _ in
+            parsedDocument = nil
+            hasCompletedParseAttempt = false
+            cachedDocument = nil
+            if !showsInitialParseLoading {
+                rebuildReaderDocument()
+            }
         }
         .onChange(of: scenePhase) { _, updatedPhase in
             activeTimestampScheduler.setActive(updatedPhase == .active)
@@ -297,7 +342,7 @@ struct NostrEventReaderView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .center, spacing: 6) {
                 if let authorNpub {
                     Button {
                         selectedProfileNpub = authorNpub
@@ -305,6 +350,8 @@ struct NostrEventReaderView: View {
                         Text(verbatim: resolvedAuthorName)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
+                            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                            .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint(L10n.string("Opens author profile"))
@@ -331,11 +378,9 @@ struct NostrEventReaderView: View {
     }
 
     private func remoteImagesConsentBanner(
-        imageCount: Int,
         session: NostrReaderImageSession
     ) -> some View {
-        _ = imageCount
-        return HStack(alignment: .center, spacing: 12) {
+        HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(L10n.string("Remote images hidden"))
                     .font(.subheadline.weight(.semibold))
@@ -414,6 +459,65 @@ struct NostrEventReaderView: View {
                 }
             }
 
+        case .tableRow(let row):
+            wrappedReaderContent(
+                quoteDepth: row.quoteDepth,
+                listIndentDepth: row.listIndentDepth
+            ) {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(row.cells.enumerated()), id: \.element.id) { index, cell in
+                        if index > 0 {
+                            Divider()
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(cell.segments) { segment in
+                                switch segment {
+                                case .markdown(_, let blocks):
+                                    MarkdownMessageView(
+                                        blocks: blocks,
+                                        spacing: 8,
+                                        containsTimestamps: containsTimestamps
+                                    )
+                                    .foregroundStyle(.primary)
+                                    .environment(\.messageTextIsOutgoing, false)
+                                    .environment(\.copyMessageLink, MessageLinkCopyAction(presenting: appState))
+                                    .environment(\.openURL, OpenURLAction { url in
+                                        handleReaderLink(url, verdicts: linkVerdicts)
+                                    })
+                                case .image(let imageItem):
+                                    NostrReaderImageSlotView(
+                                        item: imageItem,
+                                        session: session,
+                                        showsInlineConsentButton: showsInlineConsentButton,
+                                        onOpenFullscreen: { loadedImage in
+                                            fullscreenImage = NostrFullscreenImageItem(
+                                                id: imageItem.id,
+                                                image: loadedImage,
+                                                altText: imageItem.altText
+                                            )
+                                        },
+                                        onOpenLink: imageItem.linkURL.map { linkURL in
+                                            { _ = handleReaderLink(linkURL, verdicts: linkVerdicts) }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    Color(.secondarySystemGroupedBackground),
+                    in: .rect(cornerRadius: 10, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+                )
+            }
+
         case .plainText(_, let text):
             Text(verbatim: text)
                 .font(.body)
@@ -464,21 +568,36 @@ struct NostrEventReaderView: View {
     }
 
     private func parseBodyIfNeeded() async {
-        guard preparsedDocument == nil, parsedDocument == nil, !card.readerBody.isEmpty else { return }
+        guard preparsedDocument == nil, parsedDocument == nil, !card.readerBody.isEmpty else {
+            hasCompletedParseAttempt = true
+            if cachedDocument == nil {
+                rebuildReaderDocument()
+            }
+            return
+        }
         if let parseMarkdownOverride {
             isParsingMarkdown = true
             let doc = await parseMarkdownOverride(card.readerBody)
             guard !Task.isCancelled else { return }
             parsedDocument = doc
+            hasCompletedParseAttempt = true
             isParsingMarkdown = false
+            rebuildReaderDocument()
             return
         }
-        guard let client = appState.client else { return }
+        guard let client = appState.client else {
+            hasCompletedParseAttempt = true
+            isParsingMarkdown = false
+            rebuildReaderDocument()
+            return
+        }
         isParsingMarkdown = true
         let doc = await client.parseMarkdown(text: card.readerBody)
         guard !Task.isCancelled else { return }
         parsedDocument = doc
+        hasCompletedParseAttempt = true
         isParsingMarkdown = false
+        rebuildReaderDocument()
     }
 
     private func handleReaderLink(
@@ -556,9 +675,8 @@ struct NostrReaderImageSlotView: View {
     var onOpenLink: (() -> Void)?
 
     nonisolated static func retryAccessibilityLabel(for altText: String?) -> String {
-        let retry = L10n.string("Retry")
-        guard let altText, !altText.isEmpty else { return retry }
-        return "\(retry), \(altText)"
+        guard let altText, !altText.isEmpty else { return L10n.string("Retry") }
+        return L10n.formatted("Retry, %@", altText)
     }
 
     nonisolated static func linkDisplayLabel(for url: URL) -> String {
@@ -566,7 +684,7 @@ struct NostrReaderImageSlotView: View {
     }
 
     nonisolated static func openLinkAccessibilityLabel(for url: URL) -> String {
-        "\(L10n.string("Open Link")), \(linkDisplayLabel(for: url))"
+        L10n.formatted("Open link, %@", linkDisplayLabel(for: url))
     }
 
     var body: some View {
@@ -611,6 +729,8 @@ struct NostrReaderImageSlotView: View {
                     .truncationMode(.middle)
             }
             .foregroundStyle(Color.accentColor)
+            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Self.openLinkAccessibilityLabel(for: url))

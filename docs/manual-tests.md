@@ -495,11 +495,20 @@ microphone on a Mac without one.
       is back online (mdk#2562).
 - [ ] Make a group change while the group is catching up (for example, admin
       device offline while two other admins change the group, then reconnect
-      and immediately rename). The "This chat may be out of date" alert appears
-      over whichever screen made the change (Group Info, Edit, Add Members,
-      Disappearing Messages, or a member's profile). Wait changes nothing and
-      shows an inline note without an error toast; Continue anyway publishes.
-      An invite uses the stronger invitation warning.
+      and immediately rename). MDK first tries a short single-chat catch-up
+      (`catchUpGroup`) and publishes automatically when it catches up. When the
+      chat is still behind after the budget (for example, with the group's
+      relay still unreachable), the "This chat may be out of date" alert
+      appears over whichever screen made the change (Group Info, Edit, Add
+      Members, Disappearing Messages, or a member's profile). Wait changes
+      nothing and shows an inline note without an error toast; Continue anyway
+      publishes. An invite uses the stronger invitation warning.
+- [ ] With two linked devices on the same profile, open a stuck or diverged
+      chat's Group/Chat Info on the affected device while keeping White Noise
+      open on the healthy device, tap **Repair from Another Device**, and
+      confirm. Progress updates live while staying on Info (and in the
+      conversation recovery banner), leads to **Review Rejoin Invitation** when
+      confirmation is required, and keeps existing message history.
 - [ ] Block one group relay right after a group change, wait two minutes, then
       make another change. "Last group change not delivered" appears; Continue
       anyway publishes the change.
@@ -1342,6 +1351,30 @@ byte-array path.
       presentation must preserve the reading position and leave no covered rows.
 - [ ] Dismiss the keyboard interactively and reopen it. Check both portrait and
       landscape, and iPad with software and hardware keyboards.
+
+## Avatar loading
+
+- [ ] With default download settings, check an accepted direct chat, a member
+      of an accepted group and a person you follow. Use profile pictures on
+      public HTTPS hosts outside the default servers. The pictures load without
+      a tap in Chats, the conversation and the corresponding profile.
+- [ ] Choose a group member with a known directory picture who is absent from
+      the loaded messages. Check their picture in Group Info, the @-mention
+      picker and their profile. Set Chat Avatars to Off and confirm a tap on
+      their profile reveals the picture. Restore default settings.
+- [ ] For an uncached picture held by policy, tap the hand badge once. The
+      picture appears on the same screen when the download finishes. Revisit
+      the accepted chat, then quit and reopen offline. The stored picture
+      appears without tapping again. Repeat for one member on their profile
+      and check that another held member still needs a tap.
+- [ ] Set Chat Avatars to Contacts and Chat Attachments to Accepted Chats,
+      then try the reverse. MDK shares a sender policy across those settings,
+      so even an in-scope avatar can be held. Check that a tap in the chat or
+      member profile loads that picture without allowing automatic attachments
+      from a restricted sender. Open the full-size picture and check sharpness.
+- [ ] A blocked peer has no load badge. A pending invite makes no automatic
+      request before a tap. Switch to a second account and check that the
+      first account’s tap has granted it no access to the picture.
 
 ## Conversation back navigation vs. swipe-to-reply
 

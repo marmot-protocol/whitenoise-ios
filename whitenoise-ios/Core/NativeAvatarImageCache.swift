@@ -10,6 +10,10 @@ final class NativeAvatarImageCache {
     )
     nonisolated static let thumbnailPixelSize = 384
 
+    nonisolated static func viewerPixelSize(for size: CGFloat, displayScale: CGFloat) -> Int {
+        max(thumbnailPixelSize, Int((size * max(displayScale, 1)).rounded(.up)))
+    }
+
     private struct Key: Hashable {
         let account: String
         let generation: Int

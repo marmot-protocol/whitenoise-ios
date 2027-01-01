@@ -178,7 +178,7 @@ struct ClosedLinkedDeviceChatsView: View {
               let accountRef = appState.activeAccountRef else { return }
         enablingGroupId = row.groupIdHex
         errorMessage = nil
-        let generation = appState.runtimeGeneration
+        var generation = appState.runtimeGeneration
         defer { enablingGroupId = nil }
         do {
             appState.present(.warning(
@@ -187,7 +187,12 @@ struct ClosedLinkedDeviceChatsView: View {
             ))
             let result = try await GroupChangeAdvisoryRetry.perform(
                 prompter: advisoryPrompter,
-                client: { try appState.currentMarmotClient() },
+                isCurrent: { appState.activeAccountRef == accountRef },
+                runtimeGeneration: { appState.runtimeGeneration },
+                client: {
+                    generation = appState.runtimeGeneration
+                    return try appState.currentMarmotClient()
+                },
                 accountRef: accountRef,
                 groupIdHex: row.groupIdHex
             ) { client in
@@ -229,7 +234,7 @@ struct ClosedLinkedDeviceChatsView: View {
             guard appState.activeAccountRef == accountRef,
                   appState.runtimeGeneration == generation,
                   !Task.isCancelled else { return }
-            if error is GroupChangeAdvisoryDeclined { return }
+            if error is GroupChangeAdvisoryDeclined || error is CancellationError { return }
             let message = AccountDevicesActivationPresentation.errorMessage(for: error)
             errorMessage = message
             Haptics.error()

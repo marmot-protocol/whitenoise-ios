@@ -5,6 +5,7 @@ import SwiftUI
 /// require walking back out to the profile.
 struct BlockedConversationNotice: View {
     let npub: String
+    var avatarConversation: ConversationViewModel?
     var canUnblock: Bool
     var isUnblocking: Bool
     var onUnblock: () -> Void
@@ -28,7 +29,7 @@ struct BlockedConversationNotice: View {
                     emphasis: .secondary,
                     size: .standard
                 ) {
-                    ProfileContentView(npub: npub).wnBackButton()
+                    ProfileContentView(npub: npub, avatarConversation: avatarConversation).wnBackButton()
                 }
 
                 WNButton(

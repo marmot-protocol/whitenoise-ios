@@ -5,9 +5,8 @@ struct NostrPresentedEvent: Identifiable, Equatable {
     let reference: NostrPublicEventReference
     let card: NostrPublicEventCardModel
     let accountScope: String
-    let runtimeGeneration: Int
 
-    var id: String { "\(accountScope)|\(runtimeGeneration)|\(reference.stableId)" }
+    var id: String { "\(accountScope)|\(reference.stableId)" }
 }
 
 /// Renders native public Nostr post preview cards inside a chat message bubble.
@@ -20,6 +19,7 @@ struct NostrEventPreviewCardsSection: View {
     let isFromMe: Bool
     var storeOverride: NostrPublicEventStore?
     var authorDisplayNameOverride: ((String) -> String)?
+    var onCopyReferenceOverride: ((String) -> Void)?
     let onOpenEvent: (NostrPresentedEvent) -> Void
 
     private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
@@ -51,8 +51,7 @@ struct NostrEventPreviewCardsSection: View {
                             NostrPresentedEvent(
                                 reference: reference,
                                 card: card,
-                                accountScope: accountScope,
-                                runtimeGeneration: appState.runtimeGeneration
+                                accountScope: accountScope
                             )
                         )
                     },
@@ -65,7 +64,8 @@ struct NostrEventPreviewCardsSection: View {
                             runtimeGeneration: appState.runtimeGeneration,
                             client: appState.client
                         )
-                    }
+                    },
+                    onCopyReference: onCopyReferenceOverride
                 )
             }
         }
@@ -103,6 +103,7 @@ struct NostrEventPreviewCard: View {
     let authorDisplayName: (String) -> String
     let onOpen: (NostrPublicEventCardModel) -> Void
     let onRetry: () -> Void
+    var onCopyReference: ((String) -> Void)?
 
     nonisolated static func formattedCardDate(
         _ date: Date,
@@ -252,7 +253,7 @@ struct NostrEventPreviewCard: View {
                             .fixedSize(horizontal: false, vertical: true)
 
                         Text(verbatim: reference.compactLabel)
-                            .font(.caption.monospaced())
+                            .font(.caption)
                             .foregroundStyle(secondaryForeground)
                             .lineLimit(1)
                     }
@@ -276,19 +277,34 @@ struct NostrEventPreviewCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    @ViewBuilder
     private var copyReferenceButton: some View {
-        WNCopyButton(
-            value: reference.authoredReference,
-            accessibilityTitle: L10n.string("Copy reference")
-        ) { copied in
-            WNCopyIcon(copied: copied)
-                .font(.subheadline)
-                .foregroundStyle(secondaryForeground)
-                .frame(width: 44, height: 44)
-                .contentShape(.rect)
-                .animation(.default, value: copied)
+        if let onCopyReference {
+            Button {
+                onCopyReference(reference.authoredReference)
+            } label: {
+                WNCopyIcon(copied: false)
+                    .font(.subheadline)
+                    .foregroundStyle(secondaryForeground)
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.string("Copy reference"))
+        } else {
+            WNCopyButton(
+                value: reference.authoredReference,
+                accessibilityTitle: L10n.string("Copy reference")
+            ) { copied in
+                WNCopyIcon(copied: copied)
+                    .font(.subheadline)
+                    .foregroundStyle(secondaryForeground)
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
+                    .animation(.default, value: copied)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
     }
 
     private func loadedAccessibilityLabel(

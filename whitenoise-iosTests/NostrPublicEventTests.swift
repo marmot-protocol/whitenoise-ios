@@ -1,6 +1,5 @@
 import Foundation
 import MarmotKit
-import SwiftUI
 import Synchronization
 import Testing
 import UIKit
@@ -9,127 +8,21 @@ import UIKit
 @Suite(.serialized)
 @MainActor
 struct NostrPublicEventTests {
-    nonisolated private static let sampleEventIDHex = "f05b643c25d66e3b079d20538bb980aa0cc222f03f829552dc4eb3c1d8efefd1"
-    nonisolated private static let sampleAuthorHex = "1111111111111111111111111111111111111111111111111111111111111111"
-    nonisolated private static let sampleSlug = "white-noise-in-2026-in-your-words"
-
-    private static let validPNGData: Data = {
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8))
-        return renderer.pngData { context in
-            UIColor.systemBlue.setFill()
-            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
-        }
-    }()
-
-    private func makeEventJSON(
-        id: String = sampleEventIDHex,
-        pubkey: String = sampleAuthorHex,
-        createdAt: Int64 = 1_767_225_600,
-        kind: Int = 30_023,
-        tags: [[String]],
-        content: String
-    ) throws -> String {
-        let object: [String: Any] = [
-            "id": id,
-            "pubkey": pubkey,
-            "created_at": createdAt,
-            "kind": kind,
-            "tags": tags,
-            "content": content,
-        ]
-        let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
-        return try #require(String(data: data, encoding: .utf8))
-    }
-
-    private func makeSampleNaddr() throws -> String {
-        let bech32 = try #require(
-            NostrPublicEventReference.encodeNaddr(
-                identifier: Self.sampleSlug,
-                authorPubkeyHex: Self.sampleAuthorHex,
-                kind: 30_023,
-                relays: ["wss://relay.example.com"]
-            )
-        )
-        return "nostr:\(bech32)"
-    }
-
-    private func makeArticleDocumentWithEightInlineImages(
-        coverURL: String,
-        bodyImageURLs: [String]
-    ) -> MarkdownDocumentFfi {
-        var blocks: [MarkdownBlockFfi] = [
-            .paragraph(inlines: [
-                .text(content: "Opening paragraph with "),
-                .link(
-                    dest: "https://example.com/report",
-                    title: nil,
-                    children: [.text(content: "ordinary web link")],
-                    classification: .web,
-                    verdict: .external(
-                        url: "https://example.com/report",
-                        displayHost: MarkdownLinkDisplayHostFfi(ascii: "example.com", unicode: "example.com"),
-                        confirmationReasons: []
-                    )
-                ),
-                .text(content: " and unsafe image "),
-                .image(
-                    dest: "http://127.0.0.1/private.png",
-                    title: nil,
-                    alt: [.text(content: "Unsafe local")],
-                    classification: .web
-                ),
-            ]),
-        ]
-
-        for (index, url) in bodyImageURLs.enumerated() {
-            blocks.append(
-                .paragraph(inlines: [
-                    .text(content: "Section \(index + 1) prose."),
-                ])
-            )
-            blocks.append(
-                .paragraph(inlines: [
-                    .image(
-                        dest: url,
-                        title: nil,
-                        alt: [.text(content: "Diagram \(index + 1)")],
-                        classification: .web
-                    ),
-                ])
-            )
-        }
-
-        blocks.append(
-            .paragraph(inlines: [
-                .text(content: "Closing thoughts after all eight figures. Cover URL: \(coverURL)"),
-            ])
-        )
-        return MarkdownDocumentFfi(blocks: blocks, truncated: false, blankLinesBefore: Data())
-    }
-
-    private func host(_ root: some View, state: AppState) -> UIViewController {
-        UIHostingController(
-            rootView: root
-                .environment(state)
-                .environment(state.toastState)
-                .environment(state.navigation)
-                .environment(AppAppearanceStore(defaults: IsolatedAccountDefaults.make(), themeApplier: { _ in }))
-        )
-    }
-
     // MARK: - Reference Parsing & Extraction
 
     @Test func parsesValidNoteNeventAndNaddrReferencesAndDeduplicates() throws {
-        let note = try #require(NostrPublicEventReference.encodeNote(eventIdHex: Self.sampleEventIDHex))
+        let note = try #require(
+            NostrPublicEventReference.encodeNote(eventIdHex: NostrPublicEventTestFixtures.sampleEventIDHex)
+        )
         let nevent = try #require(
             NostrPublicEventReference.encodeNevent(
-                eventIdHex: Self.sampleEventIDHex,
-                authorPubkeyHex: Self.sampleAuthorHex,
+                eventIdHex: NostrPublicEventTestFixtures.sampleEventIDHex,
+                authorPubkeyHex: NostrPublicEventTestFixtures.sampleAuthorHex,
                 kind: 1,
                 relays: ["wss://relay.example.com"]
             )
         )
-        let naddr = try makeSampleNaddr()
+        let naddr = try NostrPublicEventTestFixtures.makeSampleNaddr()
 
         let parsedNote = try #require(NostrPublicEventReference.parse("nostr:\(note)"))
         let parsedNevent = try #require(NostrPublicEventReference.parse(nevent))
@@ -137,20 +30,20 @@ struct NostrPublicEventTests {
 
         #expect(parsedNote.isValid)
         #expect(parsedNote.kind == .note)
-        #expect(parsedNote.eventIdHex == Self.sampleEventIDHex)
+        #expect(parsedNote.eventIdHex == NostrPublicEventTestFixtures.sampleEventIDHex)
         #expect(parsedNote.authoredReference == "nostr:\(note)")
 
         #expect(parsedNevent.isValid)
         #expect(parsedNevent.kind == .nevent)
-        #expect(parsedNevent.eventIdHex == Self.sampleEventIDHex)
-        #expect(parsedNevent.authorPubkeyHex == Self.sampleAuthorHex)
+        #expect(parsedNevent.eventIdHex == NostrPublicEventTestFixtures.sampleEventIDHex)
+        #expect(parsedNevent.authorPubkeyHex == NostrPublicEventTestFixtures.sampleAuthorHex)
         #expect(parsedNevent.addressKind == 1)
         #expect(parsedNote.stableId == parsedNevent.stableId)
 
         #expect(parsedNaddr.isValid)
         #expect(parsedNaddr.kind == .naddr)
-        #expect(parsedNaddr.identifier == Self.sampleSlug)
-        #expect(parsedNaddr.authorPubkeyHex == Self.sampleAuthorHex)
+        #expect(parsedNaddr.identifier == NostrPublicEventTestFixtures.sampleSlug)
+        #expect(parsedNaddr.authorPubkeyHex == NostrPublicEventTestFixtures.sampleAuthorHex)
         #expect(parsedNaddr.addressKind == 30_023)
         #expect(parsedNaddr.authoredReference == naddr)
 
@@ -174,8 +67,12 @@ struct NostrPublicEventTests {
     }
 
     @Test func rejectsMalformedReferencesAndIgnoresCodeBlocksAndProfileMentions() throws {
-        let npub = try #require(IdentityPresentation.canonicalNpub(accountIdHex: Self.sampleAuthorHex))
-        let note = try #require(NostrPublicEventReference.encodeNote(eventIdHex: Self.sampleEventIDHex))
+        let npub = try #require(
+            IdentityPresentation.canonicalNpub(accountIdHex: NostrPublicEventTestFixtures.sampleAuthorHex)
+        )
+        let note = try #require(
+            NostrPublicEventReference.encodeNote(eventIdHex: NostrPublicEventTestFixtures.sampleEventIDHex)
+        )
         let malformed = "nostr:note1qqqqqqinvalidchecksum"
 
         let doc = MarkdownDocumentFfi(
@@ -208,7 +105,7 @@ struct NostrPublicEventTests {
     }
 
     @Test func respectsPreviewGatesAndKeepsMarkdownImagesOutOfWebPreviews() throws {
-        let naddr = try makeSampleNaddr()
+        let naddr = try NostrPublicEventTestFixtures.makeSampleNaddr()
         let bareBech32 = String(naddr.dropFirst("nostr:".count))
         let imageDoc = MarkdownDocumentFfi(
             blocks: [
@@ -267,11 +164,11 @@ struct NostrPublicEventTests {
     // MARK: - Event Decoding & Inline Reader Document
 
     @Test func decodesVerifiedNip23ArticleAndValidatesPublishedAtAndCoverImage() throws {
-        let json = try makeEventJSON(
+        let json = try NostrPublicEventTestFixtures.makeEventJSON(
             createdAt: 1_767_225_600,
             kind: 30_023,
             tags: [
-                ["d", Self.sampleSlug],
+                ["d", NostrPublicEventTestFixtures.sampleSlug],
                 ["title", "White Noise in 2026, in your words"],
                 ["summary", "Community reflections and eight charts."],
                 ["published_at", "1767200000"],
@@ -280,7 +177,7 @@ struct NostrPublicEventTests {
             content: "Hello ![chart](https://cdn.example.com/1.png) world."
         )
         let preview = PublicEventPreviewFfi(
-            reference: try makeSampleNaddr(),
+            reference: try NostrPublicEventTestFixtures.makeSampleNaddr(),
             state: .present,
             eventJson: json,
             fetchedAt: 1_767_225_700,
@@ -300,7 +197,7 @@ struct NostrPublicEventTests {
         #expect(model.coverImageURL == URL(string: "https://cdn.example.com/cover.png"))
 
         // Millisecond published_at exceeds created_at + 24h skew and falls back to created_at.
-        let skewedJSON = try makeEventJSON(
+        let skewedJSON = try NostrPublicEventTestFixtures.makeEventJSON(
             createdAt: 1_767_225_600,
             kind: 30_023,
             tags: [
@@ -320,10 +217,10 @@ struct NostrPublicEventTests {
     @Test func buildsInlineReaderDocumentWithSeparateCoverAndEightInterleavedImages() throws {
         let coverURL = "https://cdn.example.com/cover.png"
         let bodyImageURLs = (1...8).map { "https://cdn.example.com/inline-\($0).png" }
-        let json = try makeEventJSON(
+        let json = try NostrPublicEventTestFixtures.makeEventJSON(
             kind: 30_023,
             tags: [
-                ["d", Self.sampleSlug],
+                ["d", NostrPublicEventTestFixtures.sampleSlug],
                 ["title", "White Noise in 2026, in your words"],
                 ["image", coverURL],
             ],
@@ -331,7 +228,10 @@ struct NostrPublicEventTests {
         )
         let event = try #require(NostrPublicEvent.decode(from: json))
         let card = NostrPublicEventCardModel.from(event: event)
-        let markdown = makeArticleDocumentWithEightInlineImages(coverURL: coverURL, bodyImageURLs: bodyImageURLs)
+        let markdown = NostrPublicEventTestFixtures.makeArticleDocumentWithEightInlineImages(
+            coverURL: coverURL,
+            bodyImageURLs: bodyImageURLs
+        )
 
         let readerDoc = NostrEventReaderDocument.build(for: card, document: markdown)
 
@@ -389,7 +289,11 @@ struct NostrPublicEventTests {
             blankLinesBefore: Data()
         )
         let cardNoCover = NostrPublicEventCardModel.from(
-            event: try #require(NostrPublicEvent.decode(from: try makeEventJSON(kind: 30_023, tags: [], content: "")))
+            event: try #require(
+                NostrPublicEvent.decode(
+                    from: try NostrPublicEventTestFixtures.makeEventJSON(kind: 30_023, tags: [], content: "")
+                )
+            )
         )
         let splitDoc = NostrEventReaderDocument.build(for: cardNoCover, document: midParagraphDoc)
         #expect(splitDoc.items.count == 3)
@@ -427,9 +331,9 @@ struct NostrPublicEventTests {
     // MARK: - Store Caching, Retry, Account Isolation & Cancellation
 
     @Test func storeReadsCacheFirstDeduplicatesResolvesStatesAndRecoversOnRetry() async throws {
-        let naddr = try makeSampleNaddr()
+        let naddr = try NostrPublicEventTestFixtures.makeSampleNaddr()
         let reference = try #require(NostrPublicEventReference.parse(naddr))
-        let json = try makeEventJSON(
+        let json = try NostrPublicEventTestFixtures.makeEventJSON(
             kind: 30_023,
             tags: [["title", "Cached Article"]],
             content: "Cached body"
@@ -538,9 +442,13 @@ struct NostrPublicEventTests {
     }
 
     @Test func storeIsolatesAccountsAndDropsLateCompletionsAfterSwitchOrClear() async throws {
-        let naddr = try makeSampleNaddr()
+        let naddr = try NostrPublicEventTestFixtures.makeSampleNaddr()
         let reference = try #require(NostrPublicEventReference.parse(naddr))
-        let jsonA = try makeEventJSON(kind: 30_023, tags: [["title", "Account A Post"]], content: "Body A")
+        let jsonA = try NostrPublicEventTestFixtures.makeEventJSON(
+            kind: 30_023,
+            tags: [["title", "Account A Post"]],
+            content: "Body A"
+        )
 
         let entered = TestLatch()
         let release = TestLatch()
@@ -568,10 +476,144 @@ struct NostrPublicEventTests {
         // Switch / clear account before remote fetch completes, then drain deterministically.
         store.clearAll()
         release.signal()
-        try await drainWithTimeout { await store.drainInFlightTasks() }
+        try await NostrPublicEventTestFixtures.drainWithTimeout { await store.drainInFlightTasks() }
 
         #expect(store.state(for: reference, accountScope: "account-a") == .loading)
         #expect(store.state(for: reference, accountScope: "account-b") == .loading)
+    }
+
+    @Test func wipingInactiveProfilePreservesActiveProfileLoadedAndInFlightCards() async throws {
+        let activeLoadedHex = String(repeating: "a", count: 64)
+        let activeInFlightHex = String(repeating: "b", count: 64)
+        let inactiveHex = String(repeating: "c", count: 64)
+        let activeLoadedBech32 = try #require(NostrPublicEventReference.encodeNote(eventIdHex: activeLoadedHex))
+        let activeInFlightBech32 = try #require(NostrPublicEventReference.encodeNote(eventIdHex: activeInFlightHex))
+        let inactiveBech32 = try #require(NostrPublicEventReference.encodeNote(eventIdHex: inactiveHex))
+        let activeLoadedRef = try #require(NostrPublicEventReference.parse("nostr:\(activeLoadedBech32)"))
+        let activeInFlightRef = try #require(NostrPublicEventReference.parse("nostr:\(activeInFlightBech32)"))
+        let inactiveRef = try #require(NostrPublicEventReference.parse("nostr:\(inactiveBech32)"))
+
+        let activeLoadedJSON = try NostrPublicEventTestFixtures.makeEventJSON(
+            id: activeLoadedHex, kind: 1, tags: [], content: "Active already loaded"
+        )
+        let activeInFlightJSON = try NostrPublicEventTestFixtures.makeEventJSON(
+            id: activeInFlightHex, kind: 1, tags: [], content: "Active in flight"
+        )
+        let inactiveJSON = try NostrPublicEventTestFixtures.makeEventJSON(
+            id: inactiveHex, kind: 1, tags: [], content: "Inactive profile note"
+        )
+
+        let activeRemoteEntered = TestLatch()
+        let activeRemoteRelease = TestLatch()
+        let inactiveRemoteEntered = TestLatch()
+        let inactiveRemoteRelease = TestLatch()
+
+        let store = NostrPublicEventStore(
+            readCached: { accountRef, refs in
+                refs.map { ref in
+                    if accountRef == "alice", ref == activeLoadedRef.authoredReference {
+                        return PublicEventPreviewFfi(reference: ref, state: .present, eventJson: activeLoadedJSON, fetchedAt: 100)
+                    }
+                    return PublicEventPreviewFfi(reference: ref, state: .missing, eventJson: nil, fetchedAt: nil)
+                }
+            },
+            resolveRemote: { accountRef, ref in
+                if accountRef == "alice" {
+                    activeRemoteEntered.signal()
+                    try await activeRemoteRelease.wait()
+                    return PublicEventPreviewFfi(reference: ref, state: .present, eventJson: activeInFlightJSON, fetchedAt: 200)
+                }
+                inactiveRemoteEntered.signal()
+                try await inactiveRemoteRelease.wait()
+                return PublicEventPreviewFfi(reference: ref, state: .present, eventJson: inactiveJSON, fetchedAt: 200)
+            }
+        )
+
+        let accountA = AccountSummaryFfi(
+            label: "alice",
+            accountIdHex: String(repeating: "a", count: 64),
+            localSigning: true,
+            externalSigning: false,
+            signedOut: false,
+            running: true,
+            unlinked: false
+        )
+        let accountB = AccountSummaryFfi(
+            label: "bob",
+            accountIdHex: String(repeating: "b", count: 64),
+            localSigning: true,
+            externalSigning: false,
+            signedOut: false,
+            running: true,
+            unlinked: false
+        )
+
+        let state = AppState.test(nostrPublicEventStore: store)
+        state.accountStore.accounts = [accountA, accountB]
+        state.activeAccountRef = accountA.label
+
+        let activeImageURL = try #require(URL(string: "https://cdn.example.com/active.png"))
+        let inactiveImageURL = try #require(URL(string: "https://cdn.example.com/inactive.png"))
+        let image = try #require(UIImage(data: NostrPublicEventTestFixtures.validPNGData))
+        NostrReaderImageCache.shared.clearAll()
+        defer { NostrReaderImageCache.shared.clearAll() }
+        NostrReaderImageCache.shared.store(image, for: activeImageURL, accountScope: accountA.accountIdHex)
+        NostrReaderImageCache.shared.store(image, for: inactiveImageURL, accountScope: accountB.accountIdHex)
+
+        // Start active profile A (1 cached + 1 in-flight) and inactive profile B (1 in-flight).
+        state.nostrPublicEventStore.resolveIfNeeded(
+            references: [activeLoadedRef, activeInFlightRef],
+            accountRef: accountA.label,
+            accountScope: accountA.accountIdHex,
+            runtimeGeneration: state.runtimeGeneration,
+            client: nil
+        )
+        state.nostrPublicEventStore.resolveIfNeeded(
+            references: [inactiveRef],
+            accountRef: accountB.label,
+            accountScope: accountB.accountIdHex,
+            runtimeGeneration: state.runtimeGeneration,
+            client: nil
+        )
+        try await eventually {
+            if case .loaded(let model) = state.nostrPublicEventStore.state(for: activeLoadedRef, accountScope: accountA.accountIdHex) {
+                return model.summary == "Active already loaded"
+            }
+            return false
+        }
+        try await activeRemoteEntered.wait()
+        try await inactiveRemoteEntered.wait()
+
+        // Destructively wipe inactive profile B through AppState while A stays active (routesAway: false).
+        state.clearNostrPublicEventCaches(
+            forRemovedProfile: accountB.label,
+            accountIdHex: accountB.accountIdHex,
+            routesAway: false
+        )
+
+        // Active profile A stays active with its loaded card and cached image intact; B's cache is wiped.
+        #expect(state.activeAccountRef == accountA.label)
+        if case .loaded(let model) = state.nostrPublicEventStore.state(for: activeLoadedRef, accountScope: accountA.accountIdHex) {
+            #expect(model.summary == "Active already loaded")
+        } else {
+            Issue.record("Wiping inactive profile must not clear active profile's loaded card")
+        }
+        #expect(NostrReaderImageCache.shared.image(for: activeImageURL, accountScope: accountA.accountIdHex) != nil)
+        #expect(NostrReaderImageCache.shared.image(for: inactiveImageURL, accountScope: accountB.accountIdHex) == nil)
+
+        // Release both in-flight tasks: A's in-flight lookup completes cleanly, while B's late completion is dropped.
+        activeRemoteRelease.signal()
+        inactiveRemoteRelease.signal()
+        try await NostrPublicEventTestFixtures.drainWithTimeout {
+            await state.nostrPublicEventStore.drainInFlightTasks()
+        }
+
+        if case .loaded(let settledA) = state.nostrPublicEventStore.state(for: activeInFlightRef, accountScope: accountA.accountIdHex) {
+            #expect(settledA.summary == "Active in flight")
+        } else {
+            Issue.record("Wiping inactive profile must not cancel or drop active profile's in-flight lookup")
+        }
+        #expect(state.nostrPublicEventStore.state(for: inactiveRef, accountScope: accountB.accountIdHex) == .loading)
     }
 
     @Test func readerImageSessionRequiresConsentDeduplicatesCachesPerAccountAndCancelsOnInvalidate() async throws {
@@ -586,7 +628,7 @@ struct NostrPublicEventTests {
         let enteredSecond = TestLatch()
         let releaseSecond = TestLatch()
 
-        let pngData = Self.validPNGData
+        let pngData = NostrPublicEventTestFixtures.validPNGData
         let session = NostrReaderImageSession(
             accountScope: "account-a",
             cache: cache,
@@ -627,340 +669,23 @@ struct NostrPublicEventTests {
         try await enteredSecond.wait()
         session.invalidate()
         releaseSecond.signal()
-        try await drainWithTimeout { await session.drainInFlightTasks() }
+        try await NostrPublicEventTestFixtures.drainWithTimeout { await session.drainInFlightTasks() }
 
         if case .loaded = session.state(for: item2) {
             Issue.record("Invalidated reader session must drop late image completion")
         }
     }
 
-    // MARK: - End-to-End Hosted UI Tests
-
-    @Test func endToEndMultiImageArticleCardOpensReaderAndLoadsImagesAfterSingleTap() async throws {
-        let naddr = try makeSampleNaddr()
-        let reference = try #require(NostrPublicEventReference.parse(naddr))
-        let coverURL = "https://cdn.example.com/cover.png"
-        let bodyImageURLs = (1...8).map { "https://cdn.example.com/inline-\($0).png" }
-        let json = try makeEventJSON(
-            kind: 30_023,
-            tags: [
-                ["d", Self.sampleSlug],
-                ["title", "White Noise in 2026, in your words"],
-                ["summary", "Eight diagrams interleaved with prose."],
-                ["image", coverURL],
-            ],
-            content: "Full article body"
-        )
-        let articleMarkdown = makeArticleDocumentWithEightInlineImages(coverURL: coverURL, bodyImageURLs: bodyImageURLs)
-        let store = NostrPublicEventStore(
-            readCached: { _, refs in
-                refs.map { PublicEventPreviewFfi(reference: $0, state: .present, eventJson: json, fetchedAt: 500) }
-            },
-            resolveRemote: { _, ref in
-                PublicEventPreviewFfi(reference: ref, state: .present, eventJson: json, fetchedAt: 500)
-            }
-        )
-        let fetchCount = Mutex(0)
-        let isolatedCache = NostrReaderImageCache()
-        let pngData = Self.validPNGData
-        let imageSession = NostrReaderImageSession(
-            accountScope: "account-a",
-            cache: isolatedCache,
-            fetchImage: { _ in
-                fetchCount.withLock { $0 += 1 }
-                return pngData
-            }
-        )
-
-        let state = AppState.test()
-        state.accountStore.accounts = [
-            AccountSummaryFfi(
-                label: "alice",
-                accountIdHex: Self.sampleAuthorHex,
-                localSigning: true,
-                externalSigning: false,
-                signedOut: false,
-                running: true,
-                unlinked: false
-            ),
-        ]
-        state.activeAccountRef = "alice"
-
-        struct Harness: View {
-            let reference: NostrPublicEventReference
-            let store: NostrPublicEventStore
-            let markdown: MarkdownDocumentFfi
-            let imageSession: NostrReaderImageSession
-            @State private var presented: NostrPresentedEvent?
-
-            var body: some View {
-                VStack {
-                    NostrEventPreviewCardsSection(
-                        references: [reference],
-                        isFromMe: false,
-                        storeOverride: store,
-                        authorDisplayNameOverride: { _ in "Alice" },
-                        onOpenEvent: { presented = $0 }
-                    )
-                }
-                .padding()
-                .sheet(item: $presented) { event in
-                    NostrEventReaderView(
-                        reference: event.reference,
-                        card: event.card,
-                        accountScope: event.accountScope,
-                        runtimeGeneration: event.runtimeGeneration,
-                        preparsedDocument: markdown,
-                        imageSessionOverride: imageSession,
-                        authorDisplayNameOverride: { _ in "Alice" }
-                    )
-                }
-            }
-        }
-
-        let controller = host(
-            Harness(reference: reference, store: store, markdown: articleMarkdown, imageSession: imageSession),
-            state: state
-        )
-
-        try await withHostedWindow(controller) { window in
-            // Copy button copies complete original reference.
-            try await press(L10n.string("Copy reference"), in: window)
-            #expect(UIPasteboard.general.string == naddr)
-
-            // Full-card tap opens the native reader sheet.
-            let cardLabel = "\(L10n.string("Nostr Article")), White Noise in 2026, in your words, Alice"
-            try await press(cardLabel, in: window)
-
-            try await eventually {
-                guard let presentedView = window.rootViewController?.presentedViewController?.view else {
-                    return false
-                }
-                presentedView.layoutIfNeeded()
-                return accessibilityElement(labeled: L10n.string("Load images"), in: presentedView) != nil
-            }
-
-            // Zero premature downloads before tapping "Load images".
-            #expect(fetchCount.withLock { $0 } == 0)
-
-            let presentedView = try #require(window.rootViewController?.presentedViewController?.view)
-            let loadButton = try #require(accessibilityElement(labeled: L10n.string("Load images"), in: presentedView))
-            #expect(loadButton.accessibilityActivate() == true)
-
-            // After single tap, banner disappears and visible images load automatically without per-image clicks.
-            try await eventually {
-                presentedView.layoutIfNeeded()
-                return fetchCount.withLock { $0 } >= 1
-                    && accessibilityElement(labeled: L10n.string("Load images"), in: presentedView) == nil
-                    && accessibilityElement(labeled: L10n.string("View image"), in: presentedView) == nil
-            }
-
-            // Loaded image opens fullscreen directly on tap with NO second "View image" button.
-            try await eventually {
-                presentedView.layoutIfNeeded()
-                return accessibilityElement(labeled: L10n.string("Image"), in: presentedView) != nil
-            }
-            let coverImageButton = try #require(accessibilityElement(labeled: L10n.string("Image"), in: presentedView))
-            #expect(coverImageButton.accessibilityActivate() == true)
-
-            try await eventually {
-                guard let fullscreenView = window.rootViewController?.presentedViewController?.presentedViewController?.view else {
-                    return false
-                }
-                fullscreenView.layoutIfNeeded()
-                return accessibilityElement(labeled: L10n.string("Close"), in: fullscreenView) != nil
-            }
-        }
-    }
-
-    @Test func endToEndSingleImageArticleLosesViewImageButtonAfterLoading() async throws {
-        let naddr = try makeSampleNaddr()
-        let reference = try #require(NostrPublicEventReference.parse(naddr))
-        let imageURL = "https://cdn.example.com/single-figure.png"
-        let json = try makeEventJSON(
-            kind: 30_023,
-            tags: [["d", Self.sampleSlug], ["title", "Single Figure Essay"]],
-            content: "Intro text\n\n![Figure One](\(imageURL))\n\nOutro text."
-        )
-        let event = try #require(NostrPublicEvent.decode(from: json))
-        let card = NostrPublicEventCardModel.from(event: event)
-        let doc = MarkdownDocumentFfi(
-            blocks: [
-                .paragraph(inlines: [.text(content: "Intro text")]),
-                .paragraph(inlines: [
-                    .image(dest: imageURL, title: nil, alt: [.text(content: "Figure One")], classification: .web),
-                ]),
-                .paragraph(inlines: [.text(content: "Outro text.")]),
-            ],
-            truncated: false,
-            blankLinesBefore: Data()
-        )
-
-        let fetchCount = Mutex(0)
-        let pngData = Self.validPNGData
-        let imageSession = NostrReaderImageSession(
-            accountScope: "account-a",
-            cache: NostrReaderImageCache(),
-            fetchImage: { _ in
-                fetchCount.withLock { $0 += 1 }
-                return pngData
-            }
-        )
-        let state = AppState.test()
-        let reader = NostrEventReaderView(
-            reference: reference,
-            card: card,
-            accountScope: "account-a",
-            runtimeGeneration: state.runtimeGeneration,
-            preparsedDocument: doc,
-            imageSessionOverride: imageSession,
-            authorDisplayNameOverride: { _ in "Alice" }
-        )
-
-        try await withHostedWindow(host(reader, state: state)) { window in
-            try await eventually {
-                window.layoutIfNeeded()
-                return accessibilityElement(labeled: L10n.string("View image"), in: window) != nil
-            }
-            #expect(fetchCount.withLock { $0 } == 0)
-
-            try await press(L10n.string("View image"), in: window)
-
-            // Once loaded, the "View image" button disappears completely and the loaded image itself is tappable.
-            try await eventually {
-                window.layoutIfNeeded()
-                return fetchCount.withLock { $0 } == 1
-                    && accessibilityElement(labeled: L10n.string("View image"), in: window) == nil
-                    && accessibilityElement(labeled: "Figure One", in: window) != nil
-            }
-
-            try await press("Figure One", in: window)
-            try await eventually {
-                guard let fullscreenView = window.rootViewController?.presentedViewController?.view else {
-                    return false
-                }
-                fullscreenView.layoutIfNeeded()
-                return accessibilityElement(labeled: L10n.string("Close"), in: fullscreenView) != nil
-                    && accessibilityElement(labeled: L10n.string("View image"), in: fullscreenView) == nil
-            }
-        }
-    }
-
-    @Test func endToEndFailedImageOffersRetryAndRecovers() async throws {
-        let naddr = try makeSampleNaddr()
-        let reference = try #require(NostrPublicEventReference.parse(naddr))
-        let imageURL = "https://cdn.example.com/retry-figure.png"
-        let json = try makeEventJSON(
-            kind: 30_023,
-            tags: [["d", Self.sampleSlug], ["title", "Offline Retry Essay"]],
-            content: "Body"
-        )
-        let event = try #require(NostrPublicEvent.decode(from: json))
-        let card = NostrPublicEventCardModel.from(event: event)
-        let doc = MarkdownDocumentFfi(
-            blocks: [
-                .paragraph(inlines: [
-                    .image(dest: imageURL, title: nil, alt: [.text(content: "Retry Figure")], classification: .web),
-                ]),
-            ],
-            truncated: false,
-            blankLinesBefore: Data()
-        )
-
-        let attempts = Mutex(0)
-        let pngData = Self.validPNGData
-        let imageSession = NostrReaderImageSession(
-            accountScope: "account-a",
-            cache: NostrReaderImageCache(),
-            fetchImage: { _ in
-                let count = attempts.withLock { current -> Int in
-                    current += 1
-                    return current
-                }
-                if count == 1 {
-                    throw URLError(.notConnectedToInternet)
-                }
-                return pngData
-            }
-        )
-        let state = AppState.test()
-        let reader = NostrEventReaderView(
-            reference: reference,
-            card: card,
-            accountScope: "account-a",
-            runtimeGeneration: state.runtimeGeneration,
-            preparsedDocument: doc,
-            imageSessionOverride: imageSession,
-            authorDisplayNameOverride: { _ in "Alice" }
-        )
-
-        let retryLabel = NostrReaderImageSlotView.retryAccessibilityLabel(for: "Retry Figure")
-        try await withHostedWindow(host(reader, state: state)) { window in
-            try await press(L10n.string("View image"), in: window)
-
-            try await eventually {
-                window.layoutIfNeeded()
-                return accessibilityElement(labeled: retryLabel, in: window) != nil
-                    && accessibilityElement(labeled: "Retry Figure", in: window) != nil
-            }
-            #expect(attempts.withLock { $0 } == 1)
-
-            try await press(retryLabel, in: window)
-
-            try await eventually {
-                window.layoutIfNeeded()
-                return attempts.withLock { $0 } == 2
-                    && accessibilityElement(labeled: retryLabel, in: window) == nil
-                    && accessibilityElement(labeled: "Retry Figure", in: window) != nil
-            }
-        }
-    }
-
-    @Test func cardsAndReaderRenderInLightDarkAndAccessibilityDynamicType() async throws {
-        let naddr = try makeSampleNaddr()
-        let reference = try #require(NostrPublicEventReference.parse(naddr))
-        let json = try makeEventJSON(
-            kind: 30_023,
-            tags: [["d", Self.sampleSlug], ["title", "Accessible Article"]],
-            content: "Accessible body text."
-        )
-        let event = try #require(NostrPublicEvent.decode(from: json))
-        let card = NostrPublicEventCardModel.from(event: event)
-        let state = AppState.test()
-
-        for style in [UIUserInterfaceStyle.light, UIUserInterfaceStyle.dark] {
-            let view = NostrEventPreviewCard(
-                reference: reference,
-                state: .loaded(card),
-                isFromMe: false,
-                authorDisplayName: { _ in "Alice" },
-                onOpen: { _ in },
-                onRetry: {}
-            )
-            .environment(\.dynamicTypeSize, .accessibility3)
-            .padding()
-
-            try await withHostedWindow(host(view, state: state), style: style) { window in
-                let label = "\(L10n.string("Nostr Article")), Accessible Article, Alice"
-                try await eventually {
-                    window.layoutIfNeeded()
-                    guard let element = accessibilityElement(labeled: label, in: window) else { return false }
-                    return element.accessibilityFrame.height >= 44 && element.accessibilityFrame.width > 0
-                }
-            }
-        }
-    }
-
     @Test(.marmotRuntimeConcurrencyLimit)
     func realMarmotMarkdownRoundTripExtractsReferencesAndInterleavesArticleImages() async throws {
         try await withTestClient { client in
-            let naddr = try makeSampleNaddr()
+            let naddr = try NostrPublicEventTestFixtures.makeSampleNaddr()
             let chatDoc = await client.parseMarkdown(text: "Read this article: \(naddr)")
             let extracted = NostrPublicEventReference.extract(from: chatDoc, plaintext: "Read this article: \(naddr)")
             #expect(extracted.count == 1)
             #expect(extracted[0].isValid)
             #expect(extracted[0].authoredReference == naddr)
-            #expect(extracted[0].identifier == Self.sampleSlug)
+            #expect(extracted[0].identifier == NostrPublicEventTestFixtures.sampleSlug)
 
             let articleMarkdown = """
             Intro paragraph with [project site](https://example.com/project).
@@ -974,10 +699,10 @@ struct NostrPublicEventTests {
             Closing paragraph.
             """
             let parsedArticle = await client.parseMarkdown(text: articleMarkdown)
-            let json = try makeEventJSON(
+            let json = try NostrPublicEventTestFixtures.makeEventJSON(
                 kind: 30_023,
                 tags: [
-                    ["d", Self.sampleSlug],
+                    ["d", NostrPublicEventTestFixtures.sampleSlug],
                     ["title", "Real Parser Article"],
                     ["image", "https://cdn.example.com/header-cover.png"],
                 ],
@@ -999,7 +724,9 @@ struct NostrPublicEventTests {
     // MARK: - Review Remediation Regressions
 
     @Test func oversizedMarkdownTableWithEmptyCellsRespectsScanBudget() throws {
-        let trailingNote = try #require(NostrPublicEventReference.encodeNote(eventIdHex: Self.sampleEventIDHex))
+        let trailingNote = try #require(
+            NostrPublicEventReference.encodeNote(eventIdHex: NostrPublicEventTestFixtures.sampleEventIDHex)
+        )
         let emptyCell = MarkdownTableCellFfi(inlines: [])
         let hugeHeader = Array(repeating: emptyCell, count: 50_000)
         let docWithHugeHeader = MarkdownDocumentFfi(
@@ -1157,7 +884,11 @@ struct NostrPublicEventTests {
         )
 
         let card = NostrPublicEventCardModel.from(
-            event: try #require(NostrPublicEvent.decode(from: try makeEventJSON(kind: 30_023, tags: [], content: "")))
+            event: try #require(
+                NostrPublicEvent.decode(
+                    from: try NostrPublicEventTestFixtures.makeEventJSON(kind: 30_023, tags: [], content: "")
+                )
+            )
         )
         let built = NostrEventReaderDocument.build(for: card, document: doc)
 
@@ -1196,7 +927,7 @@ struct NostrPublicEventTests {
                     return [marker]
                 }
                 return []
-            case .plainText:
+            case .tableRow, .plainText:
                 return []
             }
         }
@@ -1210,12 +941,66 @@ struct NostrPublicEventTests {
         ])
     }
 
+    @Test func listItemWithQuotedImagePreservesBothListMarkerAndQuoteDepth() throws {
+        let imgURL = "https://cdn.example.com/list-quote-photo.png"
+        let doc = MarkdownDocumentFfi(
+            blocks: [
+                .listBlock(
+                    kind: .bullet(marker: "-"),
+                    tight: true,
+                    items: [
+                        MarkdownListItemFfi(
+                            blocks: [
+                                .blockQuote(
+                                    blocks: [
+                                        .paragraph(inlines: [
+                                            .image(
+                                                dest: imgURL,
+                                                title: nil,
+                                                alt: [.text(content: "Quoted List Photo")],
+                                                classification: .web
+                                            ),
+                                        ]),
+                                    ],
+                                    blankLinesBefore: Data()
+                                ),
+                            ],
+                            checked: nil
+                        ),
+                    ]
+                ),
+            ],
+            truncated: false,
+            blankLinesBefore: Data()
+        )
+        let card = NostrPublicEventCardModel.from(
+            event: try #require(
+                NostrPublicEvent.decode(
+                    from: try NostrPublicEventTestFixtures.makeEventJSON(kind: 30_023, tags: [], content: "")
+                )
+            )
+        )
+        let built = NostrEventReaderDocument.build(for: card, document: doc)
+        let image = try #require(built.imageItems.first { $0.url.absoluteString == imgURL })
+        #expect(image.container == NostrReaderImageContainer(
+            quoteDepth: 1,
+            listIndentDepth: 0,
+            listMarker: .bullet
+        ))
+    }
+
     @Test func storeRevalidatesCachedArticlesThroughMdkAndPreservesContentOnFailedRefresh() async throws {
-        let naddr = try makeSampleNaddr()
+        let naddr = try NostrPublicEventTestFixtures.makeSampleNaddr()
         let reference = try #require(NostrPublicEventReference.parse(naddr))
-        let revision1 = try makeEventJSON(kind: 30_023, tags: [["title", "Revision 1"]], content: "V1")
-        let revision2 = try makeEventJSON(kind: 30_023, tags: [["title", "Revision 2"]], content: "V2")
-        let revision3 = try makeEventJSON(kind: 30_023, tags: [["title", "Revision 3"]], content: "V3")
+        let revision1 = try NostrPublicEventTestFixtures.makeEventJSON(
+            kind: 30_023, tags: [["title", "Revision 1"]], content: "V1"
+        )
+        let revision2 = try NostrPublicEventTestFixtures.makeEventJSON(
+            kind: 30_023, tags: [["title", "Revision 2"]], content: "V2"
+        )
+        let revision3 = try NostrPublicEventTestFixtures.makeEventJSON(
+            kind: 30_023, tags: [["title", "Revision 3"]], content: "V3"
+        )
 
         let currentDate = Mutex(Date(timeIntervalSince1970: 1_000_000))
         let remoteCalls = Mutex(0)
@@ -1282,7 +1067,7 @@ struct NostrPublicEventTests {
             client: nil,
             allowNetwork: true
         )
-        try await drainWithTimeout { await store.drainInFlightTasks() }
+        try await NostrPublicEventTestFixtures.drainWithTimeout { await store.drainInFlightTasks() }
         #expect(remoteCalls.withLock { $0 } == 2)
         if case .loaded(let preserved) = store.state(for: reference, accountScope: "account-a") {
             #expect(preserved.title == "Revision 2")
@@ -1309,10 +1094,14 @@ struct NostrPublicEventTests {
     }
 
     @Test func storeFencesAsyncResolverWorkAgainstRuntimeGenerationChanges() async throws {
-        let naddr = try makeSampleNaddr()
+        let naddr = try NostrPublicEventTestFixtures.makeSampleNaddr()
         let reference = try #require(NostrPublicEventReference.parse(naddr))
-        let gen1JSON = try makeEventJSON(kind: 30_023, tags: [["title", "Gen 1 Stale"]], content: "Old")
-        let gen2JSON = try makeEventJSON(kind: 30_023, tags: [["title", "Gen 2 Fresh"]], content: "New")
+        let gen1JSON = try NostrPublicEventTestFixtures.makeEventJSON(
+            kind: 30_023, tags: [["title", "Gen 1 Stale"]], content: "Old"
+        )
+        let gen2JSON = try NostrPublicEventTestFixtures.makeEventJSON(
+            kind: 30_023, tags: [["title", "Gen 2 Fresh"]], content: "New"
+        )
 
         let gen1Entered = TestLatch()
         let gen1Release = TestLatch()
@@ -1362,7 +1151,7 @@ struct NostrPublicEventTests {
 
         // Release generation 1 and drain deterministically: stale Gen 1 must NOT overwrite Gen 2.
         gen1Release.signal()
-        try await drainWithTimeout { await store.drainInFlightTasks() }
+        try await NostrPublicEventTestFixtures.drainWithTimeout { await store.drainInFlightTasks() }
         if case .loaded(let finalModel) = store.state(for: reference, accountScope: "account-a") {
             #expect(finalModel.title == "Gen 2 Fresh")
         } else {
@@ -1379,9 +1168,16 @@ struct NostrPublicEventTests {
         }
         let visibleEncoded = try #require(NostrPublicEventReference.encodeNote(eventIdHex: visibleHex))
         let visibleRef = try #require(NostrPublicEventReference.parse("nostr:\(visibleEncoded)"))
-        let visibleJSON = try makeEventJSON(id: visibleHex, kind: 1, tags: [], content: "Visible note")
+        let visibleJSON = try NostrPublicEventTestFixtures.makeEventJSON(
+            id: visibleHex, kind: 1, tags: [], content: "Visible note"
+        )
         let olderJSONs = try Dictionary(uniqueKeysWithValues: olderRefs.enumerated().map { index, ref in
-            (ref.authoredReference, try makeEventJSON(id: olderHexes[index], kind: 1, tags: [], content: "Older \(index)"))
+            (
+                ref.authoredReference,
+                try NostrPublicEventTestFixtures.makeEventJSON(
+                    id: olderHexes[index], kind: 1, tags: [], content: "Older \(index)"
+                )
+            )
         })
 
         let olderRelease = TestLatch()
@@ -1428,7 +1224,7 @@ struct NostrPublicEventTests {
 
         // Release older tasks and drain: visibleRef must remain intact (never self-evicted).
         olderRelease.signal()
-        try await drainWithTimeout { await store.drainInFlightTasks() }
+        try await NostrPublicEventTestFixtures.drainWithTimeout { await store.drainInFlightTasks() }
         if case .loaded(let model) = store.state(for: visibleRef, accountScope: "account-a") {
             #expect(model.summary == "Visible note")
         } else {
@@ -1456,13 +1252,17 @@ struct NostrPublicEventTests {
             unlinked: false
         )
 
-        let cachedNaddr = try makeSampleNaddr()
+        let cachedNaddr = try NostrPublicEventTestFixtures.makeSampleNaddr()
         let cachedReference = try #require(NostrPublicEventReference.parse(cachedNaddr))
         let inFlightHex = String(repeating: "d", count: 64)
         let inFlightNote = try #require(NostrPublicEventReference.encodeNote(eventIdHex: inFlightHex))
         let inFlightReference = try #require(NostrPublicEventReference.parse(inFlightNote))
-        let cachedJSON = try makeEventJSON(kind: 30_023, tags: [["title", "Alice Secret"]], content: "Body")
-        let inFlightJSON = try makeEventJSON(id: inFlightHex, kind: 1, tags: [], content: "In-flight note")
+        let cachedJSON = try NostrPublicEventTestFixtures.makeEventJSON(
+            kind: 30_023, tags: [["title", "Alice Secret"]], content: "Body"
+        )
+        let inFlightJSON = try NostrPublicEventTestFixtures.makeEventJSON(
+            id: inFlightHex, kind: 1, tags: [], content: "In-flight note"
+        )
         let remoteEntered = TestLatch()
         let remoteRelease = TestLatch()
 
@@ -1487,7 +1287,7 @@ struct NostrPublicEventTests {
         state.activeAccountRef = accountA.label
 
         let imageURL = try #require(URL(string: "https://cdn.example.com/account-a-img.png"))
-        let uiImage = try #require(UIImage(data: Self.validPNGData))
+        let uiImage = try #require(UIImage(data: NostrPublicEventTestFixtures.validPNGData))
         NostrReaderImageCache.shared.store(uiImage, for: imageURL, accountScope: accountA.accountIdHex)
 
         // Populate AppState's actual NostrPublicEventStore with both a loaded entry and an in-flight lookup.
@@ -1506,215 +1306,21 @@ struct NostrPublicEventTests {
         }
         try await remoteEntered.wait()
 
-        // Trigger a direct AccountStore.requestProfileSelection() (as happens when A signs out while B stays active).
+        // Trigger a direct AccountStore.requestProfileSelection().
         #expect(!state.nostrPublicEventStore.states.isEmpty)
         #expect(NostrReaderImageCache.shared.image(for: imageURL, accountScope: accountA.accountIdHex) != nil)
         state.accountStore.requestProfileSelection()
         remoteRelease.signal()
-        try await drainWithTimeout { await state.nostrPublicEventStore.drainInFlightTasks() }
+        try await NostrPublicEventTestFixtures.drainWithTimeout {
+            await state.nostrPublicEventStore.drainInFlightTasks()
+        }
 
         #expect(state.activeAccountRef == nil)
         #expect(NostrReaderImageCache.shared.image(for: imageURL, accountScope: accountA.accountIdHex) == nil)
         #expect(state.nostrPublicEventStore.states.isEmpty)
     }
 
-    @Test func endToEndFullscreenPresentationPreservesImageSessionForSubsequentLoadsAndRetry() async throws {
-        let naddr = try makeSampleNaddr()
-        let reference = try #require(NostrPublicEventReference.parse(naddr))
-        let firstURL = "https://cdn.example.com/fs-first.png"
-        let secondURL = "https://cdn.example.com/fs-second.png"
-        let json = try makeEventJSON(
-            kind: 30_023,
-            tags: [["d", Self.sampleSlug], ["title", "Fullscreen Continuity"]],
-            content: "Body"
-        )
-        let card = NostrPublicEventCardModel.from(event: try #require(NostrPublicEvent.decode(from: json)))
-        let doc = MarkdownDocumentFfi(
-            blocks: [
-                .paragraph(inlines: [
-                    .image(dest: firstURL, title: nil, alt: [.text(content: "First Photo")], classification: .web),
-                ]),
-                .paragraph(inlines: [
-                    .image(dest: secondURL, title: nil, alt: [.text(content: "Second Photo")], classification: .web),
-                ]),
-            ],
-            truncated: false,
-            blankLinesBefore: Data()
-        )
-
-        let secondAttempts = Mutex(0)
-        let pngData = Self.validPNGData
-        let imageSession = NostrReaderImageSession(
-            accountScope: "account-a",
-            cache: NostrReaderImageCache(),
-            fetchImage: { url in
-                if url.absoluteString == secondURL {
-                    let count = secondAttempts.withLock { current -> Int in
-                        current += 1
-                        return current
-                    }
-                    if count == 1 {
-                        throw URLError(.notConnectedToInternet)
-                    }
-                }
-                return pngData
-            }
-        )
-
-        let state = AppState.test()
-        let reader = NostrEventReaderView(
-            reference: reference,
-            card: card,
-            accountScope: "account-a",
-            runtimeGeneration: state.runtimeGeneration,
-            preparsedDocument: doc,
-            imageSessionOverride: imageSession,
-            authorDisplayNameOverride: { _ in "Alice" }
-        )
-
-        let secondRetryLabel = NostrReaderImageSlotView.retryAccessibilityLabel(for: "Second Photo")
-        try await withHostedWindow(host(reader, state: state)) { window in
-            try await press(L10n.string("Load images"), in: window)
-
-            // Wait for first image to load and second image to fail with preserved alt text & distinct Retry label.
-            try await eventually {
-                window.layoutIfNeeded()
-                return accessibilityElement(labeled: "First Photo", in: window) != nil
-                    && accessibilityElement(labeled: "Second Photo", in: window) != nil
-                    && accessibilityElement(labeled: secondRetryLabel, in: window) != nil
-            }
-
-            // Open first image fullscreen, then close fullscreen.
-            try await press("First Photo", in: window)
-            try await eventually {
-                guard let fsView = window.rootViewController?.presentedViewController?.view else { return false }
-                fsView.layoutIfNeeded()
-                return accessibilityElement(labeled: L10n.string("Close"), in: fsView) != nil
-            }
-            let fsView = try #require(window.rootViewController?.presentedViewController?.view)
-            let closeBtn = try #require(accessibilityElement(labeled: L10n.string("Close"), in: fsView))
-            #expect(closeBtn.accessibilityActivate() == true)
-            try await eventually { window.rootViewController?.presentedViewController == nil }
-
-            // Session must still be active after fullscreen closes: tapping Retry loads Second Photo!
-            try await press(secondRetryLabel, in: window)
-            try await eventually {
-                window.layoutIfNeeded()
-                return secondAttempts.withLock { $0 } == 2
-                    && accessibilityElement(labeled: secondRetryLabel, in: window) == nil
-                    && accessibilityElement(labeled: "Second Photo", in: window) != nil
-            }
-        }
-    }
-
-    @Test(.marmotRuntimeConcurrencyLimit)
-    func endToEndReaderStaysOpenAcrossSameAccountRuntimeReplacement() async throws {
-        try await withTestClient { client in
-            let state = AppState.test(client: client)
-            state.setPhase(.ready)
-            try await client.startRuntime()
-            let account = try await client.marmot.createIdentityWithProfile(
-                defaultRelays: ["wss://relay.invalid.test"],
-                bootstrapRelays: ["wss://relay.invalid.test"]
-            ).account
-            state.accountStore.accounts = [account]
-            state.activeAccountRef = account.label
-
-            let naddr = try makeSampleNaddr()
-            let reference = try #require(NostrPublicEventReference.parse(naddr))
-            let imageURL = "https://cdn.example.com/bg-keep.png"
-            let json = try makeEventJSON(
-                kind: 30_023,
-                tags: [["d", Self.sampleSlug], ["title", "Resume Safe Article"]],
-                content: "Body"
-            )
-            let card = NostrPublicEventCardModel.from(event: try #require(NostrPublicEvent.decode(from: json)))
-            let doc = MarkdownDocumentFfi(
-                blocks: [
-                    .paragraph(inlines: [
-                        .image(dest: imageURL, title: nil, alt: [.text(content: "Resume Figure")], classification: .web),
-                    ]),
-                ],
-                truncated: false,
-                blankLinesBefore: Data()
-            )
-            let pngData = Self.validPNGData
-            let imageSession = NostrReaderImageSession(
-                accountScope: account.accountIdHex,
-                cache: NostrReaderImageCache(),
-                fetchImage: { _ in pngData }
-            )
-
-            struct SheetHost: View {
-                let reference: NostrPublicEventReference
-                let card: NostrPublicEventCardModel
-                let accountScope: String
-                let runtimeGeneration: Int
-                let doc: MarkdownDocumentFfi
-                let imageSession: NostrReaderImageSession
-                @State private var isPresented = true
-
-                var body: some View {
-                    Text(verbatim: "Chat")
-                        .sheet(isPresented: $isPresented) {
-                            NostrEventReaderView(
-                                reference: reference,
-                                card: card,
-                                accountScope: accountScope,
-                                runtimeGeneration: runtimeGeneration,
-                                preparsedDocument: doc,
-                                imageSessionOverride: imageSession,
-                                authorDisplayNameOverride: { _ in "Alice" }
-                            )
-                        }
-                }
-            }
-
-            let initialGeneration = state.runtimeGeneration
-            let controller = host(
-                SheetHost(
-                    reference: reference,
-                    card: card,
-                    accountScope: account.accountIdHex,
-                    runtimeGeneration: initialGeneration,
-                    doc: doc,
-                    imageSession: imageSession
-                ),
-                state: state
-            )
-
-            try await withHostedWindow(controller) { window in
-                try await eventually {
-                    guard let sheetView = window.rootViewController?.presentedViewController?.view else { return false }
-                    sheetView.layoutIfNeeded()
-                    return accessibilityElement(labeled: L10n.string("View image"), in: sheetView) != nil
-                }
-
-                let sheetView = try #require(window.rootViewController?.presentedViewController?.view)
-                let viewImageBtn = try #require(accessibilityElement(labeled: L10n.string("View image"), in: sheetView))
-                #expect(viewImageBtn.accessibilityActivate() == true)
-                try await eventually {
-                    sheetView.layoutIfNeeded()
-                    return accessibilityElement(labeled: "Resume Figure", in: sheetView) != nil
-                }
-
-                // Simulate background suspension + foreground resume for the SAME account.
-                await state.startRuntimeSuspension().value
-                await state.startForegroundActivation().value
-                #expect(state.runtimeGeneration > initialGeneration)
-
-                // Reader must remain presented with image consent and loaded image intact.
-                try await eventually {
-                    guard let currentSheet = window.rootViewController?.presentedViewController?.view else { return false }
-                    currentSheet.layoutIfNeeded()
-                    return imageSession.hasConsented
-                        && accessibilityElement(labeled: "Resume Figure", in: currentSheet) != nil
-                }
-            }
-        }
-    }
-
-    @Test func formatsDatesWithSelectedAppLocaleAndRefreshesRelativeMarkdownTimestamps() async throws {
+    @Test func formatsDatesWithSelectedAppLocale() {
         let sampleDate = Date(timeIntervalSince1970: 1_767_225_600)
         let enCard = NostrEventPreviewCard.formattedCardDate(sampleDate, locale: Locale(identifier: "en_US"))
         let deCard = NostrEventPreviewCard.formattedCardDate(sampleDate, locale: Locale(identifier: "de_DE"))
@@ -1722,68 +1328,6 @@ struct NostrPublicEventTests {
         let frReader = NostrEventReaderView.formattedReaderDate(sampleDate, locale: Locale(identifier: "fr_FR"))
         #expect(enCard != deCard)
         #expect(enReader != frReader)
-
-        // Relative Markdown timestamp inside the reader refreshes when the clock invalidates.
-        let naddr = try makeSampleNaddr()
-        let reference = try #require(NostrPublicEventReference.parse(naddr))
-        let targetInstant: Int64 = 1_767_225_900
-        let nowBox = Mutex(Date(timeIntervalSince1970: TimeInterval(targetInstant - 300)))
-        let doc = MarkdownDocumentFfi(
-            blocks: [
-                .paragraph(inlines: [
-                    .text(content: "Starts "),
-                    .timestamp(unixSeconds: targetInstant, style: .relative),
-                ]),
-            ],
-            truncated: false,
-            blankLinesBefore: Data()
-        )
-        let card = NostrPublicEventCardModel.from(
-            event: try #require(NostrPublicEvent.decode(from: try makeEventJSON(kind: 30_023, tags: [["title", "Event"]], content: "")))
-        )
-        let state = AppState.test()
-        let expectedBefore = "Starts " + MarkdownTimestampFormatter.text(
-            unixSeconds: targetInstant,
-            style: .relative,
-            now: nowBox.withLock { $0 },
-            locale: Locale(identifier: "en_US"),
-            timeZone: .autoupdatingCurrent
-        )
-        let laterDate = Date(timeIntervalSince1970: TimeInterval(targetInstant + 300))
-        let expectedAfter = "Starts " + MarkdownTimestampFormatter.text(
-            unixSeconds: targetInstant,
-            style: .relative,
-            now: laterDate,
-            locale: Locale(identifier: "en_US"),
-            timeZone: .autoupdatingCurrent
-        )
-        #expect(expectedBefore != expectedAfter)
-
-        let reader = NostrEventReaderView(
-            reference: reference,
-            card: card,
-            accountScope: "account-a",
-            runtimeGeneration: state.runtimeGeneration,
-            preparsedDocument: doc,
-            authorDisplayNameOverride: { _ in "Alice" },
-            localeOverride: Locale(identifier: "en_US"),
-            timestampNowOverride: { nowBox.withLock { $0 } }
-        )
-
-        try await withHostedWindow(host(reader, state: state)) { window in
-            try await eventually {
-                window.layoutIfNeeded()
-                return accessibilityElement(labeled: expectedBefore, in: window) != nil
-            }
-
-            nowBox.withLock { $0 = laterDate }
-            state.markdownTimestampClock.invalidate()
-
-            try await eventually {
-                window.layoutIfNeeded()
-                return accessibilityElement(labeled: expectedAfter, in: window) != nil
-            }
-        }
     }
 
     @Test func quotedListsPreserveBothQuoteDepthAndOrderedOrTaskMarkersWhenItemsStartWithImages() throws {
@@ -1826,7 +1370,11 @@ struct NostrPublicEventTests {
             blankLinesBefore: Data()
         )
         let card = NostrPublicEventCardModel.from(
-            event: try #require(NostrPublicEvent.decode(from: try makeEventJSON(kind: 30_023, tags: [], content: "")))
+            event: try #require(
+                NostrPublicEvent.decode(
+                    from: try NostrPublicEventTestFixtures.makeEventJSON(kind: 30_023, tags: [], content: "")
+                )
+            )
         )
         let built = NostrEventReaderDocument.build(for: card, document: doc)
 
@@ -1858,7 +1406,7 @@ struct NostrPublicEventTests {
         #expect(secondMarkdown[0].1 == [.ordered(label: "2.")])
     }
 
-    @Test func tableWithSingleCellImagePreservesRowAndColumnGrouping() throws {
+    @Test func tableWithSingleCellImagePreservesSharedRowContainerAndColumnGrouping() throws {
         let cellImgURL = "https://cdn.example.com/cell-chart.png"
         let doc = MarkdownDocumentFfi(
             blocks: [
@@ -1894,13 +1442,16 @@ struct NostrPublicEventTests {
             blankLinesBefore: Data()
         )
         let card = NostrPublicEventCardModel.from(
-            event: try #require(NostrPublicEvent.decode(from: try makeEventJSON(kind: 30_023, tags: [], content: "")))
+            event: try #require(
+                NostrPublicEvent.decode(
+                    from: try NostrPublicEventTestFixtures.makeEventJSON(kind: 30_023, tags: [], content: "")
+                )
+            )
         )
         let built = NostrEventReaderDocument.build(for: card, document: doc)
 
         #expect(built.imageItems.map(\.url.absoluteString) == [cellImgURL])
 
-        // Extract paragraph strings in document order alongside image markers.
         var renderedSequence: [String] = []
         for item in built.items {
             switch item {
@@ -1912,17 +1463,30 @@ struct NostrPublicEventTests {
                 }
             case .image(let img):
                 renderedSequence.append("IMG:\(img.altText ?? "")")
+            case .tableRow(let row):
+                let cellDescriptions = row.cells.map { cell -> String in
+                    cell.segments.map { segment -> String in
+                        switch segment {
+                        case .markdown(_, let blocks):
+                            return blocks.compactMap { block -> String? in
+                                if case .paragraph(let attr) = block { return String(attr.characters) }
+                                return nil
+                            }.joined(separator: " ")
+                        case .image(let img):
+                            return "IMG:\(img.altText ?? "")"
+                        }
+                    }.joined(separator: "+")
+                }
+                renderedSequence.append("ROW[\(cellDescriptions.joined(separator: "|"))]")
             case .plainText(_, let text):
                 renderedSequence.append(text)
             }
         }
-        // Header and non-image rows stay grouped as single row paragraphs; only the image row splits around its image.
+        // Header and non-image rows stay grouped as single row paragraphs; the image row stays grouped in one .tableRow item.
         #expect(renderedSequence == [
             "Name  Preview  Notes",
             "Alpha  Text  Ok",
-            "Beta",
-            "IMG:Cell Chart",
-            "Done",
+            "ROW[Beta|IMG:Cell Chart|Done]",
             "Gamma  More  End",
         ])
     }
@@ -1974,7 +1538,11 @@ struct NostrPublicEventTests {
 
         let doc = MarkdownDocumentFfi(blocks: blocks, truncated: false, blankLinesBefore: Data())
         let card = NostrPublicEventCardModel.from(
-            event: try #require(NostrPublicEvent.decode(from: try makeEventJSON(kind: 30_023, tags: [], content: "")))
+            event: try #require(
+                NostrPublicEvent.decode(
+                    from: try NostrPublicEventTestFixtures.makeEventJSON(kind: 30_023, tags: [], content: "")
+                )
+            )
         )
         let built = NostrEventReaderDocument.build(for: card, document: doc)
 
@@ -2005,280 +1573,134 @@ struct NostrPublicEventTests {
         #expect(foundUnlinked34)
     }
 
-    @Test func endToEndFailedImagesPreserveAltTextAndDistinctRetryLabels() async throws {
-        let naddr = try makeSampleNaddr()
-        let reference = try #require(NostrPublicEventReference.parse(naddr))
-        let firstURL = "https://cdn.example.com/fail-arch.png"
-        let secondURL = "https://cdn.example.com/fail-latency.png"
-        let json = try makeEventJSON(kind: 30_023, tags: [["title", "Failed Alt Test"]], content: "Body")
-        let card = NostrPublicEventCardModel.from(event: try #require(NostrPublicEvent.decode(from: json)))
-        let doc = MarkdownDocumentFfi(
-            blocks: [
-                .paragraph(inlines: [
-                    .image(dest: firstURL, title: nil, alt: [.text(content: "Architecture Diagram")], classification: .web),
-                ]),
-                .paragraph(inlines: [
-                    .image(dest: secondURL, title: nil, alt: [.text(content: "Latency Chart")], classification: .web),
-                ]),
-            ],
-            truncated: false,
-            blankLinesBefore: Data()
-        )
-
-        let secondRetryCount = Mutex(0)
-        let pngData = Self.validPNGData
-        let session = NostrReaderImageSession(
-            accountScope: "account-a",
-            cache: NostrReaderImageCache(),
-            fetchImage: { url in
-                if url.absoluteString == secondURL {
-                    let attempt = secondRetryCount.withLock { c -> Int in
-                        c += 1
-                        return c
-                    }
-                    if attempt >= 2 {
-                        return pngData
-                    }
-                }
-                throw URLError(.notConnectedToInternet)
-            }
-        )
-
-        let state = AppState.test()
-        let reader = NostrEventReaderView(
-            reference: reference,
-            card: card,
-            accountScope: "account-a",
-            runtimeGeneration: state.runtimeGeneration,
-            preparsedDocument: doc,
-            imageSessionOverride: session,
-            authorDisplayNameOverride: { _ in "Alice" }
-        )
-
-        let archRetry = NostrReaderImageSlotView.retryAccessibilityLabel(for: "Architecture Diagram")
-        let latencyRetry = NostrReaderImageSlotView.retryAccessibilityLabel(for: "Latency Chart")
-        #expect(archRetry != latencyRetry)
-
-        try await withHostedWindow(host(reader, state: state)) { window in
-            try await press(L10n.string("Load images"), in: window)
-
-            try await eventually {
-                window.layoutIfNeeded()
-                return accessibilityElement(labeled: "Architecture Diagram", in: window) != nil
-                    && accessibilityElement(labeled: "Latency Chart", in: window) != nil
-                    && accessibilityElement(labeled: archRetry, in: window) != nil
-                    && accessibilityElement(labeled: latencyRetry, in: window) != nil
-            }
-
-            // Retrying only the second image recovers it while leaving the first failed image's Retry distinct.
-            try await press(latencyRetry, in: window)
-            try await eventually {
-                window.layoutIfNeeded()
-                return accessibilityElement(labeled: latencyRetry, in: window) == nil
-                    && accessibilityElement(labeled: archRetry, in: window) != nil
-                    && accessibilityElement(labeled: "Latency Chart", in: window) != nil
-            }
+    @Test func coverImageCountsTowardThirtyTwoImageCap() throws {
+        let coverURL = "https://cdn.example.com/distinct-cover.png"
+        let overflowDest = "https://report.example.com/overflow-32"
+        var blocks: [MarkdownBlockFfi] = (1...31).map { index in
+            .paragraph(inlines: [
+                .image(
+                    dest: "https://cdn.example.com/body-\(index).png",
+                    title: nil,
+                    alt: [.text(content: "Body \(index)")],
+                    classification: .web
+                ),
+            ])
         }
-    }
-
-    @Test func endToEndLinkedImageRetainsFullscreenViewingAndSafeLinkAction() async throws {
-        let naddr = try makeSampleNaddr()
-        let reference = try #require(NostrPublicEventReference.parse(naddr))
-        let imgURL = "https://cdn.example.com/linked-chart.png"
-        let destURL = try #require(URL(string: "https://report.example.com/2026"))
-        let json = try makeEventJSON(kind: 30_023, tags: [["title", "Linked Image Post"]], content: "Body")
-        let card = NostrPublicEventCardModel.from(event: try #require(NostrPublicEvent.decode(from: json)))
-        let doc = MarkdownDocumentFfi(
-            blocks: [
-                .paragraph(inlines: [
-                    .link(
-                        dest: destURL.absoluteString,
+        blocks.append(.paragraph(inlines: [
+            .link(
+                dest: overflowDest,
+                title: nil,
+                children: [
+                    .image(
+                        dest: "https://cdn.example.com/body-32.png",
                         title: nil,
-                        children: [
-                            .image(dest: imgURL, title: nil, alt: [.text(content: "Linked Chart")], classification: .web),
-                        ],
-                        classification: .web,
-                        verdict: .external(
-                            url: destURL.absoluteString,
-                            displayHost: MarkdownLinkDisplayHostFfi(ascii: "report.example.com", unicode: "report.example.com"),
-                            confirmationReasons: [.labelNotUrl]
-                        )
+                        alt: [.text(content: "Overflow 32nd Body Image")],
+                        classification: .web
                     ),
-                ]),
-            ],
-            truncated: false,
-            blankLinesBefore: Data()
+                ],
+                classification: .web,
+                verdict: .external(
+                    url: overflowDest,
+                    displayHost: MarkdownLinkDisplayHostFfi(ascii: "report.example.com", unicode: "report.example.com"),
+                    confirmationReasons: []
+                )
+            ),
+        ]))
+
+        let card = NostrPublicEventCardModel.from(
+            event: try #require(
+                NostrPublicEvent.decode(
+                    from: try NostrPublicEventTestFixtures.makeEventJSON(
+                        kind: 30_023,
+                        tags: [["title", "Cover Cap"], ["image", coverURL]],
+                        content: "Body"
+                    )
+                )
+            )
+        )
+        let built = NostrEventReaderDocument.build(
+            for: card,
+            document: MarkdownDocumentFfi(blocks: blocks, truncated: false, blankLinesBefore: Data())
         )
 
-        let openedURLs = Mutex<[URL]>([])
-        let pngData = Self.validPNGData
-        let session = NostrReaderImageSession(
-            accountScope: "account-a",
-            cache: NostrReaderImageCache(),
-            fetchImage: { _ in pngData }
-        )
+        #expect(built.imageItems.count == NostrEventReaderDocument.maxReaderImages)
+        #expect(built.imageItems.first?.isCover == true)
+        #expect(built.imageItems.first?.url.absoluteString == coverURL)
+        #expect(!built.imageItems.contains { $0.url.absoluteString == "https://cdn.example.com/body-32.png" })
 
-        let state = AppState.test()
-        let reader = NostrEventReaderView(
-            reference: reference,
-            card: card,
-            accountScope: "account-a",
-            runtimeGeneration: state.runtimeGeneration,
-            preparsedDocument: doc,
-            imageSessionOverride: session,
-            authorDisplayNameOverride: { _ in "Alice" },
-            onOpenExternalURLOverride: { url in openedURLs.withLock { $0.append(url) } }
-        )
-
-        let linkActionLabel = NostrReaderImageSlotView.openLinkAccessibilityLabel(for: destURL)
-        try await withHostedWindow(host(reader, state: state)) { window in
-            // Safe link action is accessible and routes through confirmation sheet (verdict preserved).
-            try await eventually {
-                window.layoutIfNeeded()
-                return accessibilityElement(labeled: linkActionLabel, in: window) != nil
-            }
-            try await press(linkActionLabel, in: window)
-            try await eventually {
-                guard let sheetView = window.rootViewController?.presentedViewController?.view else { return false }
-                sheetView.layoutIfNeeded()
-                return accessibilityElement(labeled: L10n.string("Open Link"), in: sheetView) != nil
-            }
-            let sheetView = try #require(window.rootViewController?.presentedViewController?.view)
-            let confirmBtn = try #require(accessibilityElement(labeled: L10n.string("Open Link"), in: sheetView))
-            #expect(confirmBtn.accessibilityActivate() == true)
-            try await eventually {
-                openedURLs.withLock { $0 } == [destURL]
-                    && window.rootViewController?.presentedViewController == nil
-            }
-
-            // Loading and tapping the image itself still opens fullscreen viewing.
-            try await press(L10n.string("View image"), in: window)
-            try await eventually {
-                window.layoutIfNeeded()
-                return accessibilityElement(labeled: "Linked Chart", in: window) != nil
-                    && accessibilityElement(labeled: L10n.string("View image"), in: window) == nil
-            }
-            try await press("Linked Chart", in: window)
-            try await eventually {
-                guard let fsView = window.rootViewController?.presentedViewController?.view else { return false }
-                fsView.layoutIfNeeded()
-                return accessibilityElement(labeled: L10n.string("Close"), in: fsView) != nil
+        let overflowPreserved = built.items.contains { item in
+            guard case .markdown(_, let displayBlocks, _, _) = item else { return false }
+            return displayBlocks.contains { block in
+                guard case .paragraph(let text) = block else { return false }
+                return String(text.characters).contains("Overflow 32nd Body Image")
+                    && text.runs.contains { $0.link?.absoluteString == overflowDest }
             }
         }
+        #expect(overflowPreserved)
     }
 
-    @Test func endToEndDismissingReaderWhileAuthorProfileIsPushedInvalidatesImageSession() async throws {
-        let naddr = try makeSampleNaddr()
-        let reference = try #require(NostrPublicEventReference.parse(naddr))
-        let imgURL = try #require(URL(string: "https://cdn.example.com/swipe-dismiss.png"))
-        let json = try makeEventJSON(kind: 30_023, tags: [["title", "Swipe Dismiss"]], content: "Body")
-        let card = NostrPublicEventCardModel.from(event: try #require(NostrPublicEvent.decode(from: json)))
-        let doc = MarkdownDocumentFfi(
-            blocks: [
-                .paragraph(inlines: [
-                    .image(dest: imgURL.absoluteString, title: nil, alt: [.text(content: "In-Flight Photo")], classification: .web),
-                ]),
-            ],
-            truncated: false,
-            blankLinesBefore: Data()
+    @Test func readerLoadingStateDistinguishesPendingParseFromCompletedFallback() {
+        #expect(
+            NostrEventReaderView.shouldShowLoadingState(
+                hasBody: true,
+                hasDocument: false,
+                isParsingMarkdown: false,
+                hasCompletedParseAttempt: false
+            )
         )
-
-        let cache = NostrReaderImageCache()
-        let fetchEntered = TestLatch()
-        let fetchRelease = TestLatch()
-        let pngData = Self.validPNGData
-        let session = NostrReaderImageSession(
-            accountScope: "account-a",
-            cache: cache,
-            fetchImage: { _ in
-                fetchEntered.signal()
-                try await fetchRelease.wait()
-                return pngData
-            }
+        #expect(
+            NostrEventReaderView.shouldShowLoadingState(
+                hasBody: true,
+                hasDocument: false,
+                isParsingMarkdown: true,
+                hasCompletedParseAttempt: false
+            )
         )
-
-        let hostState = SwipeDismissSheetHost()
-        let state = AppState.test()
-
-        struct HostView: View {
-            @Bindable var hostState: SwipeDismissSheetHost
-            let reference: NostrPublicEventReference
-            let card: NostrPublicEventCardModel
-            let doc: MarkdownDocumentFfi
-            let session: NostrReaderImageSession
-            let runtimeGeneration: Int
-
-            var body: some View {
-                Color.clear
-                    .sheet(isPresented: $hostState.isPresented) {
-                        NostrEventReaderView(
-                            reference: reference,
-                            card: card,
-                            accountScope: "account-a",
-                            runtimeGeneration: runtimeGeneration,
-                            preparsedDocument: doc,
-                            imageSessionOverride: session,
-                            authorDisplayNameOverride: { _ in "Alice Author" }
-                        )
-                    }
-            }
-        }
-
-        let view = HostView(
-            hostState: hostState,
-            reference: reference,
-            card: card,
-            doc: doc,
-            session: session,
-            runtimeGeneration: state.runtimeGeneration
+        #expect(
+            !NostrEventReaderView.shouldShowLoadingState(
+                hasBody: true,
+                hasDocument: true,
+                isParsingMarkdown: false,
+                hasCompletedParseAttempt: true
+            )
         )
-        try await withHostedWindow(host(view, state: state)) { window in
-            try await eventually {
-                guard let sheetView = window.rootViewController?.presentedViewController?.view else { return false }
-                sheetView.layoutIfNeeded()
-                return accessibilityElement(labeled: L10n.string("View image"), in: sheetView) != nil
-            }
-            let sheetView = try #require(window.rootViewController?.presentedViewController?.view)
-            let loadButton = try #require(accessibilityElement(labeled: L10n.string("View image"), in: sheetView))
-            #expect(loadButton.accessibilityActivate() == true)
-            try await fetchEntered.wait()
-
-            // Push the author profile inside the reader's NavigationStack.
-            let authorButton = try #require(accessibilityElement(labeled: "Alice Author", in: sheetView))
-            #expect(authorButton.accessibilityActivate() == true)
-            try await eventually {
-                sheetView.layoutIfNeeded()
-                return accessibilityElement(labeled: L10n.string("Close"), in: sheetView) == nil
-            }
-
-            // Dismiss the reader sheet (like a swipe-down) while the author profile is still pushed.
-            hostState.isPresented = false
-            try await eventually { window.rootViewController?.presentedViewController == nil }
-
-            // Release the in-flight download and drain with bounded timeout: late completion must be rejected and not cached.
-            fetchRelease.signal()
-            try await drainWithTimeout { await session.drainInFlightTasks() }
-            #expect(cache.image(for: imgURL, accountScope: "account-a") == nil)
-        }
+        #expect(
+            !NostrEventReaderView.shouldShowLoadingState(
+                hasBody: true,
+                hasDocument: false,
+                isParsingMarkdown: false,
+                hasCompletedParseAttempt: true
+            )
+        )
+        #expect(
+            !NostrEventReaderView.shouldShowLoadingState(
+                hasBody: false,
+                hasDocument: false,
+                isParsingMarkdown: false,
+                hasCompletedParseAttempt: false
+            )
+        )
     }
 
-    private func drainWithTimeout(
-        timeout: Duration = TestLatch.defaultTimeout,
-        sourceLocation: SourceLocation = #_sourceLocation,
-        _ operation: @escaping @MainActor () async -> Void
-    ) async throws {
-        let done = TestLatch()
-        let task = Task { @MainActor in
-            await operation()
-            done.signal()
-        }
-        defer { task.cancel() }
-        try await done.wait(timeout: timeout, sourceLocation: sourceLocation)
-    }
-}
+    @Test func accessibilityLabelsUseCompleteLocalizedFormatStrings() throws {
+        let destURL = try #require(URL(string: "https://report.example.com/2026"))
 
-@MainActor
-@Observable
-private final class SwipeDismissSheetHost {
-    var isPresented = true
+        withAppLanguage(.english) {
+            #expect(NostrReaderImageSlotView.retryAccessibilityLabel(for: "Latency Chart") == "Retry, Latency Chart")
+            #expect(NostrReaderImageSlotView.retryAccessibilityLabel(for: nil) == "Retry")
+            #expect(
+                NostrReaderImageSlotView.openLinkAccessibilityLabel(for: destURL)
+                    == "Open link, report.example.com/2026"
+            )
+        }
+
+        withAppLanguage(.german) {
+            let retryLabel = NostrReaderImageSlotView.retryAccessibilityLabel(for: "Latency Chart")
+            let linkLabel = NostrReaderImageSlotView.openLinkAccessibilityLabel(for: destURL)
+            #expect(retryLabel.contains("Latency Chart"))
+            #expect(retryLabel != "Retry, Latency Chart")
+            #expect(linkLabel.contains("report.example.com/2026"))
+            #expect(linkLabel != "Open link, report.example.com/2026")
+        }
+    }
 }

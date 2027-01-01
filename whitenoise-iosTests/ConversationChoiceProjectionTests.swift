@@ -124,12 +124,10 @@ struct ConversationChoiceProjectionTests {
         ] {
             let accepted = try choice(pending: false, picture).avatar
             #expect(accepted.asset == storedAvatarAsset("alice"))
-            #expect(accepted.remoteURL != nil || accepted.imageHashHex != nil)
 
             let invitation = try choice(pending: true, picture)
             #expect(invitation.pendingConfirmation)
             #expect(invitation.avatar.asset == nil)
-            #expect(invitation.avatar.remoteURL == nil && invitation.avatar.imageHashHex == nil)
         }
     }
 

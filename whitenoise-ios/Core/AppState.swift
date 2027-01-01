@@ -1131,6 +1131,25 @@ final class AppState {
     /// row available for reactivation; a wipe removes its drafts/projections
     /// and may return the app to onboarding when no accounts remain.
     @MainActor
+    func clearNostrPublicEventCaches(
+        forRemovedProfile removedRef: String,
+        accountIdHex removedAccountIdHex: String?,
+        routesAway: Bool
+    ) {
+        if routesAway {
+            nostrPublicEventStore.clearAll()
+            NostrReaderImageCache.shared.clearAll()
+        } else {
+            if let removedAccountIdHex, !removedAccountIdHex.isEmpty {
+                nostrPublicEventStore.cancelAndClear(forAccountScope: removedAccountIdHex)
+                NostrReaderImageCache.shared.clear(forAccountScope: removedAccountIdHex)
+            }
+            nostrPublicEventStore.cancelAndClear(forAccountScope: removedRef)
+            NostrReaderImageCache.shared.clear(forAccountScope: removedRef)
+        }
+    }
+
+    @MainActor
     private func completeSignOut(
         removedRef: String,
         removedAccountIdHex: String?,
@@ -1179,8 +1198,11 @@ final class AppState {
                 ))
             }
             let clearedPreviews = await LinkPreviewLoader.eraseCaches()
-            nostrPublicEventStore.clearAll()
-            NostrReaderImageCache.shared.clearAll()
+            clearNostrPublicEventCaches(
+                forRemovedProfile: removedRef,
+                accountIdHex: removedAccountIdHex,
+                routesAway: routesAway
+            )
             let clearedDecryptedMedia = await MessageMediaCache.purgeAllDecryptedMedia()
             await RemoteAvatarImageLoader.clearCachesAndDrain()
             await GroupAvatarImageLoader.clearCachesAndDrain()
@@ -1458,12 +1480,6 @@ final class AppState {
 
     @MainActor
     var attachmentPolicyBridge: AttachmentPolicyBridge { runtimeLifecycle.attachmentPolicyBridge }
-
-    @MainActor
-    var isAttachmentPolicyReconciled: Bool {
-        guard let client = try? currentMarmotClient() else { return false }
-        return attachmentPolicyBridge.isAttached(to: client)
-    }
 
     @MainActor
     var allowsAutomaticAttachmentPolicySync: Bool {

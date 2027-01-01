@@ -515,8 +515,7 @@ extension MessageBubble: Equatable {
             && (lhs.onPollVote == nil) == (rhs.onPollVote == nil)
             && (lhs.onViewPollVotes == nil) == (rhs.onViewPollVotes == nil)
             && (lhs.identityName == nil) == (rhs.identityName == nil)
-            && (lhs.identityAvatar == nil) == (rhs.identityAvatar == nil)
-            && (lhs.identityAvatarAsset == nil) == (rhs.identityAvatarAsset == nil)
+            && lhs.avatarConversation === rhs.avatarConversation
             && lhs.mediaOpenScope == rhs.mediaOpenScope
             && (lhs.onOpenTranscriptMedia == nil) == (rhs.onOpenTranscriptMedia == nil)
             && (lhs.mediaForwardingContext == nil) == (rhs.mediaForwardingContext == nil)
@@ -526,6 +525,7 @@ extension MessageBubble: Equatable {
             && (lhs.onOpenReactionPicker == nil) == (rhs.onOpenReactionPicker == nil)
             && (lhs.onFailedTap == nil) == (rhs.onFailedTap == nil)
             && (lhs.onSenderAvatarTap == nil) == (rhs.onSenderAvatarTap == nil)
+            && (lhs.onOpenNostrEvent == nil) == (rhs.onOpenNostrEvent == nil)
     }
 
     /// `MessageMediaAttachment`'s own equality leaves out the fields that decide
@@ -726,8 +726,7 @@ struct MessageBubble: View {
     var omittedReactionKinds: UInt64 = 0
     var projectedReactionTotal: UInt64? = nil
     var identityName: ((String) -> String)? = nil
-    var identityAvatar: ((String) -> URL?)? = nil
-    var identityAvatarAsset: ((String) -> AvatarAssetFfi?)? = nil
+    var avatarConversation: ConversationViewModel?
     var onTapReaction: ((ConversationViewModel.ReactionTally) -> Void)?
     var onOpenReactionPicker: (() -> Void)?
     var onShowReactionDetails: (String?) -> Void = { _ in }
@@ -746,6 +745,7 @@ struct MessageBubble: View {
     /// retry/discard sheet.
     var onFailedTap: (() -> Void)? = nil
     var onSenderAvatarTap: (() -> Void)? = nil
+    var onOpenNostrEvent: ((NostrPresentedEvent) -> Void)? = nil
     var displaysReader = false
     /// Owned by the list, not the bubble: a lazy list rebuilds rows that
     /// scroll away, and a "Read more" the reader chose must survive that.
@@ -754,9 +754,9 @@ struct MessageBubble: View {
 
     @Environment(\.timelineSearchQuery) private var searchQuery
     @State private var readerProfile: String?
+    @State private var linkedProfile: AppProfileLink?
     @State private var mediaGallery: MessageMediaGallery?
     @State private var pendingExternalLink: PendingMessageExternalLink?
-    @State private var presentedNostrEvent: NostrPresentedEvent?
     @State private var showsUnsupportedEventData = false
 
     private var isFromMe: Bool {
@@ -1049,13 +1049,17 @@ struct MessageBubble: View {
             if displaysReader {
                 readerBody
                     .navigationDestination(item: $readerProfile) { npub in
-                        ProfileContentView(npub: npub)
+                        ProfileContentView(npub: npub, avatarConversation: avatarConversation)
                             .navigationBarTitleDisplayMode(.inline)
                             .toolbarRole(.editor)
                     }
             } else {
                 transcriptRow
             }
+        }
+        .sheet(item: $linkedProfile) { link in
+            ProfileView(npub: link.npub, avatarConversation: avatarConversation)
+                .appAppearance()
         }
         .sheet(item: $pendingExternalLink) { link in
             MessageLinkActionSheet(
@@ -1073,15 +1077,6 @@ struct MessageBubble: View {
                     }
                 },
                 onCancel: { pendingExternalLink = nil }
-            )
-            .appAppearance()
-        }
-        .sheet(item: $presentedNostrEvent) { event in
-            NostrEventReaderView(
-                reference: event.reference,
-                card: event.card,
-                accountScope: event.accountScope,
-                runtimeGeneration: event.runtimeGeneration
             )
             .appAppearance()
         }
@@ -1189,10 +1184,7 @@ struct MessageBubble: View {
                         accountIdHex: record.sender,
                         showsAvatar: showsAvatar,
                         projectedName: showsAvatar ? identityName?(record.sender) : nil,
-                        projectedAvatar: showsAvatar ? identityAvatar?(record.sender) : nil,
-                        usesProjection: identityAvatar != nil,
-                        nativeAsset: showsAvatar ? identityAvatarAsset?(record.sender) : nil,
-                        usesNativeAsset: identityAvatarAsset != nil,
+                        conversation: avatarConversation,
                         onTap: onSenderAvatarTap
                     )
                     .environment(\.avatarMonogramFont, .subheadline.weight(.semibold))
@@ -1568,14 +1560,9 @@ struct MessageBubble: View {
                         SharedUserProfileCard(
                             user: userCard,
                             isFromMe: usesSentBubbleForeground,
-                            avatarAsset: identityAvatarAsset?(userCard.accountIdHex),
-                            fallbackRemoteURL: identityAvatar?(userCard.accountIdHex)
+                            avatarAsset: avatarConversation?.identityAvatarAsset(for: userCard.accountIdHex)
                         ) {
-                            if displaysReader {
-                                readerProfile = userCard.npub
-                            } else {
-                                appState.presentProfile(npub: userCard.npub)
-                            }
+                            openProfile(userCard.npub)
                         }
                     } else {
                         if let previewURL, let accountID = appState.activeAccount?.accountIdHex {
@@ -1590,7 +1577,7 @@ struct MessageBubble: View {
                                 references: nostrEventReferences,
                                 isFromMe: isFromMe
                             ) { event in
-                                presentedNostrEvent = event
+                                onOpenNostrEvent?(event)
                             }
                         }
                         messageBodyText(
@@ -2045,11 +2032,20 @@ struct MessageBubble: View {
         }
     }
 
+    private func openProfile(_ npub: String) {
+        guard !appState.blocksAccountWork else { return }
+        if displaysReader {
+            readerProfile = npub
+        } else {
+            linkedProfile = AppProfileLink(npub: npub)
+        }
+    }
+
     private func handleMessageLink(_ url: URL) -> OpenURLAction.Result {
         if let verdict = MarkdownMessageBuilder.linkVerdicts(in: record.contentTokens)[url] {
             switch MessageLinkPolicy.action(for: url, verdict: verdict) {
             case .openProfile(let npub):
-                if displaysReader { readerProfile = npub } else { appState.presentProfile(npub: npub) }
+                openProfile(npub)
                 return .handled
             case .openChat(let groupIdHex):
                 appState.presentChat(groupIdHex: groupIdHex)
@@ -2079,7 +2075,7 @@ struct MessageBubble: View {
         }
         switch MessageLinkPolicy.action(for: url) {
         case .openProfile(let npub):
-            if displaysReader { readerProfile = npub } else { appState.presentProfile(npub: npub) }
+            openProfile(npub)
             return .handled
         case .openChat(let groupIdHex):
             appState.presentChat(groupIdHex: groupIdHex)
@@ -2330,14 +2326,10 @@ private struct MessageMediaUploadIndicator: View {
 }
 
 private struct GroupMessageIdentityLane: View {
-    @Environment(AppState.self) private var appState
     let accountIdHex: String
     let showsAvatar: Bool
     var projectedName: String? = nil
-    var projectedAvatar: URL? = nil
-    var usesProjection = false
-    var nativeAsset: AvatarAssetFfi?
-    var usesNativeAsset = false
+    let conversation: ConversationViewModel?
     var onTap: (() -> Void)? = nil
 
     var body: some View {
@@ -2358,43 +2350,12 @@ private struct GroupMessageIdentityLane: View {
         .frame(width: 30, height: 30)
     }
 
-    private var title: String {
-        if usesNativeAsset {
-            return projectedName ?? L10n.string("Unknown user")
-        }
-        return projectedName ?? appState.displayName(forAccountIdHex: accountIdHex)
-    }
+    private var title: String { projectedName ?? L10n.string("Unknown user") }
 
-    private var avatar: GroupMessageAvatar {
-        GroupMessageAvatar(
-            accountIdHex: accountIdHex,
-            title: title,
-            pictureURL: usesProjection ? projectedAvatar : appState.avatarURL(forAccountIdHex: accountIdHex),
-            nativeAsset: nativeAsset,
-            usesNativeAsset: usesNativeAsset
-        )
-    }
-}
-
-private struct GroupMessageAvatar: View {
-    let accountIdHex: String
-    let title: String
-    let pictureURL: URL?
-    let nativeAsset: AvatarAssetFfi?
-    let usesNativeAsset: Bool
-
-    var body: some View {
-        if usesNativeAsset {
-            NativeAvatarBubble(
-                seed: accountIdHex,
-                title: title,
-                asset: nativeAsset,
-                ownerAccountIdHex: accountIdHex,
-                fallbackRemoteURL: pictureURL
-            )
-        } else {
-            AvatarBubble(seed: accountIdHex, title: title, pictureURL: pictureURL)
-        }
+    private var avatar: some View {
+        NativeAvatarBubble(seed: accountIdHex, title: title, asset: conversation?.profileAvatarAsset(for: accountIdHex),
+                           ownerAccountIdHex: accountIdHex, groupIdHex: conversation?.group.groupIdHex)
+            .environment(\.requestsAvatars, conversation?.fetchesAvatar(for: accountIdHex) == true)
     }
 }
 

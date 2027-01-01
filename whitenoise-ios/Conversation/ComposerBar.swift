@@ -268,6 +268,7 @@ struct ComposerBar: View {
     var onSelectionChange: (NSRange) -> Void = { _ in }
     var caretOverride: (id: Int, location: Int)? = nil
     let mentionCandidates: [ComposerMentionCandidate]
+    var avatarConversation: ConversationViewModel?
     var slashCommandSessionToken: String? = nil
     var slashCommandCandidates: [AgentSlashCommandCandidate] = []
     var onSlashCommandSelect: (AgentSlashCommandCandidate) -> Void = { _ in }
@@ -386,7 +387,7 @@ struct ComposerBar: View {
 
             VStack(spacing: 6) {
                 if !mentionCandidates.isEmpty {
-                    ComposerMentionPicker(candidates: mentionCandidates, onSelect: onMentionSelect)
+                    ComposerMentionPicker(conversation: avatarConversation, candidates: mentionCandidates, onSelect: onMentionSelect)
                 } else if showsSlashPicker {
                     ComposerSlashCommandPicker(
                         candidates: activeSlashCandidates,
@@ -1499,6 +1500,7 @@ private struct ExpandedComposerEditor: View {
 }
 
 private struct ComposerMentionPicker: View {
+    let conversation: ConversationViewModel?
     let candidates: [ComposerMentionCandidate]
     let onSelect: (ComposerMentionCandidate) -> Void
 
@@ -1511,12 +1513,9 @@ private struct ComposerMentionPicker: View {
                         onSelect(candidate)
                     } label: {
                         HStack(spacing: 10) {
-                            AvatarBubble(
-                                seed: candidate.memberIdHex,
-                                title: candidate.displayName,
-                                pictureURL: candidate.avatarPictureURL
-                            )
-                            .frame(width: 32, height: 32)
+                            ConversationMemberAvatar(conversation: conversation, memberID: candidate.memberIdHex,
+                                                     title: candidate.displayName)
+                                .frame(width: 32, height: 32)
 
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(candidate.displayName)

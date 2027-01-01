@@ -246,10 +246,15 @@ and encrypted `media/` files there.
 
 Group changes (invite, remove, admin, profile, image, retention, disbanding, and the
 step-down before leaving) can fail with the advisory `GroupCatchingUp` or
-`GroupCommitUndelivered`. Run them through `GroupChangeAdvisoryRetry`: ask the user,
-acknowledge only after consent, then retry once. Acknowledgements admit one attempt
-and are not persisted. Choosing Wait is not an error toast. Attach
-`groupChangeAdvisoryAlert` to whichever view is on top when the change runs.
+`GroupCommitUndelivered`. Run them through `GroupChangeAdvisoryRetry`: on `GroupCatchingUp`,
+run `catchUpGroup` once (default 5 s budget) and retry the change once without prompting if
+MDK reports `.caughtUp` or `.notBehind` (aborting silently if cancelled, switched account, or
+restarted during catch-up); otherwise ask the user, acknowledge only after consent, then retry
+once. Acknowledgements admit one attempt and are not persisted. Choosing Wait is not an error
+toast. Attach `groupChangeAdvisoryAlert` to whichever view is on top when the change runs.
+Chat/Group Info also offers confirmed on-request sibling chat repair (`requestSiblingChatResync`)
+through `GroupRecoveryModel` and `SiblingChatRecoveryPresentation`, refreshed on `GroupStateUpdated`
+(including via `RuntimeEventRouter.groupDetailsRecoveryRoute` while Chat/Group Info is open).
 
 Creates and invites go ahead with the members MDK can reach and report every
 requested account in `memberOutcomes`. A missing `created` or invite

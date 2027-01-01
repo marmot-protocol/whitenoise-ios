@@ -47,6 +47,7 @@ final class NostrPublicEventStore {
     @ObservationIgnored private var revalidatedAt: [Key: Date] = [:]
     @ObservationIgnored private var activeRuntimeGeneration: Int?
     @ObservationIgnored private var generation: UInt64 = 0
+    @ObservationIgnored private var scopeGenerations: [String: UInt64] = [:]
     @ObservationIgnored private let maxEntries: Int
     @ObservationIgnored private let revalidationInterval: TimeInterval
     @ObservationIgnored private let now: () -> Date
@@ -113,7 +114,9 @@ final class NostrPublicEventStore {
             pendingCacheReads.append(reference)
         }
 
+        let normalizedScope = Self.normalizeScope(accountScope)
         let storeGeneration = generation
+        let scopeGeneration = scopeGenerations[normalizedScope] ?? 0
         let remoteResolver = makeRemoteResolver(client: client)
 
         for reference in pendingRevalidations {
@@ -125,6 +128,7 @@ final class NostrPublicEventStore {
                 accountRef: accountRef,
                 runtimeGeneration: runtimeGeneration,
                 storeGeneration: storeGeneration,
+                scopeGeneration: scopeGeneration,
                 resolver: remoteResolver
             )
         }
@@ -155,12 +159,22 @@ final class NostrPublicEventStore {
                     reader: cachedReader
                 )
                 guard !Task.isCancelled,
-                      self.isCurrent(storeGeneration: storeGeneration, runtimeGeneration: runtimeGeneration)
+                      self.isCurrent(
+                          storeGeneration: storeGeneration,
+                          scope: normalizedScope,
+                          scopeGeneration: scopeGeneration,
+                          runtimeGeneration: runtimeGeneration
+                      )
                 else { return }
 
                 for (index, reference) in batch.enumerated() {
                     guard !Task.isCancelled,
-                          self.isCurrent(storeGeneration: storeGeneration, runtimeGeneration: runtimeGeneration)
+                          self.isCurrent(
+                              storeGeneration: storeGeneration,
+                              scope: normalizedScope,
+                              scopeGeneration: scopeGeneration,
+                              runtimeGeneration: runtimeGeneration
+                          )
                     else { return }
                     let key = Key(accountScope: accountScope, stableId: reference.stableId)
                     let cachedPreview = cachedPreviews.indices.contains(index) ? cachedPreviews[index] : nil
@@ -172,6 +186,7 @@ final class NostrPublicEventStore {
                             key: key,
                             newState: resolvedState,
                             storeGeneration: storeGeneration,
+                            scopeGeneration: scopeGeneration,
                             runtimeGeneration: runtimeGeneration
                         )
                         // Allow MDK to revalidate cached events (e.g. updated naddr
@@ -185,6 +200,7 @@ final class NostrPublicEventStore {
                                 accountRef: accountRef,
                                 runtimeGeneration: runtimeGeneration,
                                 storeGeneration: storeGeneration,
+                                scopeGeneration: scopeGeneration,
                                 resolver: remoteResolver
                             )
                         } else {
@@ -198,6 +214,7 @@ final class NostrPublicEventStore {
                             key: key,
                             newState: .unavailable,
                             storeGeneration: storeGeneration,
+                            scopeGeneration: scopeGeneration,
                             runtimeGeneration: runtimeGeneration,
                             markRevalidated: false
                         )
@@ -210,6 +227,7 @@ final class NostrPublicEventStore {
                         accountRef: accountRef,
                         runtimeGeneration: runtimeGeneration,
                         storeGeneration: storeGeneration,
+                        scopeGeneration: scopeGeneration,
                         resolver: remoteResolver
                     )
                 }
@@ -251,20 +269,24 @@ final class NostrPublicEventStore {
         }
 
         let storeGeneration = generation
+        let scopeGeneration = scopeGenerations[key.accountScope] ?? 0
         startRemoteTask(
             reference: reference,
             key: key,
             accountRef: accountRef,
             runtimeGeneration: runtimeGeneration,
             storeGeneration: storeGeneration,
+            scopeGeneration: scopeGeneration,
             resolver: remoteResolver
         )
     }
 
     func cancelAndClear(forAccountScope accountScope: String) {
-        let normalized = accountScope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalized = Self.normalizeScope(accountScope)
         guard !normalized.isEmpty else { return }
-        generation &+= 1
+        // Advance only this scope's generation so in-flight lookups for other
+        // active profiles keep running and settle cleanly.
+        scopeGenerations[normalized, default: 0] &+= 1
         let matchingKeys = inFlightTasks.keys.filter { $0.accountScope == normalized }
         for key in matchingKeys {
             if let task = inFlightTasks.removeValue(forKey: key) {
@@ -279,6 +301,7 @@ final class NostrPublicEventStore {
 
     func clearAll() {
         generation &+= 1
+        scopeGenerations.removeAll()
         activeRuntimeGeneration = nil
         for task in inFlightTasks.values {
             task.cancel()
@@ -328,8 +351,19 @@ final class NostrPublicEventStore {
         }
     }
 
-    private func isCurrent(storeGeneration: UInt64, runtimeGeneration: Int) -> Bool {
-        generation == storeGeneration && activeRuntimeGeneration == runtimeGeneration
+    private static func normalizeScope(_ accountScope: String) -> String {
+        accountScope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private func isCurrent(
+        storeGeneration: UInt64,
+        scope: String,
+        scopeGeneration: UInt64,
+        runtimeGeneration: Int
+    ) -> Bool {
+        generation == storeGeneration
+            && (scopeGenerations[scope] ?? 0) == scopeGeneration
+            && activeRuntimeGeneration == runtimeGeneration
     }
 
     private func shouldRevalidateInMemory(
@@ -381,6 +415,7 @@ final class NostrPublicEventStore {
         accountRef: String,
         runtimeGeneration: Int,
         storeGeneration: UInt64,
+        scopeGeneration: UInt64,
         resolver: @escaping RemotePreviewResolver
     ) {
         let task = Task { [weak self] in
@@ -399,12 +434,18 @@ final class NostrPublicEventStore {
                 didReachResolver = false
             }
             guard !Task.isCancelled,
-                  self.isCurrent(storeGeneration: storeGeneration, runtimeGeneration: runtimeGeneration)
+                  self.isCurrent(
+                      storeGeneration: storeGeneration,
+                      scope: key.accountScope,
+                      scopeGeneration: scopeGeneration,
+                      runtimeGeneration: runtimeGeneration
+                  )
             else { return }
             self.finishResolution(
                 key: key,
                 newState: nextState,
                 storeGeneration: storeGeneration,
+                scopeGeneration: scopeGeneration,
                 runtimeGeneration: runtimeGeneration,
                 markRevalidated: didReachResolver
             )
@@ -416,9 +457,15 @@ final class NostrPublicEventStore {
         key: Key,
         newState: NostrPublicEventCardState,
         storeGeneration: UInt64,
+        scopeGeneration: UInt64,
         runtimeGeneration: Int
     ) {
-        guard isCurrent(storeGeneration: storeGeneration, runtimeGeneration: runtimeGeneration) else { return }
+        guard isCurrent(
+            storeGeneration: storeGeneration,
+            scope: key.accountScope,
+            scopeGeneration: scopeGeneration,
+            runtimeGeneration: runtimeGeneration
+        ) else { return }
         let settled = settleState(previous: states[key], refreshed: newState)
         setState(settled, for: key, touchRecency: false)
     }
@@ -427,10 +474,16 @@ final class NostrPublicEventStore {
         key: Key,
         newState: NostrPublicEventCardState,
         storeGeneration: UInt64,
+        scopeGeneration: UInt64,
         runtimeGeneration: Int,
         markRevalidated: Bool
     ) {
-        guard isCurrent(storeGeneration: storeGeneration, runtimeGeneration: runtimeGeneration) else { return }
+        guard isCurrent(
+            storeGeneration: storeGeneration,
+            scope: key.accountScope,
+            scopeGeneration: scopeGeneration,
+            runtimeGeneration: runtimeGeneration
+        ) else { return }
         inFlightTasks.removeValue(forKey: key)
         if markRevalidated {
             revalidatedAt[key] = now()
@@ -638,7 +691,7 @@ final class NostrReaderImageSession {
     private(set) var statesByItemID: [String: NostrReaderImageLoadState] = [:]
     private(set) var retryGenerations: [String: Int] = [:]
 
-    @ObservationIgnored private var isActive = true
+    @ObservationIgnored private(set) var isActive = true
     @ObservationIgnored private var itemTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var cancellingItemTasks: [Task<Void, Never>] = []
     @ObservationIgnored private var inFlightByURL: [URL: Task<UIImage, Error>] = [:]
@@ -647,7 +700,7 @@ final class NostrReaderImageSession {
     @ObservationIgnored private let cache: NostrReaderImageCache
     @ObservationIgnored private let fetchImage: ImageFetcher
     @ObservationIgnored private let decodeImage: ImageDecoder
-    @ObservationIgnored private let displayScale: CGFloat
+    @ObservationIgnored private var displayScale: CGFloat
 
     init(
         accountScope: String,
@@ -663,6 +716,10 @@ final class NostrReaderImageSession {
         self.displayScale = max(displayScale, 1)
         self.fetchImage = fetchImage
         self.decodeImage = decodeImage
+    }
+
+    func updateDisplayScale(_ scale: CGFloat) {
+        displayScale = max(scale, 1)
     }
 
     func state(for item: NostrReaderImageItem) -> NostrReaderImageLoadState {
