@@ -22,10 +22,11 @@ struct ProfileView: View {
     @Environment(\.dismiss) private var dismiss
 
     let npub: String
+    var avatarConversation: ConversationViewModel?
 
     var body: some View {
         NavigationStack {
-            ProfileContentView(npub: npub)
+            ProfileContentView(npub: npub, avatarConversation: avatarConversation)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {

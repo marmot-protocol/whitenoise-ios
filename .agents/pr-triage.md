@@ -24,6 +24,13 @@ know a reason that the decision did not consider, say so on the pull request or 
 - **No automatic request for a bare domain** (`example.com`) that somebody types to find a person. In a
   private messenger, a name with a dot or a half-typed word must not go to an unknown server. How the
   apps offer such a look-up on request is still open (marmot-protocol/whitenoise-mac#1396).
+- **No `UIBackgroundModes: audio` for Read Aloud yet.** Keep Read Aloud in the foreground while #1535
+  and #757 stay on the backlog, to avoid adding App Store Review Guideline 2.5.4 justification and
+  ongoing background audio-session maintenance (#1793, #1535, #757).
+- **No iOS-local unread-count cache for cross-launch badge fallback.** Per-account last-known unread
+  totals belong in MDK rather than `UserDefaults`, so the app and notification extension share one
+  encrypted source of truth and avoid clearing the badge to zero while a secondary profile is
+  unreadable (#1796, #1759).
 
 ## Needs a maintainer's decision
 

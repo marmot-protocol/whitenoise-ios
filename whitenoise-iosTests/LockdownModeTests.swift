@@ -456,7 +456,7 @@ struct LockdownModeTests {
         #expect(mixedContactsAvatars.policy.hostPolicy == .trustedServersOnly)
 
         // Mixed: Avatars = .acceptedChats, Attachments = .contacts keeps MDK `.trustedOnly`
-        // for attachments (while NativeAvatarBubble fetches `.heldForPolicy` avatars explicitly).
+        // for attachments. Only a tap can load a held avatar.
         lockdown.setAvatarScope(.acceptedChats)
         lockdown.setAttachmentScope(.contacts)
         let mixedAllAvatars = store.automaticFetchPolicy(accountID: account, existing: mixedContactsAvatars.policy)
@@ -501,249 +501,26 @@ struct LockdownModeTests {
         #expect(afterClear.hostPolicy == .allowSenderLocators)
     }
 
-    @Test func avatarExplicitFallbackPolicyMatrix() {
-        func asset(_ acquisition: AvatarAcquisitionStateFfi?) -> AvatarAssetFfi {
-            AvatarAssetFfi(
-                target: "profile:abc",
-                reference: nil,
-                availability: .missing,
-                acquisition: acquisition,
-                contentRevision: 0,
-                byteCount: 0
-            )
+    @Test func explicitLoadRequiresAMissingHeldTarget() {
+        var asset = AvatarAssetFfi(target: "opaque", reference: nil, availability: .missing,
+                                   acquisition: .heldForPolicy, contentRevision: 0, byteCount: 0)
+        #expect(asset.needsExplicitLoad(heldByHost: false))
+        #expect(asset.needsExplicitLoad(heldByHost: true))
+        for availability in [AvatarAvailabilityFfi.ready, .stale, .invalidated] {
+            asset.availability = availability
+            #expect(!asset.needsExplicitLoad(heldByHost: true))
         }
-
-        // Only mixed avatar/attachment scopes enable non-manual fallback; default
-        // `.acceptedChats/.acceptedChats` preserves MDK's `TrustedServersOnly` host policy.
-        #expect(!AvatarExplicitFallbackPolicy.usesMixedAvatarFallback(avatarScope: .acceptedChats, attachmentScope: .acceptedChats))
-        #expect(!AvatarExplicitFallbackPolicy.usesMixedAvatarFallback(avatarScope: .off, attachmentScope: .off))
-        #expect(!AvatarExplicitFallbackPolicy.usesMixedAvatarFallback(avatarScope: .contacts, attachmentScope: .contacts))
-        #expect(!AvatarExplicitFallbackPolicy.usesMixedAvatarFallback(avatarScope: .acceptedChats, attachmentScope: .off))
-        #expect(AvatarExplicitFallbackPolicy.usesMixedAvatarFallback(avatarScope: .acceptedChats, attachmentScope: .contacts))
-        #expect(AvatarExplicitFallbackPolicy.usesMixedAvatarFallback(avatarScope: .contacts, attachmentScope: .acceptedChats))
-
-        // Blocked accounts never fetch explicitly, even on manual reveal.
-        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
-            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: true,
-            asset: asset(.heldForBlockedAccount), hasFallbackSource: true,
-            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true
-        ))
-        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
-            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: true,
-            asset: asset(.blocked), hasFallbackSource: true,
-            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true
-        ))
-
-        // Pending/unaccepted chats (`requestsAssets == false`) never fetch explicitly.
-        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
-            allowsAvatar: true, requestsAssets: false, isManuallyRevealed: true,
-            asset: asset(.heldForPolicy), hasFallbackSource: true,
-            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true
-        ))
-
-        // Disallowed scope (`allowsAvatar == false`) never fetches explicitly.
-        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
-            allowsAvatar: false, requestsAssets: true, isManuallyRevealed: false,
-            asset: asset(.heldForPolicy), hasFallbackSource: true,
-            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true
-        ))
-
-        // Default `.acceptedChats/.acceptedChats` (`usesMixedAvatarFallback == false`) never
-        // overrides MDK's `TrustedServersOnly` host policy without an explicit tap.
-        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
-            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
-            asset: asset(.heldForPolicy), hasFallbackSource: true,
-            usesMixedAvatarFallback: false, policyReconciled: true, isOnline: true
-        ))
-
-        // Mixed scope held by MDK policy fetches only while policy is reconciled and online.
-        #expect(AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
-            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
-            asset: asset(.heldForPolicy), hasFallbackSource: true,
-            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true
-        ))
-        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
-            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
-            asset: asset(.heldForPolicy), hasFallbackSource: true,
-            usesMixedAvatarFallback: true, policyReconciled: false, isOnline: true
-        ))
-        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
-            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
-            asset: asset(.heldForPolicy), hasFallbackSource: true,
-            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: false
-        ))
-
-        // Idle/queued MDK avatar without manual reveal waits for MDK rather than double-fetching.
-        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
-            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
-            asset: asset(.idle), hasFallbackSource: true,
-            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true
-        ))
-        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
-            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
-            asset: asset(.fetching), hasFallbackSource: true,
-            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true
-        ))
-
-        // Manual reveal triggers explicit fetch even under `.restricted` / non-mixed scope.
-        #expect(AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
-            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: true,
-            asset: asset(.idle), hasFallbackSource: true,
-            usesMixedAvatarFallback: false, policyReconciled: true, isOnline: true
-        ))
-
-        // Without a fallback source URL/hash, never attempts explicit fetch.
-        #expect(!AvatarExplicitFallbackPolicy.shouldFetchExplicitly(
-            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: true,
-            asset: asset(.heldForPolicy), hasFallbackSource: false,
-            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true
-        ))
-
-        // Non-mixed request-key state ignores reconciliation/connectivity/revision churn.
-        let defaultBeforeSync = AvatarExplicitFallbackPolicy.MixedFallbackTaskState(
-            usesMixedAvatarFallback: false, policyReconciled: true, isOnline: true, permissionRevision: 1
-        )
-        let defaultDuringSync = AvatarExplicitFallbackPolicy.MixedFallbackTaskState(
-            usesMixedAvatarFallback: false, policyReconciled: false, isOnline: false, permissionRevision: 2
-        )
-        #expect(defaultBeforeSync == defaultDuringSync)
-
-        // Mixed-scope request-key state reflects reconciliation and permission revision changes.
-        let mixedBeforeSync = AvatarExplicitFallbackPolicy.MixedFallbackTaskState(
-            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true, permissionRevision: 1
-        )
-        let mixedAfterSync = AvatarExplicitFallbackPolicy.MixedFallbackTaskState(
-            usesMixedAvatarFallback: true, policyReconciled: true, isOnline: true, permissionRevision: 2
-        )
-        #expect(mixedBeforeSync != mixedAfterSync)
-    }
-
-    @Test func avatarExplicitFallbackAbortsWhenReconciliationRevokesMidRequest() async throws {
-        let heldAsset = AvatarAssetFfi(
-            target: "profile:abc",
-            reference: nil,
-            availability: .missing,
-            acquisition: .heldForPolicy,
-            contentRevision: 0,
-            byteCount: 0
-        )
-        let entered = TestLatch()
-        let release = TestLatch()
-        var reconciled = true
-        var fallbackCalls = 0
-
-        let task = Task { @MainActor in
-            try await NativeAvatarBubble.resolveOrFallback(
-                asset: heldAsset,
-                account: "acct-1",
-                generation: 1,
-                maxPixelSize: 64,
-                allowsAvatar: true,
-                requestsAssets: true,
-                isManuallyRevealed: false,
-                hasFallbackSource: true,
-                usesMixedAvatarFallback: true,
-                isCurrent: { true },
-                isPolicyReconciled: { reconciled },
-                isOnline: { true },
-                requestAssets: { _, _ in
-                    entered.signal()
-                    try await release.wait()
-                    return [heldAsset]
-                },
-                readAssets: { _, _, _ in [] },
-                fetchFallback: {
-                    fallbackCalls += 1
-                    return nil
-                }
-            )
+        asset.availability = .missing
+        for state in [AvatarAcquisitionStateFfi.blocked, .heldForBlockedAccount, .queued, .fetching, .retryScheduled] {
+            asset.acquisition = state
+            #expect(!asset.needsExplicitLoad(heldByHost: false))
+            #expect(!asset.needsExplicitLoad(heldByHost: true))
         }
-
-        // Wait until `requestAvatarAssets` is suspended, then revoke reconciliation
-        // before releasing it: the explicit fallback downloader must never run.
-        try await entered.wait()
-        reconciled = false
-        release.signal()
-
-        let result = try await task.value
-        #expect(result == nil)
-        #expect(fallbackCalls == 0)
-    }
-
-    @Test func avatarExplicitFallbackNeedsManualRevealMatrix() {
-        func asset(
-            availability: AvatarAvailabilityFfi = .missing,
-            acquisition: AvatarAcquisitionStateFfi? = .heldForPolicy
-        ) -> AvatarAssetFfi {
-            AvatarAssetFfi(
-                target: "profile:abc",
-                reference: availability == .ready || availability == .stale ? "ref" : nil,
-                availability: availability,
-                acquisition: acquisition,
-                contentRevision: 1,
-                byteCount: availability == .ready || availability == .stale ? 64 : 0
-            )
-        }
-
-        // Uncached `.heldForPolicy` avatar in non-mixed scope needs a manual tap to load.
-        #expect(AvatarExplicitFallbackPolicy.needsManualReveal(
-            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
-            asset: asset(availability: .missing, acquisition: .heldForPolicy),
-            hasFallbackSource: true, usesMixedAvatarFallback: false
-        ))
-        #expect(AvatarExplicitFallbackPolicy.needsManualReveal(
-            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
-            asset: asset(availability: .invalidated, acquisition: .heldForPolicy),
-            hasFallbackSource: true, usesMixedAvatarFallback: false
-        ))
-
-        // Cached bytes already render; never overlay a reveal badge on a visible photo.
-        #expect(!AvatarExplicitFallbackPolicy.needsManualReveal(
-            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
-            asset: asset(availability: .ready, acquisition: .heldForPolicy),
-            hasFallbackSource: true, usesMixedAvatarFallback: false
-        ))
-        #expect(!AvatarExplicitFallbackPolicy.needsManualReveal(
-            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
-            asset: asset(availability: .stale, acquisition: .heldForPolicy),
-            hasFallbackSource: true, usesMixedAvatarFallback: false
-        ))
-
-        // Already revealed, mixed-scope auto-fallback, missing fallback URL, held chat,
-        // or Lockdown-disallowed scope (handled by Lockdown reveal itself) return false.
-        #expect(!AvatarExplicitFallbackPolicy.needsManualReveal(
-            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: true,
-            asset: asset(), hasFallbackSource: true, usesMixedAvatarFallback: false
-        ))
-        #expect(!AvatarExplicitFallbackPolicy.needsManualReveal(
-            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
-            asset: asset(), hasFallbackSource: true, usesMixedAvatarFallback: true
-        ))
-        #expect(!AvatarExplicitFallbackPolicy.needsManualReveal(
-            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
-            asset: asset(), hasFallbackSource: false, usesMixedAvatarFallback: false
-        ))
-        #expect(!AvatarExplicitFallbackPolicy.needsManualReveal(
-            allowsAvatar: true, requestsAssets: false, isManuallyRevealed: false,
-            asset: asset(), hasFallbackSource: true, usesMixedAvatarFallback: false
-        ))
-        #expect(!AvatarExplicitFallbackPolicy.needsManualReveal(
-            allowsAvatar: false, requestsAssets: true, isManuallyRevealed: false,
-            asset: asset(), hasFallbackSource: true, usesMixedAvatarFallback: false
-        ))
-
-        // Non-policy acquisition states (automatic MDK fetch or blocked accounts) never offer reveal.
-        for acquisition: AvatarAcquisitionStateFfi? in [.idle, .queued, .fetching, .retryScheduled, .blocked, .heldForBlockedAccount, nil] {
-            #expect(!AvatarExplicitFallbackPolicy.needsManualReveal(
-                allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
-                asset: asset(availability: .missing, acquisition: acquisition),
-                hasFallbackSource: true, usesMixedAvatarFallback: false
-            ))
-        }
-        #expect(!AvatarExplicitFallbackPolicy.needsManualReveal(
-            allowsAvatar: true, requestsAssets: true, isManuallyRevealed: false,
-            asset: nil, hasFallbackSource: true, usesMixedAvatarFallback: false
-        ))
+        asset.acquisition = .idle
+        #expect(!asset.needsExplicitLoad(heldByHost: false))
+        #expect(asset.needsExplicitLoad(heldByHost: true))
+        asset.target = ""
+        #expect(!asset.needsExplicitLoad(heldByHost: true))
     }
 
     @Test func customEmojiStoreAllowsFetchWhenLockdownAttachmentScopeIsEnabled() async throws {

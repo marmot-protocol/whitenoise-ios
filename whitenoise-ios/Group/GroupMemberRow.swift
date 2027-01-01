@@ -5,11 +5,11 @@ struct GroupMemberRow: View {
     @Environment(AppState.self) private var appState
     let member: AppGroupMemberRecordFfi
     let isAdmin: Bool
-    var allowsRemoteAvatars: Bool = true
+    let conversation: ConversationViewModel
 
     var body: some View {
         HStack(spacing: 12) {
-            AvatarBubble(seed: member.memberIdHex, title: displayName, pictureURL: avatarURL)
+            ConversationMemberAvatar(conversation: conversation, memberID: member.memberIdHex, title: displayName)
                 .frame(width: 36, height: 36)
 
             VStack(alignment: .leading, spacing: 1) {
@@ -49,11 +49,6 @@ struct GroupMemberRow: View {
         return IdentityFormatter.short(member.memberIdHex)
     }
 
-    private var avatarURL: URL? {
-        guard allowsRemoteAvatars, let account = member.account, !account.isEmpty else { return nil }
-        return appState.avatarURL(forAccountIdHex: account)
-    }
-
     /// npub for accounts that map to a Nostr key; MLS member ids (no mapped
     /// account) stay as short hex since they aren't pubkeys.
     private var secondaryIdentity: String {
@@ -67,11 +62,11 @@ struct GroupMemberRow: View {
 struct GroupMemberDetailsRow: View {
     @Environment(AppState.self) private var appState
     let member: GroupMemberDetailsFfi
-    var allowsRemoteAvatars: Bool = true
+    let conversation: ConversationViewModel
 
     var body: some View {
         HStack(spacing: 12) {
-            AvatarBubble(seed: member.memberIdHex, title: displayName, pictureURL: avatarURL)
+            ConversationMemberAvatar(conversation: conversation, memberID: member.memberIdHex, title: displayName)
                 .frame(width: 36, height: 36)
 
             VStack(alignment: .leading, spacing: 1) {
@@ -107,14 +102,6 @@ struct GroupMemberDetailsRow: View {
     private var displayName: String {
         GroupMemberDetailsPresentation.displayName(for: member, appState: appState)
     }
-
-    private var avatarURL: URL? {
-        GroupMemberDetailsPresentation.avatarURL(
-            for: member,
-            appState: appState,
-            allowsRemoteAvatars: allowsRemoteAvatars
-        )
-    }
 }
 
 enum GroupMemberDetailsPresentation {
@@ -132,15 +119,5 @@ enum GroupMemberDetailsPresentation {
             accountIdHex: accountIdHex,
             knownName: appState.knownDisplayName(forAccountIdHex: accountIdHex)
         )
-    }
-
-    @MainActor
-    static func avatarURL(
-        for member: GroupMemberDetailsFfi,
-        appState: AppState,
-        allowsRemoteAvatars: Bool = true
-    ) -> URL? {
-        guard allowsRemoteAvatars else { return nil }
-        return appState.avatarURL(forAccountIdHex: profileAccountIdHex(for: member))
     }
 }

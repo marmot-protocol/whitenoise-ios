@@ -55,24 +55,54 @@ nonisolated struct GroupChangeAdvisoryDeclined: LocalizedError, Equatable {
 }
 
 enum GroupChangeAdvisoryRetry {
-    /// Runs `change`; after an advisory refusal, asks for consent, acknowledges and
-    /// retries. A change can need both acknowledgements, and each kind is asked at
-    /// most once per call, so a refusal that recurs after its acknowledgement is thrown.
+    /// Runs `change`; on `GroupCatchingUp`, tries `catchUp` at most once and retries
+    /// `change` once if MDK caught up or was not behind. Any remaining advisory refusal
+    /// asks for consent, acknowledges and retries. Each advisory kind is asked at most
+    /// once per call, so a refusal that recurs after its acknowledgement is thrown.
+    /// Cancellation, runtime teardown or an account switch stops without retrying or asking.
     static func perform<Result>(
         _ change: () async throws -> Result,
+        catchUp: () async throws -> GroupCatchUpOutcomeFfi? = { nil },
+        isCurrent: () -> Bool = { true },
+        runtimeGeneration: () -> Int = { 0 },
         consent: (GroupChangeAdvisory) async -> Bool,
         acknowledge: (GroupChangeAdvisory) async throws -> Void
     ) async throws -> Result {
         var acknowledged: Set<GroupChangeAdvisory> = []
+        var didAttemptCatchUp = false
         while true {
             do {
                 return try await change()
             } catch {
                 guard let advisory = GroupChangeAdvisory(error: error),
                       !acknowledged.contains(advisory) else { throw error }
+                if advisory == .catchingUp, !didAttemptCatchUp {
+                    didAttemptCatchUp = true
+                    guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
+                    let catchUpGeneration = runtimeGeneration()
+                    let outcome: GroupCatchUpOutcomeFfi?
+                    do {
+                        outcome = try await catchUp()
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        outcome = nil
+                    }
+                    guard !Task.isCancelled,
+                          isCurrent(),
+                          runtimeGeneration() == catchUpGeneration,
+                          outcome != .cancelled else {
+                        throw CancellationError()
+                    }
+                    if outcome == .caughtUp || outcome == .notBehind {
+                        continue
+                    }
+                }
+                guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
                 guard await consent(advisory) else { throw GroupChangeAdvisoryDeclined(advisory: advisory) }
-                try Task.checkCancellation()
+                guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
                 try await acknowledge(advisory)
+                guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
                 acknowledged.insert(advisory)
             }
         }
@@ -83,18 +113,29 @@ enum GroupChangeAdvisoryRetry {
     static func perform<Result>(
         prompter: GroupChangeAdvisoryPrompter,
         isInvite: Bool = false,
+        isCurrent: () -> Bool = { true },
+        runtimeGeneration: () -> Int = { 0 },
         client: () throws -> MarmotClient,
         accountRef: String,
         groupIdHex: String,
         _ change: (MarmotClient) async throws -> Result
     ) async throws -> Result {
-        try await perform({ try await change(client()) }, consent: { advisory in
-            await prompter.requestConsent(for: advisory, isInvite: isInvite)
-        }, acknowledge: { advisory in
-            _ = try await client().acknowledgeGroupChangeAdvisory(
-                advisory, accountRef: accountRef, groupIdHex: groupIdHex
-            )
-        })
+        try await perform(
+            { try await change(client()) },
+            catchUp: {
+                try await client().catchUpGroup(accountRef: accountRef, groupIdHex: groupIdHex, maxWaitMs: nil)
+            },
+            isCurrent: isCurrent,
+            runtimeGeneration: runtimeGeneration,
+            consent: { advisory in
+                await prompter.requestConsent(for: advisory, isInvite: isInvite)
+            },
+            acknowledge: { advisory in
+                _ = try await client().acknowledgeGroupChangeAdvisory(
+                    advisory, accountRef: accountRef, groupIdHex: groupIdHex
+                )
+            }
+        )
     }
 }
 

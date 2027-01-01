@@ -928,7 +928,15 @@ struct AgentSessionControlsSheet: View {
             if !session.harnessSettings.isEmpty {
                 Section(L10n.string("Settings")) {
                     ForEach(session.harnessSettings) { setting in
-                        settingControlRow(agent: agent, setting: setting, isPermissionSetting: false)
+                        settingControlRow(
+                            agent: agent,
+                            setting: setting,
+                            isPermissionSetting: false,
+                            isEditable: setting.isEditable(
+                                ownerHex: session.owner,
+                                myAccountId: viewModel.myAccountId
+                            )
+                        )
                     }
                 }
             }
@@ -966,7 +974,15 @@ struct AgentSessionControlsSheet: View {
             if !session.permissionSettings.isEmpty || session.rights != nil {
                 Section {
                     ForEach(session.permissionSettings) { setting in
-                        settingControlRow(agent: agent, setting: setting, isPermissionSetting: true)
+                        settingControlRow(
+                            agent: agent,
+                            setting: setting,
+                            isPermissionSetting: true,
+                            isEditable: setting.isEditable(
+                                ownerHex: session.owner,
+                                myAccountId: viewModel.myAccountId
+                            )
+                        )
                     }
                     if let rights = session.rights {
                         if let promptHolders = rights.prompt {
@@ -1057,81 +1073,89 @@ struct AgentSessionControlsSheet: View {
     private func settingControlRow(
         agent: String,
         setting: AgentItemBody.SessionSetting,
-        isPermissionSetting: Bool
+        isPermissionSetting: Bool,
+        isEditable: Bool
     ) -> some View {
-        let pending = viewModel.agents.interactions.isControlDisabled(
-            key: AgentInteractionStore.setSettingKey(agentPubkeyHex: agent, settingId: setting.id)
-        )
-        if let options = setting.options, !options.isEmpty {
-            if !isPermissionSetting, setting.prefersDetailedOptionPicker {
-                NavigationLink {
-                    AgentSettingOptionPickerView(
-                        setting: setting,
-                        options: options,
-                        selectedRawValue: setting.value,
-                        onSelect: { rawOption in
-                            Task {
-                                await viewModel.agents.sendSetting(
-                                    agentPubkeyHex: agent,
-                                    setting: setting,
-                                    value: rawOption
-                                )
-                            }
-                        }
-                    )
-                } label: {
-                    settingRowLabel(
-                        setting: setting,
-                        pending: pending,
-                        isPermissionSetting: false,
-                        showsMenuChevron: false
-                    )
-                }
-                .disabled(pending || !viewModel.canSendMessages)
-            } else {
-                Menu {
-                    ForEach(options, id: \.self) { option in
-                        Button {
-                            Task {
-                                await viewModel.agents.sendSetting(
-                                    agentPubkeyHex: agent,
-                                    setting: setting,
-                                    value: option
-                                )
-                            }
-                        } label: {
-                            let label = isPermissionSetting
-                                ? permissionOptionLabel(option)
-                                : setting.displayLabel(for: option)
-                            if option == setting.value {
-                                Label(label, systemImage: "checkmark")
-                            } else {
-                                Text(label)
-                            }
-                        }
-                    }
-                } label: {
-                    settingRowLabel(
-                        setting: setting,
-                        pending: pending,
-                        isPermissionSetting: isPermissionSetting,
-                        showsMenuChevron: true
-                    )
-                }
-                .disabled(pending || !viewModel.canSendMessages)
-            }
+        if !isEditable {
+            readOnlySettingRow(
+                setting: setting,
+                isPermissionSetting: isPermissionSetting
+            )
         } else {
-            Button {
-                customSettingValue = setting.value ?? ""
-                editingSetting = (agent, setting)
-            } label: {
-                settingRowLabel(
-                    setting: setting,
-                    pending: pending,
-                    isPermissionSetting: isPermissionSetting
-                )
+            let pending = viewModel.agents.interactions.isControlDisabled(
+                key: AgentInteractionStore.setSettingKey(agentPubkeyHex: agent, settingId: setting.id)
+            )
+            if let options = setting.options, !options.isEmpty {
+                if !isPermissionSetting, setting.prefersDetailedOptionPicker {
+                    NavigationLink {
+                        AgentSettingOptionPickerView(
+                            setting: setting,
+                            options: options,
+                            selectedRawValue: setting.value,
+                            onSelect: { rawOption in
+                                Task {
+                                    await viewModel.agents.sendSetting(
+                                        agentPubkeyHex: agent,
+                                        setting: setting,
+                                        value: rawOption
+                                    )
+                                }
+                            }
+                        )
+                    } label: {
+                        settingRowLabel(
+                            setting: setting,
+                            pending: pending,
+                            isPermissionSetting: false,
+                            showsMenuChevron: false
+                        )
+                    }
+                    .disabled(pending || !viewModel.canSendMessages)
+                } else {
+                    Menu {
+                        ForEach(options, id: \.self) { option in
+                            Button {
+                                Task {
+                                    await viewModel.agents.sendSetting(
+                                        agentPubkeyHex: agent,
+                                        setting: setting,
+                                        value: option
+                                    )
+                                }
+                            } label: {
+                                let label = isPermissionSetting
+                                    ? permissionOptionLabel(option)
+                                    : setting.displayLabel(for: option)
+                                if option == setting.value {
+                                    Label(label, systemImage: "checkmark")
+                                } else {
+                                    Text(label)
+                                }
+                            }
+                        }
+                    } label: {
+                        settingRowLabel(
+                            setting: setting,
+                            pending: pending,
+                            isPermissionSetting: isPermissionSetting,
+                            showsMenuChevron: true
+                        )
+                    }
+                    .disabled(pending || !viewModel.canSendMessages)
+                }
+            } else {
+                Button {
+                    customSettingValue = setting.value ?? ""
+                    editingSetting = (agent, setting)
+                } label: {
+                    settingRowLabel(
+                        setting: setting,
+                        pending: pending,
+                        isPermissionSetting: isPermissionSetting
+                    )
+                }
+                .disabled(pending || !viewModel.canSendMessages)
             }
-            .disabled(pending || !viewModel.canSendMessages)
         }
     }
 
@@ -1228,20 +1252,39 @@ struct AgentSessionControlsSheet: View {
         }
     }
 
-    private func settingRowLabel(
+    private func settingDisplayParts(
         setting: AgentItemBody.SessionSetting,
-        pending: Bool,
-        isPermissionSetting: Bool = false,
-        showsMenuChevron: Bool = true
-    ) -> some View {
+        isPermissionSetting: Bool
+    ) -> (title: String, value: String, parametersSubtitle: String?) {
         let activePresentation: AgentItemBody.SessionSetting.OptionPresentation? = {
             guard !isPermissionSetting, let raw = setting.value, !raw.isEmpty else { return nil }
             return setting.optionPresentation(for: raw)
         }()
-        return HStack {
+        let title = isPermissionSetting ? permissionSettingLabel(setting) : setting.label
+        let value: String = {
+            if isPermissionSetting {
+                let rawValue = setting.value?.isEmpty == false ? setting.value! : "default"
+                return permissionOptionLabel(rawValue)
+            }
+            return activePresentation?.primaryLabel ?? L10n.string("Default")
+        }()
+        return (title: title, value: value, parametersSubtitle: activePresentation?.parametersSubtitle)
+    }
+
+    private func readOnlySettingRow(
+        setting: AgentItemBody.SessionSetting,
+        isPermissionSetting: Bool
+    ) -> some View {
+        let parts = settingDisplayParts(setting: setting, isPermissionSetting: isPermissionSetting)
+        return LabeledContent {
+            Text(parts.value)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    Text(isPermissionSetting ? permissionSettingLabel(setting) : setting.label)
+                    Text(parts.title)
                         .foregroundStyle(.primary)
                     if setting.approve {
                         Image(systemName: "shield.lefthalf.filled")
@@ -1250,7 +1293,36 @@ struct AgentSessionControlsSheet: View {
                             .accessibilityLabel(L10n.string("Requires approval right"))
                     }
                 }
-                if let params = activePresentation?.parametersSubtitle {
+                if let params = parts.parametersSubtitle {
+                    Text(params)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+        }
+    }
+
+    private func settingRowLabel(
+        setting: AgentItemBody.SessionSetting,
+        pending: Bool,
+        isPermissionSetting: Bool = false,
+        showsMenuChevron: Bool = true
+    ) -> some View {
+        let parts = settingDisplayParts(setting: setting, isPermissionSetting: isPermissionSetting)
+        return HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text(parts.title)
+                        .foregroundStyle(.primary)
+                    if setting.approve {
+                        Image(systemName: "shield.lefthalf.filled")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel(L10n.string("Requires approval right"))
+                    }
+                }
+                if let params = parts.parametersSubtitle {
                     Text(params)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -1261,14 +1333,7 @@ struct AgentSessionControlsSheet: View {
             if pending {
                 ProgressView().controlSize(.small)
             } else {
-                let displayValue: String = {
-                    if isPermissionSetting {
-                        let rawValue = setting.value?.isEmpty == false ? setting.value! : "default"
-                        return permissionOptionLabel(rawValue)
-                    }
-                    return activePresentation?.primaryLabel ?? L10n.string("Default")
-                }()
-                Text(displayValue)
+                Text(parts.value)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

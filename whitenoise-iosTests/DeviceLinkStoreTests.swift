@@ -335,8 +335,13 @@ struct DeviceLinkStoreTests {
                 prompts: [linkPrompt("mismatch-ended-1", .comparing(code: linkCode()))]
             )
             await store.refresh(using: f.appState)
-            f.decline = { _, _ in throw MarmotKitError.Refused(code: "unknown_prompt") }
+            var mismatchEndedIDs: [String] = []
+            f.reportPromptMismatch = { _, promptID in
+                mismatchEndedIDs.append(promptID)
+                throw MarmotKitError.Refused(code: "unknown_prompt")
+            }
             await store.reportEmojiMismatch(promptID: "mismatch-ended-1", using: f.appState)
+            #expect(mismatchEndedIDs == ["mismatch-ended-1"])
             f.snapshots[f.primary.label] = deviceLinkSnapshot(
                 prompts: [linkPrompt("mismatch-ended-2", .preparing)]
             )
@@ -404,22 +409,38 @@ struct DeviceLinkStoreTests {
             #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: "secondary-req-1"))
 
             // 4. Normal path: tapping "They Don't Match" followed by "OK"
-            //    (`reportEmojiMismatch`) declines the prompt without double-counting it.
+            //    (`reportEmojiMismatch`) reports prompt mismatch (not generic decline),
+            //    surfaces `.codesDiffer`, and counts only one refusal.
             f.appState.activeAccountRef = f.primary.label
             store.resetForErasure()
+            f.decline = nil
+            f.snapshots[f.secondary.label] = deviceLinkSnapshot()
             f.snapshots[f.primary.label] = deviceLinkSnapshot(
                 prompts: [linkPrompt("mismatch-ok-1", .comparing(code: linkCode()))]
             )
             await store.refresh(using: f.appState)
-            var declinedIDs: [String] = []
-            f.decline = { _, promptID in
-                declinedIDs.append(promptID)
-                return deviceLinkSnapshot(prompts: [linkPrompt(promptID, .comparing(code: linkCode()))])
+            var mismatchPromptIDs: [String] = []
+            f.reportPromptMismatch = { _, promptID in
+                mismatchPromptIDs.append(promptID)
+                return deviceLinkSnapshot(prompts: [linkPrompt(promptID, .ended(reason: .codesDiffer))])
             }
             store.recordEmojiMismatchRefusal(promptID: "mismatch-ok-1", using: f.appState)
             await store.reportEmojiMismatch(promptID: "mismatch-ok-1", using: f.appState)
-            #expect(declinedIDs == ["mismatch-ok-1"])
-            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == .linkRequest(promptID: "mismatch-ok-1"))
+            #expect(mismatchPromptIDs == ["mismatch-ok-1"])
+            #expect(store.prompt("mismatch-ok-1")?.state == .ended(reason: .codesDiffer))
+            #expect(store.pendingPrompts.isEmpty)
+            #expect(store.attentionBanner(using: f.appState, hasVisibleChats: false) == nil)
+
+            // Even if a stale snapshot briefly keeps the same prompt waiting, the single
+            // refusal must not double-count into `.repeatedLinkRequests`.
+            f.snapshots[f.primary.label] = deviceLinkSnapshot(
+                prompts: [linkPrompt("mismatch-ok-1", .comparing(code: linkCode()))]
+            )
+            await store.refresh(using: f.appState)
+            #expect(
+                store.attentionBanner(using: f.appState, hasVisibleChats: false)
+                    == .linkRequest(promptID: "mismatch-ok-1")
+            )
 
             f.snapshots[f.primary.label] = deviceLinkSnapshot(
                 prompts: [linkPrompt("mismatch-ok-2", .preparing)]
@@ -450,10 +471,19 @@ struct DeviceLinkStoreTests {
                     == .linkRequest(promptID: "after-cancel")
             )
 
-            // 2. New-device emoji mismatch ("They Don't Match") counts as a refusal for that profile.
+            // 2. New-device emoji mismatch ("They Don't Match") calls reportDeviceLinkMismatch
+            //    (not cancelDeviceLink), surfaces `.codesDiffer`, and counts as one refusal for that profile.
+            f.cancelLink = nil
+            var newDeviceMismatchAccounts: [String] = []
+            f.reportMismatch = { _, account in
+                newDeviceMismatchAccounts.append(account)
+                return deviceLinkSnapshot(newDevice: .ended(reason: .codesDiffer))
+            }
             f.snapshots[f.primary.label] = deviceLinkSnapshot(newDevice: .comparing(code: linkCode()))
             await store.refresh(using: f.appState)
             try await store.reportNewDeviceEmojiMismatch(using: f.appState)
+            #expect(newDeviceMismatchAccounts == [f.primary.label])
+            #expect(store.newDeviceStep == .ended(.codesDiffer))
 
             f.snapshots[f.primary.label] = deviceLinkSnapshot(prompts: [linkPrompt("after-mismatch", .preparing)])
             await store.refresh(using: f.appState)
@@ -475,7 +505,7 @@ struct DeviceLinkStoreTests {
             f.appState.activeAccountRef = f.primary.label
             f.snapshots[f.primary.label] = deviceLinkSnapshot(newDevice: .comparing(code: linkCode()))
             await store.refresh(using: f.appState)
-            f.cancelLink = { _, _ in throw MarmotKitError.Refused(code: "no_link_in_progress") }
+            f.reportMismatch = { _, _ in throw MarmotKitError.Refused(code: "no_link_in_progress") }
             await #expect(throws: MarmotKitError.self) {
                 try await store.reportNewDeviceEmojiMismatch(using: f.appState)
             }

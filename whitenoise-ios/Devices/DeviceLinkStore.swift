@@ -706,10 +706,10 @@ final class DeviceLinkStore {
     }
 
     /// New device: user reported that the emoji didn't match.
-    /// Cancels the link via MDK and records an explicit refusal for this profile
-    /// so a subsequent request within the rolling window escalates to the
-    /// repeated-request warning, while ordinary cancellations via `cancelLink`
-    /// remain benign retries.
+    /// Reports the mismatch via MDK so both devices show `codesDiffer` and records
+    /// an explicit refusal for this profile so a subsequent request within the rolling
+    /// window escalates to the repeated-request warning, while ordinary cancellations
+    /// via `cancelLink` remain benign retries.
     func reportNewDeviceEmojiMismatch(using appState: AppState) async throws {
         let scope = try actionScope(using: appState)
         let erasureGeneration = self.erasureGeneration
@@ -724,7 +724,7 @@ final class DeviceLinkStore {
         let next: DeviceLinkSnapshotFfi
         do {
             next = try await mutate(in: scope, using: appState) { marmot, account in
-                try await self.calls.cancelLink(marmot, account)
+                try await self.calls.reportMismatch(marmot, account)
             }
         } catch where DeviceGroupRefusal(error: error)?.reason == "no_link_in_progress" {
             recordMismatchRefusal()
@@ -812,12 +812,17 @@ final class DeviceLinkStore {
     }
 
     /// Existing device: user reported that the emoji didn't match.
-    /// Records the refusal idempotently even if the prompt ended before `decline`
-    /// ran, while still asking MDK to close the prompt when active.
+    /// Records the refusal idempotently even if the prompt ended before reporting,
+    /// while telling MDK so both devices show `codesDiffer`.
     func reportEmojiMismatch(promptID: String, using appState: AppState) async {
         guard !isSuppressed(promptID: promptID) else { return }
         recordEmojiMismatchRefusal(promptID: promptID, using: appState)
-        try? await decline(promptID: promptID, using: appState)
+        guard let scope = try? actionScope(using: appState) else { return }
+        guard let next = try? await mutate(in: scope, using: appState, { marmot, account in
+            try await self.calls.reportPromptMismatch(marmot, account, promptID)
+        }) else { return }
+        guard stillIn(scope, using: appState) else { return }
+        apply(next)
     }
 
     /// Sign-in refusal reasons from `answerSignIn(..., .reject)` that should

@@ -5847,6 +5847,23 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func requestExplicitAttachment(accountRef: String, groupIdHex: String, target: AttachmentLocalTargetFfi) async throws  -> String?
 
     /**
+     * Explicit user tap to load up to 16 opaque avatar targets, bypassing
+     * automatic fetch policy holds and persisting owner approval in MDK's
+     * local account store. Never overrides `HeldForBlockedAccount` or
+     * `disable_public_avatar_acquisition`. Does not await HTTP.
+     */
+    func requestExplicitAvatarAssets(accountRef: String, targets: [String]) async throws  -> [AvatarAssetFfi]
+
+    /**
+     * Explicitly request trusted device-group sibling chat healing for
+     * `group_id_hex`. Broadcasts a read-only probe inside the account's
+     * trusted device group and returns the updated `GroupRecoveryStatusFfi`
+     * (including `sibling_recovery`). Idempotent while an unexpired episode is
+     * already in flight; re-read `group_recovery_status` on `GroupStateUpdated`.
+     */
+    func requestSiblingChatResync(accountRef: String, groupIdHex: String) async throws  -> GroupRecoveryStatusFfi
+
+    /**
      * User-controlled local device-group reset before fresh code pairing.
      * Keeps credentials, slot and ordinary data; abandons old link-bound
      * preparation, not shared state/security sync. No membership repair/removal. Busy
@@ -13613,6 +13630,55 @@ open func requestExplicitAttachment(accountRef: String, groupIdHex: String, targ
             freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
             cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
             liftFunc: FfiConverterOptionString.lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * Explicit user tap to load up to 16 opaque avatar targets, bypassing
+     * automatic fetch policy holds and persisting owner approval in MDK's
+     * local account store. Never overrides `HeldForBlockedAccount` or
+     * `disable_public_avatar_acquisition`. Does not await HTTP.
+     */
+open func requestExplicitAvatarAssets(accountRef: String, targets: [String])async throws  -> [AvatarAssetFfi]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_request_explicit_avatar_assets(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterSequenceString.lower(targets)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeAvatarAssetFfi.lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * Explicitly request trusted device-group sibling chat healing for
+     * `group_id_hex`. Broadcasts a read-only probe inside the account's
+     * trusted device group and returns the updated `GroupRecoveryStatusFfi`
+     * (including `sibling_recovery`). Idempotent while an unexpired episode is
+     * already in flight; re-read `group_recovery_status` on `GroupStateUpdated`.
+     */
+open func requestSiblingChatResync(accountRef: String, groupIdHex: String)async throws  -> GroupRecoveryStatusFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_request_sibling_chat_resync(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(groupIdHex)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeGroupRecoveryStatusFfi_lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
 }
@@ -36025,6 +36091,11 @@ public struct GroupRecoveryStatusFfi {
      * Ids of those occurrences, oldest first, for `dismiss_history_notice`.
      */
     public var historyNoticeIds: [String]
+    /**
+     * Live status of the latest trusted device-group sibling chat healing
+     * episode, when one exists for this group.
+     */
+    public var siblingRecovery: SiblingChatRecoveryStatusFfi?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -36044,7 +36115,11 @@ public struct GroupRecoveryStatusFfi {
          */historyMayBeIncomplete: Bool = false,
         /**
          * Ids of those occurrences, oldest first, for `dismiss_history_notice`.
-         */historyNoticeIds: [String] = []) {
+         */historyNoticeIds: [String] = [],
+        /**
+         * Live status of the latest trusted device-group sibling chat healing
+         * episode, when one exists for this group.
+         */siblingRecovery: SiblingChatRecoveryStatusFfi? = nil) {
         self.groupIdHex = groupIdHex
         self.automaticRecoveryFailed = automaticRecoveryFailed
         self.pendingReinvites = pendingReinvites
@@ -36052,6 +36127,7 @@ public struct GroupRecoveryStatusFfi {
         self.rejoinInvitations = rejoinInvitations
         self.historyMayBeIncomplete = historyMayBeIncomplete
         self.historyNoticeIds = historyNoticeIds
+        self.siblingRecovery = siblingRecovery
     }
 }
 
@@ -36083,6 +36159,9 @@ extension GroupRecoveryStatusFfi: Equatable, Hashable {
         if lhs.historyNoticeIds != rhs.historyNoticeIds {
             return false
         }
+        if lhs.siblingRecovery != rhs.siblingRecovery {
+            return false
+        }
         return true
     }
 
@@ -36094,6 +36173,7 @@ extension GroupRecoveryStatusFfi: Equatable, Hashable {
         hasher.combine(rejoinInvitations)
         hasher.combine(historyMayBeIncomplete)
         hasher.combine(historyNoticeIds)
+        hasher.combine(siblingRecovery)
     }
 }
 
@@ -36112,7 +36192,8 @@ public struct FfiConverterTypeGroupRecoveryStatusFfi: FfiConverterRustBuffer {
                 failedReinvites: FfiConverterUInt32.read(from: &buf),
                 rejoinInvitations: FfiConverterSequenceTypeGroupRejoinInvitationFfi.read(from: &buf),
                 historyMayBeIncomplete: FfiConverterBool.read(from: &buf),
-                historyNoticeIds: FfiConverterSequenceString.read(from: &buf)
+                historyNoticeIds: FfiConverterSequenceString.read(from: &buf),
+                siblingRecovery: FfiConverterOptionTypeSiblingChatRecoveryStatusFfi.read(from: &buf)
         )
     }
 
@@ -36124,6 +36205,7 @@ public struct FfiConverterTypeGroupRecoveryStatusFfi: FfiConverterRustBuffer {
         FfiConverterSequenceTypeGroupRejoinInvitationFfi.write(value.rejoinInvitations, into: &buf)
         FfiConverterBool.write(value.historyMayBeIncomplete, into: &buf)
         FfiConverterSequenceString.write(value.historyNoticeIds, into: &buf)
+        FfiConverterOptionTypeSiblingChatRecoveryStatusFfi.write(value.siblingRecovery, into: &buf)
     }
 }
 
@@ -43239,11 +43321,11 @@ public struct OnboardingOptionsFfi {
      */
     public var passDeviceNoticeWhenNoneFound: Bool
     /**
-     * Keep the account off the deployment's public indexers, now and until
-     * `set_account_selected_relays_only` changes it. Onboarding then asks
-     * only `discovery_relays` and relays the account declares, and never
-     * creates an inbox list without approval. `false` does not lift a saved
-     * restriction.
+     * Omit the deployment's public indexers from saved `discovery_relays`
+     * for lookups and repairs, using `default_relays` if none remain.
+     * Relays the account declares or the host explicitly chooses with
+     * `set_onboarding_discovery_relays` stay in use. Inbox creation requires
+     * approval. Only `set_account_selected_relays_only` lifts this restriction.
      */
     public var selectedRelaysOnly: Bool
 
@@ -43262,11 +43344,11 @@ public struct OnboardingOptionsFfi {
          * `NoneFound`, while keeping `single_device_notice` in the snapshot.
          */passDeviceNoticeWhenNoneFound: Bool = false,
         /**
-         * Keep the account off the deployment's public indexers, now and until
-         * `set_account_selected_relays_only` changes it. Onboarding then asks
-         * only `discovery_relays` and relays the account declares, and never
-         * creates an inbox list without approval. `false` does not lift a saved
-         * restriction.
+         * Omit the deployment's public indexers from saved `discovery_relays`
+         * for lookups and repairs, using `default_relays` if none remain.
+         * Relays the account declares or the host explicitly chooses with
+         * `set_onboarding_discovery_relays` stay in use. Inbox creation requires
+         * approval. Only `set_account_selected_relays_only` lifts this restriction.
          */selectedRelaysOnly: Bool = false) {
         self.defaultRelays = defaultRelays
         self.discoveryRelays = discoveryRelays
@@ -49766,6 +49848,144 @@ public func FfiConverterTypeSendSummaryFfi_lower(_ value: SendSummaryFfi) -> Rus
 
 
 /**
+ * Live host-facing status of trusted device-group sibling chat healing for a
+ * group.
+ */
+public struct SiblingChatRecoveryStatusFfi {
+    public var state: SiblingChatRecoveryStateFfi
+    public var trigger: SiblingChatRecoveryTriggerFfi
+    public var startedAt: UInt64
+    public var updatedAt: UInt64
+    /**
+     * Own sent message ids definitively confirmed absent within the chosen
+     * coordinator's covered history floor (preserved locally; never auto-resent).
+     */
+    public var confirmedMissingOwnMessageIds: [String]
+    /**
+     * Presentation-only flag indicating some local own messages exceeded the
+     * probe window or predated the coordinator's history floor.
+     */
+    public var deliveryUnverified: Bool
+    /**
+     * True when no sibling has authority to heal this chat, directing the host
+     * to admin re-sync.
+     */
+    public var requiresAdminResync: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(state: SiblingChatRecoveryStateFfi, trigger: SiblingChatRecoveryTriggerFfi, startedAt: UInt64, updatedAt: UInt64,
+        /**
+         * Own sent message ids definitively confirmed absent within the chosen
+         * coordinator's covered history floor (preserved locally; never auto-resent).
+         */confirmedMissingOwnMessageIds: [String],
+        /**
+         * Presentation-only flag indicating some local own messages exceeded the
+         * probe window or predated the coordinator's history floor.
+         */deliveryUnverified: Bool,
+        /**
+         * True when no sibling has authority to heal this chat, directing the host
+         * to admin re-sync.
+         */requiresAdminResync: Bool) {
+        self.state = state
+        self.trigger = trigger
+        self.startedAt = startedAt
+        self.updatedAt = updatedAt
+        self.confirmedMissingOwnMessageIds = confirmedMissingOwnMessageIds
+        self.deliveryUnverified = deliveryUnverified
+        self.requiresAdminResync = requiresAdminResync
+    }
+}
+
+#if compiler(>=6)
+extension SiblingChatRecoveryStatusFfi: Sendable {}
+#endif
+
+
+extension SiblingChatRecoveryStatusFfi: Equatable, Hashable {
+    public static func ==(lhs: SiblingChatRecoveryStatusFfi, rhs: SiblingChatRecoveryStatusFfi) -> Bool {
+        if lhs.state != rhs.state {
+            return false
+        }
+        if lhs.trigger != rhs.trigger {
+            return false
+        }
+        if lhs.startedAt != rhs.startedAt {
+            return false
+        }
+        if lhs.updatedAt != rhs.updatedAt {
+            return false
+        }
+        if lhs.confirmedMissingOwnMessageIds != rhs.confirmedMissingOwnMessageIds {
+            return false
+        }
+        if lhs.deliveryUnverified != rhs.deliveryUnverified {
+            return false
+        }
+        if lhs.requiresAdminResync != rhs.requiresAdminResync {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(state)
+        hasher.combine(trigger)
+        hasher.combine(startedAt)
+        hasher.combine(updatedAt)
+        hasher.combine(confirmedMissingOwnMessageIds)
+        hasher.combine(deliveryUnverified)
+        hasher.combine(requiresAdminResync)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSiblingChatRecoveryStatusFfi: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SiblingChatRecoveryStatusFfi {
+        return
+            try SiblingChatRecoveryStatusFfi(
+                state: FfiConverterTypeSiblingChatRecoveryStateFfi.read(from: &buf),
+                trigger: FfiConverterTypeSiblingChatRecoveryTriggerFfi.read(from: &buf),
+                startedAt: FfiConverterUInt64.read(from: &buf),
+                updatedAt: FfiConverterUInt64.read(from: &buf),
+                confirmedMissingOwnMessageIds: FfiConverterSequenceString.read(from: &buf),
+                deliveryUnverified: FfiConverterBool.read(from: &buf),
+                requiresAdminResync: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SiblingChatRecoveryStatusFfi, into buf: inout [UInt8]) {
+        FfiConverterTypeSiblingChatRecoveryStateFfi.write(value.state, into: &buf)
+        FfiConverterTypeSiblingChatRecoveryTriggerFfi.write(value.trigger, into: &buf)
+        FfiConverterUInt64.write(value.startedAt, into: &buf)
+        FfiConverterUInt64.write(value.updatedAt, into: &buf)
+        FfiConverterSequenceString.write(value.confirmedMissingOwnMessageIds, into: &buf)
+        FfiConverterBool.write(value.deliveryUnverified, into: &buf)
+        FfiConverterBool.write(value.requiresAdminResync, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSiblingChatRecoveryStatusFfi_lift(_ buf: RustBuffer) throws -> SiblingChatRecoveryStatusFfi {
+    return try FfiConverterTypeSiblingChatRecoveryStatusFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSiblingChatRecoveryStatusFfi_lower(_ value: SiblingChatRecoveryStatusFfi) -> RustBuffer {
+    return FfiConverterTypeSiblingChatRecoveryStatusFfi.lower(value)
+}
+
+
+/**
  * Structured result of the non-destructive `signOut`. The account's local
  * state is kept on device; only this device's relay-published KeyPackage
  * slot is deleted (when requested), so the app can render the same
@@ -54186,10 +54406,10 @@ public enum AppGroupHydrationQuarantineReasonFfi {
      */
     case pendingCommitRecoveryFailed
     /**
-     * A read of past group state could not restore the live group, which
-     * sits on that past state, in session or at account open. A retry or
-     * re-join cannot clear it, and the next account open restores the live
-     * state.
+     * An older version was interrupted while it read past group state, the
+     * stored group may sit on that state, and opening the account could not
+     * restore it. A retry or re-join cannot clear it; the next account open
+     * tries again.
      */
     case rewindRestoreFailed
     /**
@@ -56512,6 +56732,14 @@ extension AuditDeliveryFailureKindV5Ffi: Equatable, Hashable {}
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
  * Which hosts automatic fetches may contact.
+ *
+ * Under `TrustedServersOnly`, encrypted attachments dial only deployment-trusted
+ * media servers (sender-chosen locators require an explicit download), while
+ * `RemoteImage` avatars under `AllMembers` still auto-load from arbitrary HTTPS
+ * hosts for accepted chats, members of accepted chats, Nostr follows, own
+ * account, trusted senders and previously tapped owners. For other owners the
+ * initial URL must match a deployment-trusted origin. Each redirect must reach
+ * a trusted origin or keep the current host's registrable domain, scheme and port.
  */
 
 public enum AutoFetchHostPolicyFfi {
@@ -56753,9 +56981,12 @@ public enum AvatarAcquisitionStateFfi {
     case heldForBlockedAccount
     /**
      * Held by the account's automatic fetch policy (mdk#4225, mdk#2512):
-     * the `RemoteImage` avatar's host is not deployment-trusted, its sender is
-     * not trusted under `TrustedOnly`, or the current network/category rule
-     * denies remote avatar fetches. Show a placeholder; bytes already held still read.
+     * blocked by the current network/category rule (such as Lockdown Mode or
+     * `remote_avatars = Never`), `TrustedOnly` sender audience,
+     * `disablePublicAvatarAcquisition`, or a pending/ended chat from an
+     * unfollowed stranger outside deployment-trusted origins. Call
+     * `requestExplicitAvatarAssets` on user tap to load and persist approval;
+     * bytes already held still read.
      */
     case heldForPolicy
 }
@@ -74362,6 +74593,208 @@ extension SendMaintenanceDispositionFfi: Equatable, Hashable {}
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * Current phase of a trusted device-group sibling chat recovery episode.
+ */
+
+public enum SiblingChatRecoveryStateFfi {
+
+    case probing
+    case granted
+    case awaitingConfirmation
+    case healed
+    case alreadyConverged
+    case requiresAdminResync
+    case noHealthySibling
+    case fallbackNip59
+    case failed
+}
+
+
+#if compiler(>=6)
+extension SiblingChatRecoveryStateFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSiblingChatRecoveryStateFfi: FfiConverterRustBuffer {
+    typealias SwiftType = SiblingChatRecoveryStateFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SiblingChatRecoveryStateFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .probing
+
+        case 2: return .granted
+
+        case 3: return .awaitingConfirmation
+
+        case 4: return .healed
+
+        case 5: return .alreadyConverged
+
+        case 6: return .requiresAdminResync
+
+        case 7: return .noHealthySibling
+
+        case 8: return .fallbackNip59
+
+        case 9: return .failed
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SiblingChatRecoveryStateFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .probing:
+            writeInt(&buf, Int32(1))
+
+
+        case .granted:
+            writeInt(&buf, Int32(2))
+
+
+        case .awaitingConfirmation:
+            writeInt(&buf, Int32(3))
+
+
+        case .healed:
+            writeInt(&buf, Int32(4))
+
+
+        case .alreadyConverged:
+            writeInt(&buf, Int32(5))
+
+
+        case .requiresAdminResync:
+            writeInt(&buf, Int32(6))
+
+
+        case .noHealthySibling:
+            writeInt(&buf, Int32(7))
+
+
+        case .fallbackNip59:
+            writeInt(&buf, Int32(8))
+
+
+        case .failed:
+            writeInt(&buf, Int32(9))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSiblingChatRecoveryStateFfi_lift(_ buf: RustBuffer) throws -> SiblingChatRecoveryStateFfi {
+    return try FfiConverterTypeSiblingChatRecoveryStateFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSiblingChatRecoveryStateFfi_lower(_ value: SiblingChatRecoveryStateFfi) -> RustBuffer {
+    return FfiConverterTypeSiblingChatRecoveryStateFfi.lower(value)
+}
+
+
+extension SiblingChatRecoveryStateFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * What initiated a trusted device-group sibling chat recovery episode.
+ */
+
+public enum SiblingChatRecoveryTriggerFfi {
+
+    case manual
+    case unrecoverable
+    case automatic
+}
+
+
+#if compiler(>=6)
+extension SiblingChatRecoveryTriggerFfi: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSiblingChatRecoveryTriggerFfi: FfiConverterRustBuffer {
+    typealias SwiftType = SiblingChatRecoveryTriggerFfi
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SiblingChatRecoveryTriggerFfi {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .manual
+
+        case 2: return .unrecoverable
+
+        case 3: return .automatic
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SiblingChatRecoveryTriggerFfi, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .manual:
+            writeInt(&buf, Int32(1))
+
+
+        case .unrecoverable:
+            writeInt(&buf, Int32(2))
+
+
+        case .automatic:
+            writeInt(&buf, Int32(3))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSiblingChatRecoveryTriggerFfi_lift(_ buf: RustBuffer) throws -> SiblingChatRecoveryTriggerFfi {
+    return try FfiConverterTypeSiblingChatRecoveryTriggerFfi.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSiblingChatRecoveryTriggerFfi_lower(_ value: SiblingChatRecoveryTriggerFfi) -> RustBuffer {
+    return FfiConverterTypeSiblingChatRecoveryTriggerFfi.lower(value)
+}
+
+
+extension SiblingChatRecoveryTriggerFfi: Equatable, Hashable {}
+
+
+
+
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * An answer to an unrecognized sign-in. Linking one is device pairing's.
  */
 
@@ -76657,6 +77090,30 @@ fileprivate struct FfiConverterOptionTypeSendSummaryFfi: FfiConverterRustBuffer 
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeSendSummaryFfi.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeSiblingChatRecoveryStatusFfi: FfiConverterRustBuffer {
+    typealias SwiftType = SiblingChatRecoveryStatusFfi?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSiblingChatRecoveryStatusFfi.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSiblingChatRecoveryStatusFfi.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -82486,6 +82943,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_request_explicit_attachment() != 48149) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_request_explicit_avatar_assets() != 2331) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_request_sibling_chat_resync() != 62565) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_reset_device_group_for_repair() != 18946) {

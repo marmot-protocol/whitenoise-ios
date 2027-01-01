@@ -57,6 +57,9 @@ struct GroupDetailsView: View {
     @State private var blockedUsers = BlockedUsersModel()
     @State private var blockReload = 0
     @State private var contactIdentity = ProfileAddressVerificationModel()
+    @State private var confirmsSiblingRepair = false
+    @State private var rejoinSelection: GroupRejoinSelection?
+    @State private var recoveryRoute: RuntimeEventRouter.GroupRecoveryUpdate?
 
     private var isAdmin: Bool {
         viewModel.canEditGroup && !viewModel.isGroupDisbandingOrDisbanded
@@ -128,6 +131,9 @@ struct GroupDetailsView: View {
                 )
                 relaysSection
             }
+            if shouldShowSiblingRecoverySection {
+                siblingRecoverySection
+            }
             if viewModel.moderation.canModerateReports {
                 Section {
                     NavigationLink {
@@ -180,7 +186,7 @@ struct GroupDetailsView: View {
         .navigationDestination(isPresented: $showContactProfile) {
             if let contactNpub {
                 ProfileContentView(npub: contactNpub, showsMessageAction: false,
-                                   allowsRemoteAvatars: viewModel.showsAvatars)
+                                   allowsRemoteAvatars: viewModel.showsAvatars, avatarConversation: viewModel)
                     .toolbarRole(.editor)
             }
         }
@@ -286,6 +292,24 @@ struct GroupDetailsView: View {
         .onDisappear {
             model.advisoryPrompter.cancelPending()
             model.cancelSharedMediaLoad()
+            if appState.runtimeEvents.groupDetailsRecoveryRoute?.id == recoveryRoute?.id {
+                appState.runtimeEvents.groupDetailsRecoveryRoute = nil
+            }
+        }
+        .onAppear {
+            updateRecoveryRoute()
+        }
+        .onChange(of: appState.activeAccount?.accountIdHex) { _, _ in
+            updateRecoveryRoute()
+        }
+        .onChange(of: viewModel.group.groupIdHex) { _, _ in
+            updateRecoveryRoute()
+        }
+        .task(id: appState.runtimeEvents.groupRecoveryUpdate) {
+            guard let update = appState.runtimeEvents.groupRecoveryUpdate,
+                  update.groupID == viewModel.group.groupIdHex,
+                  update.accountID == appState.activeAccount?.accountIdHex else { return }
+            await viewModel.handleGroupStateUpdated(using: appState)
         }
         .fullScreenCover(item: $sharedMediaGallery) { gallery in
             MessageMediaFullscreenGalleryView(
@@ -324,6 +348,7 @@ struct GroupDetailsView: View {
             await model.refreshVisibleDebugState(using: appState)
         }
         .task(id: "\(viewModel.group.groupIdHex)/\(appState.activeAccountRef ?? "")/\(appState.runtimeGeneration)") {
+            await viewModel.recovery.refresh(using: appState, groupID: viewModel.group.groupIdHex)
             if openAddMembersOnAppear, !didOpenRequestedAddMembers, isAdmin, !isDirectMessage {
                 didOpenRequestedAddMembers = true
                 model.showAddMembers = true
@@ -360,6 +385,29 @@ struct GroupDetailsView: View {
         } message: {
             Text("Linked devices will turn on automatically soon, or you can turn them on right now. This can’t be turned off.")
         }
+        .alert(SiblingChatRecoveryPresentation.confirmationTitle, isPresented: $confirmsSiblingRepair) {
+            Button(L10n.string("Repair")) {
+                Task {
+                    _ = await viewModel.recovery.requestSiblingResync(
+                        using: appState,
+                        groupID: viewModel.group.groupIdHex
+                    )
+                }
+            }
+            Button(L10n.string("Cancel"), role: .cancel) {}
+        } message: {
+            Text(SiblingChatRecoveryPresentation.confirmationMessage)
+        }
+        .groupRejoinInvitationSheet(
+            selection: $rejoinSelection,
+            model: viewModel.recovery,
+            appState: appState,
+            onRejoined: {
+                await viewModel.refreshGroupManagement()
+                await viewModel.refreshAccountDevicesActivation()
+                onGroupChanged(viewModel.group)
+            }
+        )
         .task(id: model.muteExpiresAt) {
             guard let deadline = model.muteExpiresAt else { return }
             do {
@@ -370,6 +418,7 @@ struct GroupDetailsView: View {
         }
         .refreshable {
             model.loadMuteState(using: appState)
+            await viewModel.recovery.refresh(using: appState, groupID: viewModel.group.groupIdHex)
             if !isDirectMessage {
                 await model.loadSharedMedia(using: appState, force: true)
             }
@@ -482,8 +531,8 @@ struct GroupDetailsView: View {
         return Section {
             VStack(spacing: 10) {
                 Group {
-                    if viewModel.offersAvatarReveal {
-                        avatarRevealButton {
+                    if let reveal = viewModel.avatarReveal() {
+                        avatarRevealButton(reveal) {
                             groupAvatar(groupDisplay: groupDisplay, displayTitle: displayTitle)
                                 .frame(width: 104, height: 104)
                         }
@@ -513,7 +562,7 @@ struct GroupDetailsView: View {
                 }
                 .wnAvatarViewer(isPresented: $showsAvatarViewer) { size in
                     groupAvatar(groupDisplay: groupDisplay, displayTitle: displayTitle,
-                                nativeMaxPixelSize: viewerPixelSize(for: size))
+                                nativeMaxPixelSize: NativeAvatarImageCache.viewerPixelSize(for: size, displayScale: displayScale))
                         .frame(width: size, height: size)
                 }
 
@@ -562,34 +611,28 @@ struct GroupDetailsView: View {
             title: displayTitle,
             pictureURL: viewModel.selectedAvatarURL,
             profileAccountIdHex: viewModel.headerAvatarOwnerAccountIdHex,
-            nativeAsset: viewModel.showsAvatars ? viewModel.conversationWindow?.header.avatarAsset : nil,
+            nativeAsset: viewModel.showsAvatars ? viewModel.windowHeader?.avatarAsset : nil,
             usesNativeAsset: viewModel.conversationWindow != nil,
             nativeMaxPixelSize: nativeMaxPixelSize
         )
-    }
-
-    private var contactFallbackAvatarURL: URL? {
-        guard viewModel.fetchesAvatars else { return nil }
-        return viewModel.selectedAvatarURL ?? contactAccountIdHex.flatMap { appState.avatarURL(forAccountIdHex: $0) }
     }
 
     private func contactAvatar(maxPixelSize: Int = NativeAvatarImageCache.thumbnailPixelSize) -> some View {
         NativeAvatarBubble(
             seed: contactAccountIdHex ?? viewModel.group.groupIdHex,
             title: contactTitle,
-            asset: viewModel.showsAvatars ? viewModel.conversationWindow?.header.avatarAsset : nil,
+            asset: viewModel.showsAvatars ? viewModel.windowHeader?.avatarAsset : nil,
             maxPixelSize: maxPixelSize,
             ownerAccountIdHex: contactAccountIdHex,
-            groupIdHex: viewModel.group.groupIdHex,
-            fallbackRemoteURL: contactFallbackAvatarURL
+            groupIdHex: viewModel.group.groupIdHex
         )
     }
 
     /// When avatars are held (unaccepted invite, Lockdown Mode, or fetch policy),
     /// a tap loads the chat's pictures instead of opening one.
-    private func avatarRevealButton(@ViewBuilder avatar: () -> some View) -> some View {
+    private func avatarRevealButton(_ reveal: ConversationViewModel.AvatarReveal, @ViewBuilder avatar: () -> some View) -> some View {
         Button {
-            viewModel.revealAvatars()
+            Task { await viewModel.revealAvatars(reveal) }
         } label: {
             avatar().overlay(alignment: .bottomTrailing) { AvatarRevealBadge(diameter: 30) }
         }
@@ -598,17 +641,9 @@ struct GroupDetailsView: View {
         .accessibilityHint(L10n.string("Tap to load"))
     }
 
-    private func viewerPixelSize(for size: CGFloat) -> Int {
-        max(NativeAvatarImageCache.thumbnailPixelSize, Int((size * max(displayScale, 1)).rounded(.up)))
-    }
-
     private var hasContactImage: Bool {
         guard viewModel.showsAvatars, !viewModel.isHeaderAvatarSuppressedByLockdown else { return false }
-        if let asset = viewModel.conversationWindow?.header.avatarAsset,
-           asset.availability == .ready || asset.availability == .stale {
-            return true
-        }
-        return viewModel.isHeaderAvatarManuallyRevealed && contactFallbackAvatarURL != nil
+        return viewModel.windowHeader?.avatarAsset?.hasStoredImage == true
     }
 
     private var contactIdentitySection: some View {
@@ -622,8 +657,8 @@ struct GroupDetailsView: View {
                     isAddressVerified: contactIdentity.verifiedNip05 == contactNip05,
                     isOfficialAccount: viewModel.isOfficialDirectChat
                 ) { size in
-                    if viewModel.offersAvatarReveal {
-                        avatarRevealButton {
+                    if let reveal = viewModel.avatarReveal() {
+                        avatarRevealButton(reveal) {
                             contactAvatar().frame(width: size, height: size)
                         }
                     } else {
@@ -638,7 +673,7 @@ struct GroupDetailsView: View {
                     }
                 }
                 .wnAvatarViewer(isPresented: $showsAvatarViewer) { size in
-                    contactAvatar(maxPixelSize: viewerPixelSize(for: size)).frame(width: size, height: size)
+                    contactAvatar(maxPixelSize: NativeAvatarImageCache.viewerPixelSize(for: size, displayScale: displayScale)).frame(width: size, height: size)
                 }
                 dynamicTypeSize.detailsQuickActionsLayout {
                     DetailsQuickAction(title: "About") {
@@ -969,6 +1004,85 @@ struct GroupDetailsView: View {
         }
     }
 
+    private func updateRecoveryRoute() {
+        guard let accountID = appState.activeAccount?.accountIdHex else {
+            if appState.runtimeEvents.groupDetailsRecoveryRoute?.id == recoveryRoute?.id {
+                appState.runtimeEvents.groupDetailsRecoveryRoute = nil
+            }
+            recoveryRoute = nil
+            return
+        }
+        let route = RuntimeEventRouter.GroupRecoveryUpdate(
+            accountID: accountID,
+            groupID: viewModel.group.groupIdHex
+        )
+        recoveryRoute = route
+        appState.runtimeEvents.groupDetailsRecoveryRoute = route
+    }
+
+    private var canOfferSiblingRepair: Bool {
+        SiblingChatRecoveryPresentation.canOfferRepair(
+            group: viewModel.group,
+            account: appState.activeAccount,
+            deviceLinksAvailable: appState.deviceLinks.isAvailable
+        )
+    }
+
+    private var shouldShowSiblingRecoverySection: Bool {
+        canOfferSiblingRepair
+            || viewModel.recovery.status?.siblingRecovery != nil
+            || viewModel.recovery.isRequestingSiblingResync
+            || viewModel.recovery.siblingResyncError != nil
+    }
+
+    @ViewBuilder
+    private var siblingRecoverySection: some View {
+        let siblingStatus = viewModel.recovery.status?.siblingRecovery
+        let rejoinOffers = viewModel.recovery.status?.rejoinInvitations ?? []
+        Section {
+            if siblingStatus != nil || viewModel.recovery.isRequestingSiblingResync || viewModel.recovery.siblingResyncError != nil {
+                SiblingChatRecoveryStatusContent(
+                    status: siblingStatus,
+                    isRequesting: viewModel.recovery.isRequestingSiblingResync,
+                    error: viewModel.recovery.siblingResyncError
+                )
+                .padding(.vertical, 2)
+            }
+            if siblingStatus.map(SiblingChatRecoveryPresentation.display(for:))?.leadsToRejoinConfirmation == true {
+                ForEach(rejoinOffers, id: \.welcomeIdHex) { offer in
+                    Button {
+                        rejoinSelection = GroupRejoinSelection.make(for: offer, using: appState)
+                    } label: {
+                        Label("Review Rejoin Invitation", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .disabled(viewModel.recovery.isBusy)
+                }
+            }
+            if canOfferSiblingRepair {
+                Button {
+                    confirmsSiblingRepair = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Label(
+                            SiblingChatRecoveryPresentation.actionTitle,
+                            systemImage: "arrow.triangle.2.circlepath"
+                        )
+                        if viewModel.recovery.isRequestingSiblingResync {
+                            Spacer(minLength: 8)
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(.rect)
+                }
+                .disabled(viewModel.recovery.isRequestingSiblingResync)
+            }
+        } header: {
+            Text("Recovery")
+        }
+    }
+
     private var shouldShowAccountDevicesReadiness: Bool {
         viewModel.isActiveParticipant
             && !viewModel.isGroupDisbandingOrDisbanded
@@ -1271,13 +1385,8 @@ struct GroupDetailsView: View {
 
     private var hasGroupImage: Bool {
         guard viewModel.showsAvatars, !viewModel.isHeaderAvatarSuppressedByLockdown else { return false }
-        if let window = viewModel.conversationWindow {
-            let availability = window.header.avatarAsset?.availability
-            if availability == .ready || availability == .stale { return true }
-            if viewModel.isHeaderAvatarManuallyRevealed {
-                return viewModel.selectedAvatarURL != nil || viewModel.selectedImageHash != nil
-            }
-            return false
+        if let header = viewModel.windowHeader {
+            return header.avatarAsset?.hasStoredImage == true
         }
         return viewModel.selectedAvatarURL != nil || viewModel.selectedImageHash != nil
     }
@@ -1325,7 +1434,7 @@ struct GroupDetailsView: View {
     // MARK: - Member actions
 
     private func profileDestination(npub: String, moderation: ProfileModerationContext?) -> some View {
-        ProfileContentView(npub: npub, moderation: moderation, allowsRemoteAvatars: viewModel.showsAvatars)
+        ProfileContentView(npub: npub, moderation: moderation, allowsRemoteAvatars: viewModel.showsAvatars, avatarConversation: viewModel)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarRole(.editor)
     }
@@ -1556,7 +1665,7 @@ private struct GroupMembersSection: View {
                     GroupMemberRow(
                         member: member,
                         isAdmin: viewModel.isAdmin(member),
-                        allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.memberIdHex)
+                        conversation: viewModel
                     )
                 }
             } else if filtered.isEmpty {
@@ -1569,7 +1678,7 @@ private struct GroupMembersSection: View {
                         // the destructive section and Settings.
                         GroupMemberDetailsRow(
                             member: member,
-                            allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.memberIdHex)
+                            conversation: viewModel
                         )
                     } else {
                         Button {
@@ -1577,7 +1686,7 @@ private struct GroupMembersSection: View {
                         } label: {
                             GroupMemberDetailsRow(
                                 member: member,
-                                allowsRemoteAvatars: viewModel.fetchesAvatar(for: member.memberIdHex)
+                                conversation: viewModel
                             )
                                 .contentShape(Rectangle())
                         }

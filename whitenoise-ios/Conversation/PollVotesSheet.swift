@@ -111,8 +111,7 @@ struct PollVotesSheet: View {
                 title: name,
                 asset: asset,
                 ownerAccountIdHex: voter.accountIdHex,
-                groupIdHex: viewModel.group.groupIdHex,
-                fallbackRemoteURL: viewModel.windowAvatarURL(for: voter.accountIdHex)
+                groupIdHex: viewModel.group.groupIdHex
             )
         case .monogram:
             AvatarBubble(seed: voter.accountIdHex, title: name)

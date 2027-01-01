@@ -704,7 +704,10 @@ final class ConversationReadMarker {
         let flushID = UUID()
         let startedRuntimeGeneration = appState.runtimeGeneration
         let savedMarkerGenerationBeforeAwait = unplacedSavedMarkerGeneration
-        let admissionSequenceBeforeRead = appState.notifications.currentNotificationAdmissionSequence
+        let arrivalGenerationBeforeRead = appState.notifications.messageNotificationArrivalGeneration(
+            accountRef: accountRef,
+            groupIdHex: groupIdHex
+        )
         pendingWatermark = nil
         inFlightFlush = (taskID: flushID, watermark: watermark)
         suspensionFlushID = flushID
@@ -771,7 +774,7 @@ final class ConversationReadMarker {
                         groupIdHex: groupIdHex,
                         readMessageIdHexes: [messageIdHex],
                         conversationStillHasUnread: true,
-                        maxAdmittedSequence: admissionSequenceBeforeRead,
+                        expectedMessageArrivalGeneration: arrivalGenerationBeforeRead,
                         shouldRemoveDeliveredNotifications: canReconcile
                     )
                 }
