@@ -4806,16 +4806,20 @@ struct AppStateBootstrapTests {
         sleeper.releaseAll()
         try await foregroundEntered.wait()
 
-        // 3. Suspension flush A succeeds while foreground flush B is still in flight:
-        //    A must NOT publish its stale row (superseded by B) and must NOT clear `pendingAccountRef` for B.
+        // 3. A second suspension interrupts foreground flush B while suspension flush A is still awaiting
+        //    (`suspensionFlushID` is still non-nil for A, while `inFlightFlush` belongs to B).
+        //    Watermark 2 (and its accountRef) must be preserved for retry immediately.
+        marker.suspendPendingReadMarks()
+        #expect(marker.highestReadWatermark?.messageIdHex == secondMessageId)
+
+        // 4. Suspension flush A succeeds while foreground flush B finishes its interrupted call:
+        //    A must NOT publish its stale row (superseded by B) and must NOT clear `pendingAccountRef`
+        //    for watermark 2.
         releaseSuspension.signal()
         let firstSucceeded = await suspensionTask.value
         #expect(firstSucceeded)
         #expect(publishedRowLastRead.withLock { $0 }.isEmpty)
 
-        // 4. A second suspension interrupts foreground flush B before it finishes.
-        //    Watermark 2 (and its accountRef) must stay parked for retry.
-        marker.suspendPendingReadMarks()
         releaseForeground.signal()
         await Task.yield()
 
@@ -4846,13 +4850,16 @@ struct AppStateBootstrapTests {
             unlinked: false
         )
 
-        // Wait for the live attention stream's initial snapshot to settle so it is now idle/held.
+        // Wait explicitly for the live attention stream's real initial snapshot for accountA
+        // (`summary(forAccountIdHex:)` stays `nil` until the first snapshot actually lands,
+        // whereas `applicationBadgeCount()` already reports 0 on an empty store).
         try await eventually {
-            appState.accountUnreadStore.applicationBadgeCount() == 0
+            appState.accountUnreadStore.summary(forAccountIdHex: accountA.accountIdHex) != nil
         }
         await notifications.drainApplicationBadgeUpdates()
 
-        // Seed both profiles' known unread totals (2 + 5 = 7) while the attention stream stays active & held.
+        // Seed both profiles' known unread totals (2 + 5 = 7) while the same live attention stream
+        // stays parked on `nextCancellable()`.
         appState.accountStore.accounts = [accountA, accountB]
         appState.applyAccountAttention(
             AccountAttentionSnapshotFfi(
@@ -4879,15 +4886,16 @@ struct AppStateBootstrapTests {
         await notifications.drainApplicationBadgeUpdates()
         #expect(badges.withLock { $0.last } == 7)
 
-        // Simulate sign-out clearing `latestAccountAttention` (via `drainUnreadSummaryRefresh`)
-        // followed by a successful `refreshAccounts()` while `attentionTask` is still active and
-        // has not emitted a post-sign-out snapshot yet: `refreshAccountUnreadSummaries()` must
-        // prune the departing profile and immediately drop the badge from 7 to 2.
-        await appState.drainUnreadSummaryRefresh()
-        try await appState.refreshAccounts()
+        // Drive real account-exit refresh (`leaveUnlinkedAccount`) without stopping or replacing the
+        // held `attentionTask`: `leaveUnlinkedAccount` clears `latestAccountAttention` and runs
+        // `refreshAccounts()`, which refreshes `accounts` to `[accountA]` while the same attention
+        // stream remains held. `refreshAccountUnreadSummaries()` must prune `accountB` and drop the
+        // badge directly from 7 to 2.
+        await appState.leaveUnlinkedAccount(accountIdHex: accountB.accountIdHex)
         await notifications.drainApplicationBadgeUpdates()
 
         #expect(appState.accountUnreadStore.badgeCount(forAccountIdHex: accountB.accountIdHex) == nil)
+        #expect(appState.accountUnreadStore.badgeCount(forAccountIdHex: accountA.accountIdHex) == 2)
         #expect(appState.accountUnreadStore.applicationBadgeCount() == 2)
         #expect(badges.withLock { $0.last } == 2)
         await stopReadyRuntime(appState)
