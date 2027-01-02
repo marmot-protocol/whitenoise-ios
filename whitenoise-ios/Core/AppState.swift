@@ -2244,7 +2244,16 @@ final class AppState {
         if leasedClient == nil {
             startAccountAttentionIfNeeded()
             if attentionTask != nil {
-                if let latestAccountAttention { applyAccountAttention(latestAccountAttention) }
+                if let latestAccountAttention {
+                    applyAccountAttention(latestAccountAttention)
+                } else {
+                    // When an account exit cleared `latestAccountAttention` and
+                    // the attention stream has not emitted a fresh snapshot yet,
+                    // still prune departing accounts from the in-memory badge
+                    // projection so the icon drops their unread count promptly.
+                    accountUnreadStore.pruneToCurrentAccounts(accounts)
+                    await finishBadgeUpdate()
+                }
                 return
             }
         }

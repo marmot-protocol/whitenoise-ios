@@ -57,9 +57,10 @@ final class ConversationReadMarker {
     static let maximumFailedFlushAttempts = 5
 
     typealias MarkReadHandler = @MainActor (AppState, String, String, [String]) async throws -> [TimelineReadMarkResult]
+    typealias LeasedClientMarkReadHandler = @MainActor (AppState, MarmotClient?, String, String, [String]) async throws -> [TimelineReadMarkResult]
 
-    nonisolated static let defaultMarkRead: MarkReadHandler = { appState, accountRef, groupIdHex, messageIdHexes in
-        let client = try appState.currentMarmotClient()
+    nonisolated static let defaultMarkRead: LeasedClientMarkReadHandler = { appState, leasedClient, accountRef, groupIdHex, messageIdHexes in
+        let client = try leasedClient ?? appState.currentMarmotClient()
         return await client.markTimelineMessagesRead(
             accountRef: accountRef,
             groupIdHex: groupIdHex,
@@ -76,12 +77,12 @@ final class ConversationReadMarker {
     private let onChatListRowUpdated: ((ChatListRowFfi) -> Void)?
     private let onReadBoundaryChanged: (() -> Void)?
     private let sleep: @Sendable (Duration) async throws -> Void
-    private let markRead: MarkReadHandler
-    private let usesDefaultMarkRead: Bool
+    private let markRead: LeasedClientMarkReadHandler
 
     private var pendingWatermark: Watermark?
-    private var inFlightFlush: (taskID: UUID, watermark: Watermark)?
+    private var inFlightFlush: (taskID: UUID, watermark: Watermark, accountRef: String)?
     private var suspensionFlushID: UUID?
+    private var readFlushSequence: UInt64 = 0
     private var pendingAccountRef: String?
     private var flushedWatermark: Watermark?
     private var lastNotifiedReadBoundary: ReadBoundary = .none
@@ -129,7 +130,7 @@ final class ConversationReadMarker {
         onChatListRowUpdated: ((ChatListRowFfi) -> Void)?,
         onReadBoundaryChanged: (() -> Void)? = nil,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-        markRead: MarkReadHandler? = nil
+        markReadWithClient: LeasedClientMarkReadHandler? = nil
     ) {
         self.groupIdHex = groupIdHex
         self.appState = appState
@@ -137,9 +138,33 @@ final class ConversationReadMarker {
         self.onChatListRowUpdated = onChatListRowUpdated
         self.onReadBoundaryChanged = onReadBoundaryChanged
         self.sleep = sleep
-        self.markRead = markRead ?? ConversationReadMarker.defaultMarkRead
-        self.usesDefaultMarkRead = markRead == nil
+        self.markRead = markReadWithClient ?? ConversationReadMarker.defaultMarkRead
         appState?.registerReadMarker(self)
+    }
+
+    convenience init(
+        groupIdHex: String,
+        appState: AppState?,
+        orderKey: @escaping (String) -> TimelineHistoryOrderKey?,
+        onChatListRowUpdated: ((ChatListRowFfi) -> Void)?,
+        onReadBoundaryChanged: (() -> Void)? = nil,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        markRead: MarkReadHandler?
+    ) {
+        let handler: LeasedClientMarkReadHandler? = markRead.map { legacy in
+            { appState, _, accountRef, groupIdHex, messageIdHexes in
+                try await legacy(appState, accountRef, groupIdHex, messageIdHexes)
+            }
+        }
+        self.init(
+            groupIdHex: groupIdHex,
+            appState: appState,
+            orderKey: orderKey,
+            onChatListRowUpdated: onChatListRowUpdated,
+            onReadBoundaryChanged: onReadBoundaryChanged,
+            sleep: sleep,
+            markReadWithClient: handler
+        )
     }
 
     func advanceWatermark(to record: AppMessageRecordFfi, isDeleted: Bool) {
@@ -506,7 +531,8 @@ final class ConversationReadMarker {
         // stays queued for the next pass, while `inFlightFlush` acts as an
         // admission floor scoped to this `taskID`.
         pendingWatermark = nil
-        inFlightFlush = (taskID: taskID, watermark: watermark)
+        readFlushSequence &+= 1
+        inFlightFlush = (taskID: taskID, watermark: watermark, accountRef: accountRef)
         defer {
             if inFlightFlush?.taskID == taskID {
                 inFlightFlush = nil
@@ -519,7 +545,7 @@ final class ConversationReadMarker {
 
         var didMarkRead = false
         do {
-            let results = try await markRead(appState, accountRef, groupIdHex, [watermark.messageIdHex])
+            let results = try await markRead(appState, nil, accountRef, groupIdHex, [watermark.messageIdHex])
             guard readMarkTaskID == taskID,
                   !Task.isCancelled,
                   appState.runtimeGeneration == startedRuntimeGeneration
@@ -682,8 +708,8 @@ final class ConversationReadMarker {
 
         // Take over any coalescing or in-flight foreground read task so the
         // suspension flush executes once under the leased client.
-        if let interrupted = inFlightFlush?.watermark, let accountRef = pendingAccountRef {
-            preservePendingWatermarkForRetry(interrupted, accountRef: accountRef)
+        if let interrupted = inFlightFlush {
+            preservePendingWatermarkForRetry(interrupted.watermark, accountRef: interrupted.accountRef)
             inFlightFlush = nil
         }
         if let scheduled = readMarkTask {
@@ -704,12 +730,15 @@ final class ConversationReadMarker {
         let flushID = UUID()
         let startedRuntimeGeneration = appState.runtimeGeneration
         let savedMarkerGenerationBeforeAwait = unplacedSavedMarkerGeneration
+        let readStartedAt = Date()
         let arrivalGenerationBeforeRead = appState.notifications.messageNotificationArrivalGeneration(
             accountRef: accountRef,
             groupIdHex: groupIdHex
         )
         pendingWatermark = nil
-        inFlightFlush = (taskID: flushID, watermark: watermark)
+        readFlushSequence &+= 1
+        let startedFlushSequence = readFlushSequence
+        inFlightFlush = (taskID: flushID, watermark: watermark, accountRef: accountRef)
         suspensionFlushID = flushID
         defer {
             if suspensionFlushID == flushID {
@@ -725,19 +754,12 @@ final class ConversationReadMarker {
         defer { Self.performanceSignposter.endInterval("ConversationReadMarker.flushPendingReadMarksForSuspension", signpost) }
 
         do {
-            let results: [TimelineReadMarkResult]
-            if usesDefaultMarkRead {
-                results = await client.markTimelineMessagesRead(
-                    accountRef: accountRef,
-                    groupIdHex: groupIdHex,
-                    messageIdHexes: [watermark.messageIdHex]
-                )
-            } else {
-                results = try await markRead(appState, accountRef, groupIdHex, [watermark.messageIdHex])
-            }
+            let results = try await markRead(appState, client, accountRef, groupIdHex, [watermark.messageIdHex])
             lastFlushFailureCategory = results.compactMap(\.failureCategory).last
             let latestRow = results.compactMap(\.row).last
-            if let latestRow, appState.runtimeGeneration == startedRuntimeGeneration {
+            if let latestRow,
+               appState.runtimeGeneration == startedRuntimeGeneration,
+               readFlushSequence == startedFlushSequence {
                 onChatListRowUpdated?(latestRow)
             }
             if results.contains(where: \.succeeded) {
@@ -747,13 +769,15 @@ final class ConversationReadMarker {
                     savedMarkerGenerationBeforeAwait: savedMarkerGenerationBeforeAwait
                 )
                 failedFlushAttempts = 0
-                if pendingWatermark == nil {
+                if pendingWatermark == nil,
+                   inFlightFlush == nil || inFlightFlush?.taskID == flushID {
                     pendingAccountRef = nil
                 }
                 notifyReadBoundaryChangedIfNeeded()
                 let notifications = appState.notifications
                 let groupIdHex = groupIdHex
                 let messageIdHex = watermark.messageIdHex
+                let conversationStillHasUnread = latestRow?.hasUnread ?? true
                 let canReconcile: @MainActor () -> Bool = { [weak appState] in
                     guard let appState, !appState.blocksAccountWork else { return false }
                     let accountIdHex = appState.accounts.first(where: { $0.label == accountRef })?.accountIdHex
@@ -763,17 +787,19 @@ final class ConversationReadMarker {
                     return appState.runtimeGeneration == startedRuntimeGeneration
                 }
                 // Reconcile Notification Center asynchronously so a slow
-                // listing never delays terminal SQLCipher closure. Restrict
-                // deferred suspension cleanup to the confirmed read message so
-                // an aborted suspension or pre-rebuild foreground return cannot
-                // clear a newer unread notification for the same chat.
+                // listing never delays terminal SQLCipher closure. Carry the
+                // confirmed fully-read result (`latestRow?.hasUnread ?? true`)
+                // through guarded cleanup so earlier delivered notifications in
+                // a fully read chat clear while arrival-generation and
+                // reused-identifier guards protect any newer unread delivery.
                 Task { @MainActor in
                     guard canReconcile() else { return }
                     await notifications.reconcileDeliveredNotificationsAfterRead(
                         accountRef: accountRef,
                         groupIdHex: groupIdHex,
                         readMessageIdHexes: [messageIdHex],
-                        conversationStillHasUnread: true,
+                        conversationStillHasUnread: conversationStillHasUnread,
+                        deliveredAtOrBefore: readStartedAt,
                         expectedMessageArrivalGeneration: arrivalGenerationBeforeRead,
                         shouldRemoveDeliveredNotifications: canReconcile
                     )
@@ -820,7 +846,7 @@ final class ConversationReadMarker {
     func suspendPendingReadMarks() {
         defer { notifyReadBoundaryChangedIfNeeded() }
         if let inFlight = inFlightFlush, inFlight.taskID != suspensionFlushID {
-            preservePendingWatermarkForRetry(inFlight.watermark, accountRef: nil)
+            preservePendingWatermarkForRetry(inFlight.watermark, accountRef: inFlight.accountRef)
             inFlightFlush = nil
         }
         readMarkTask?.cancel()

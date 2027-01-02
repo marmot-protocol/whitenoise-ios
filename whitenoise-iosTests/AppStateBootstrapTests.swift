@@ -4199,7 +4199,20 @@ struct AppStateBootstrapTests {
                 await releaseAbortedListing.hold()
                 defer { abortedListingReturned.signal() }
                 let acctRef = accountRefBox.withLock { $0 }
+                let now = Date()
                 return [
+                    DeliveredNotificationDescriptor(
+                        identifier: "earlier-read-notif",
+                        route: LocalNotificationRoute(
+                            accountRef: acctRef,
+                            groupIdHex: groupId,
+                            notificationKey: "earlier-read-notif",
+                            messageIdHex: hex("a0")
+                        ),
+                        isMessageNotification: true,
+                        isActionFailure: false,
+                        deliveredDate: now.addingTimeInterval(-120)
+                    ),
                     DeliveredNotificationDescriptor(
                         identifier: "old-read-notif",
                         route: LocalNotificationRoute(
@@ -4209,7 +4222,8 @@ struct AppStateBootstrapTests {
                             messageIdHex: readMessageId
                         ),
                         isMessageNotification: true,
-                        isActionFailure: false
+                        isActionFailure: false,
+                        deliveredDate: now.addingTimeInterval(-60)
                     ),
                     DeliveredNotificationDescriptor(
                         identifier: "newer-unread-notif",
@@ -4220,7 +4234,8 @@ struct AppStateBootstrapTests {
                             messageIdHex: newerUnreadMessageId
                         ),
                         isMessageNotification: true,
-                        isActionFailure: false
+                        isActionFailure: false,
+                        deliveredDate: now.addingTimeInterval(60)
                     ),
                 ]
             },
@@ -4247,7 +4262,7 @@ struct AppStateBootstrapTests {
             orderKey: { $0 == readMessageId ? orderKey : nil },
             onChatListRowUpdated: nil,
             sleep: { try await sleeperA.sleep($0) },
-            markRead: { _, _, _, ids in
+            markReadWithClient: { _, _, _, _, ids in
                 ids.map { TimelineReadMarkResult(messageIdHex: $0, row: fullyReadRow, succeeded: true) }
             }
         )
@@ -4280,6 +4295,7 @@ struct AppStateBootstrapTests {
         // Newer unread notification must NEVER be removed even if generation stayed the same.
         #expect(!removedAborted.withLock { $0.contains("newer-unread-notif") })
         if appStateA.runtimeGeneration == genBeforeSuspend {
+            #expect(removedAborted.withLock { $0.contains("earlier-read-notif") })
             #expect(removedAborted.withLock { $0.contains("old-read-notif") })
         }
         await stopReadyRuntime(appStateA)
@@ -4297,7 +4313,20 @@ struct AppStateBootstrapTests {
                 await releasePreRebuildListing.hold()
                 defer { preRebuildListingReturned.signal() }
                 let acctRef = accountRefBoxB.withLock { $0 }
+                let now = Date()
                 return [
+                    DeliveredNotificationDescriptor(
+                        identifier: "earlier-read-b",
+                        route: LocalNotificationRoute(
+                            accountRef: acctRef,
+                            groupIdHex: groupId,
+                            notificationKey: "earlier-read-b",
+                            messageIdHex: hex("b0")
+                        ),
+                        isMessageNotification: true,
+                        isActionFailure: false,
+                        deliveredDate: now.addingTimeInterval(-120)
+                    ),
                     DeliveredNotificationDescriptor(
                         identifier: "old-read-b",
                         route: LocalNotificationRoute(
@@ -4307,7 +4336,8 @@ struct AppStateBootstrapTests {
                             messageIdHex: readMessageId
                         ),
                         isMessageNotification: true,
-                        isActionFailure: false
+                        isActionFailure: false,
+                        deliveredDate: now.addingTimeInterval(-60)
                     ),
                     DeliveredNotificationDescriptor(
                         identifier: "newer-unread-b",
@@ -4318,7 +4348,8 @@ struct AppStateBootstrapTests {
                             messageIdHex: newerUnreadMessageId
                         ),
                         isMessageNotification: true,
-                        isActionFailure: false
+                        isActionFailure: false,
+                        deliveredDate: now.addingTimeInterval(60)
                     ),
                 ]
             },
@@ -4336,7 +4367,7 @@ struct AppStateBootstrapTests {
             orderKey: { $0 == readMessageId ? orderKey : nil },
             onChatListRowUpdated: nil,
             sleep: { try await sleeperB.sleep($0) },
-            markRead: { _, _, _, ids in
+            markReadWithClient: { _, _, _, _, ids in
                 ids.map { TimelineReadMarkResult(messageIdHex: $0, row: fullyReadRow, succeeded: true) }
             }
         )
@@ -4351,6 +4382,7 @@ struct AppStateBootstrapTests {
         await Task.yield()
         await notificationsB.drainNotificationCenterMutations()
 
+        #expect(removedPreRebuild.withLock { $0.contains("earlier-read-b") })
         #expect(removedPreRebuild.withLock { $0.contains("old-read-b") })
         #expect(!removedPreRebuild.withLock { $0.contains("newer-unread-b") })
         await stopReadyRuntime(appStateB)
@@ -4487,11 +4519,14 @@ struct AppStateBootstrapTests {
     }
 
     @Test func suspensionReadFlushPreservesReusedNotificationIdentifierAdmittedDuringCleanup() async throws {
-        let groupId = String(repeating: "c", count: 64)
-        let readMessageId = String(repeating: "d", count: 64)
+        let groupId = hex("cc")
+        let earlierMessageId = hex("ca")
+        let readMessageId = hex("cd")
         let reusedKey = "reused-notif-key"
+        let earlierIdentifier = "wn.earlier-msg-1"
         let removedDelivered = Mutex<[String]>([])
         let scheduledIdentifier = Mutex<String?>(nil)
+        let receivedLeasedClient = Mutex<Bool>(false)
         let listingEntered = TestLatch()
         let releaseListing = TestLatch()
         defer { releaseListing.signal() }
@@ -4505,8 +4540,21 @@ struct AppStateBootstrapTests {
                 defer { listingReturned.signal() }
                 let acctRef = accountRefBox.withLock { $0 }
                 let identifier = scheduledIdentifier.withLock { $0 } ?? "wn.\(reusedKey)"
-                // Snapshot captured before the newer notification reused the same identifier.
+                // Snapshot captured before the newer notification reused `identifier`:
+                // contains both an earlier message from the same chat AND the watermark
+                // message whose identifier gets reused by the newer unread arrival.
                 return [
+                    DeliveredNotificationDescriptor(
+                        identifier: earlierIdentifier,
+                        route: LocalNotificationRoute(
+                            accountRef: acctRef,
+                            groupIdHex: groupId,
+                            notificationKey: "earlier-notif-key",
+                            messageIdHex: earlierMessageId
+                        ),
+                        isMessageNotification: true,
+                        isActionFailure: false
+                    ),
                     DeliveredNotificationDescriptor(
                         identifier: identifier,
                         route: LocalNotificationRoute(
@@ -4531,6 +4579,7 @@ struct AppStateBootstrapTests {
         let seeded = try await readyAppStateWithCreatedIdentities(notifications: notifications)
         let appState = seeded.appState
         let account = seeded.accounts[0]
+        let expectedClient = try #require(appState.client)
         accountRefBox.withLock { $0 = account.label }
         let fullyReadRow = chatListRow(groupIdHex: groupId, title: "Chat", unreadCount: 0, lastReadMessageIdHex: readMessageId)
         let sleeper = ControlledSleeper()
@@ -4547,21 +4596,19 @@ struct AppStateBootstrapTests {
             orderKey: { $0 == readMessageId ? orderKey : nil },
             onChatListRowUpdated: nil,
             sleep: { try await sleeper.sleep($0) },
-            markRead: { _, _, _, ids in
-                ids.map { TimelineReadMarkResult(messageIdHex: $0, row: fullyReadRow, succeeded: true) }
+            markReadWithClient: { _, leasedClient, _, _, ids in
+                if let leasedClient, leasedClient === expectedClient {
+                    receivedLeasedClient.withLock { $0 = true }
+                }
+                return ids.map { TimelineReadMarkResult(messageIdHex: $0, row: fullyReadRow, succeeded: true) }
             }
         )
-        let readRecord = AppMessageRecordFfi(
-            messageIdHex: readMessageId,
-            direction: "incoming",
+        let readRecord = message(
+            id: readMessageId,
             groupIdHex: groupId,
             sender: account.accountIdHex,
             plaintext: "old read",
-            contentTokens: MarkdownDocumentFfi(blocks: [], truncated: false),
-            kind: MessageSemantics.kindChat,
-            tags: [],
-            recordedAt: 700,
-            receivedAt: 700
+            recordedAt: 700
         )
         marker.advanceWatermark(to: readRecord, isDeleted: false)
         try await eventually { sleeper.sleepingCount == 1 }
@@ -4570,14 +4617,16 @@ struct AppStateBootstrapTests {
         let suspendTask = appState.startRuntimeSuspension()
         try await listingEntered.wait()
 
-        // While the listing is in flight, admit a newer foreground notification reusing the exact same identifier.
+        // While the listing is in flight, admit a newer foreground notification reusing the
+        // exact same identifier (even carrying the same message ID so removing the reused-ID
+        // ownership guard would mistakenly withdraw this newly admitted notification).
         let newerUpdate = notificationUpdate(
             notificationKey: reusedKey,
             conversationKey: groupId,
             accountRef: account.label,
             accountIdHex: account.accountIdHex,
             groupIdHex: groupId,
-            messageIdHex: String(repeating: "e", count: 64)
+            messageIdHex: readMessageId
         )
         await notifications.present(update: newerUpdate)
         let reusedIdentifier = try #require(scheduledIdentifier.withLock { $0 })
@@ -4587,7 +4636,11 @@ struct AppStateBootstrapTests {
         await suspendTask.value
         await notifications.drainNotificationCenterMutations()
 
-        // Deferred read cleanup must NOT remove the newer notification that reused the identifier.
+        // Suspension flush passed the leased client through the unified markRead dependency.
+        #expect(receivedLeasedClient.withLock { $0 })
+        // Newer foreground arrival downgraded conversation-wide wipe AND reused-ID guard protected
+        // the newly admitted notification even though it reused `reusedIdentifier` with `readMessageId`.
+        #expect(!removedDelivered.withLock { $0.contains(earlierIdentifier) })
         #expect(!removedDelivered.withLock { $0.contains(reusedIdentifier) })
         await stopReadyRuntime(appState)
     }
@@ -4619,7 +4672,7 @@ struct AppStateBootstrapTests {
             badgeDrainTimeout: .milliseconds(50),
             badgeDrainSleep: { _ in
                 guard armBadgeDrainSleep.withLock({ $0 }) else {
-                    await TestLatch().hold()
+                    try await parkUntilCancelled()
                     return
                 }
                 badgeSleepEntered.signal()
@@ -4663,73 +4716,180 @@ struct AppStateBootstrapTests {
     }
 
     @Test func suspendPendingReadMarksPreservesInterruptedForegroundWatermarkWhenSuspensionFlushIdDiffers() async throws {
-        let groupId = String(repeating: "f", count: 64)
-        let messageId = String(repeating: "1", count: 64)
-        let markReadEntered = TestLatch()
-        let releaseMarkRead = TestLatch()
-        defer { releaseMarkRead.signal() }
-        let attempts = Mutex(0)
+        let groupId = hex("ff")
+        let firstMessageId = hex("11")
+        let secondMessageId = hex("22")
+        let suspensionEntered = TestLatch()
+        let releaseSuspension = TestLatch()
+        defer { releaseSuspension.signal() }
+        let foregroundEntered = TestLatch()
+        let releaseForeground = TestLatch()
+        defer { releaseForeground.signal() }
+        let publishedRowLastRead = Mutex<[String?]>([])
+        let retryCommitted = Mutex(false)
         let sleeper = ControlledSleeper()
-        let orderKey = TimelineHistoryOrderKey(
-            sourceMessageIdHex: messageId,
+        let firstKey = TimelineHistoryOrderKey(
+            sourceMessageIdHex: firstMessageId,
             sourceEpoch: 1,
             kind: MessageSemantics.kindChat,
             timelineAt: 800,
-            messageIdHex: messageId
+            messageIdHex: firstMessageId
+        )
+        let secondKey = TimelineHistoryOrderKey(
+            sourceMessageIdHex: secondMessageId,
+            sourceEpoch: 1,
+            kind: MessageSemantics.kindChat,
+            timelineAt: 810,
+            messageIdHex: secondMessageId
         )
 
         let seeded = try await readyAppStateWithCreatedIdentities()
         let appState = seeded.appState
         let account = seeded.accounts[0]
+        let leasedClient = try #require(appState.client)
+        let callIndex = Mutex(0)
 
         let marker = ConversationReadMarker(
             groupIdHex: groupId,
             appState: appState,
-            orderKey: { $0 == messageId ? orderKey : nil },
-            onChatListRowUpdated: nil,
+            orderKey: { id in
+                switch id {
+                case firstMessageId: firstKey
+                case secondMessageId: secondKey
+                default: nil
+                }
+            },
+            onChatListRowUpdated: { row in
+                publishedRowLastRead.withLock { $0.append(row.lastReadMessageIdHex) }
+            },
             sleep: { try await sleeper.sleep($0) },
-            markRead: { _, _, _, ids in
-                let call = attempts.withLock { n -> Int in
+            markReadWithClient: { _, client, _, _, ids in
+                let idx = callIndex.withLock { n -> Int in
                     n += 1
                     return n
                 }
-                if call == 1 {
-                    markReadEntered.signal()
-                    await releaseMarkRead.hold()
+                if idx == 1 {
+                    // Suspension flush A (receives leased client) holds while foreground flush B starts.
+                    #expect(client === leasedClient)
+                    suspensionEntered.signal()
+                    await releaseSuspension.hold()
+                    let staleRow = chatListRow(groupIdHex: groupId, title: "Chat", unreadCount: 1, lastReadMessageIdHex: firstMessageId)
+                    return ids.map { TimelineReadMarkResult(messageIdHex: $0, row: staleRow, succeeded: true) }
+                }
+                if idx == 2 {
+                    // Foreground flush B runs in flight while suspension flush A is still awaiting.
+                    #expect(client == nil)
+                    foregroundEntered.signal()
+                    await releaseForeground.hold()
                     return ids.map { TimelineReadMarkResult(messageIdHex: $0, row: nil, succeeded: false) }
                 }
-                let row = chatListRow(groupIdHex: groupId, title: "Chat", unreadCount: 0, lastReadMessageIdHex: messageId)
-                return ids.map { TimelineReadMarkResult(messageIdHex: $0, row: row, succeeded: true) }
+                // Retry of watermark 2 after suspension flush A finished and second suspension interrupted B.
+                retryCommitted.withLock { $0 = true }
+                let finalRow = chatListRow(groupIdHex: groupId, title: "Chat", unreadCount: 0, lastReadMessageIdHex: secondMessageId)
+                return ids.map { TimelineReadMarkResult(messageIdHex: $0, row: finalRow, succeeded: true) }
             }
         )
-        let record = AppMessageRecordFfi(
-            messageIdHex: messageId,
-            direction: "incoming",
-            groupIdHex: groupId,
-            sender: account.accountIdHex,
-            plaintext: "in flight foreground read",
-            contentTokens: MarkdownDocumentFfi(blocks: [], truncated: false),
-            kind: MessageSemantics.kindChat,
-            tags: [],
-            recordedAt: 800,
-            receivedAt: 800
-        )
-        marker.advanceWatermark(to: record, isDeleted: false)
+
+        // 1. Park watermark 1 and start suspension flush A so `suspensionFlushID` is non-nil.
+        let firstRecord = message(id: firstMessageId, groupIdHex: groupId, sender: account.accountIdHex, plaintext: "m1", recordedAt: 800)
+        marker.advanceWatermark(to: firstRecord, isDeleted: false)
+        try await eventually { sleeper.sleepingCount == 1 }
+        let suspensionTask = Task { @MainActor in
+            await marker.flushPendingReadMarksForSuspension(using: leasedClient)
+        }
+        try await suspensionEntered.wait()
+
+        // 2. Foreground returns early while suspension flush A is still awaiting, and watermark 2 starts foreground flush B.
+        let secondRecord = message(id: secondMessageId, groupIdHex: groupId, sender: account.accountIdHex, plaintext: "m2", recordedAt: 810)
+        marker.advanceWatermark(to: secondRecord, isDeleted: false)
         try await eventually { sleeper.sleepingCount == 1 }
         sleeper.releaseAll()
-        try await markReadEntered.wait()
+        try await foregroundEntered.wait()
 
-        // Interrupt the in-flight foreground read via suspendPendingReadMarks().
+        // 3. Suspension flush A succeeds while foreground flush B is still in flight:
+        //    A must NOT publish its stale row (superseded by B) and must NOT clear `pendingAccountRef` for B.
+        releaseSuspension.signal()
+        let firstSucceeded = await suspensionTask.value
+        #expect(firstSucceeded)
+        #expect(publishedRowLastRead.withLock { $0 }.isEmpty)
+
+        // 4. A second suspension interrupts foreground flush B before it finishes.
+        //    Watermark 2 (and its accountRef) must stay parked for retry.
         marker.suspendPendingReadMarks()
-        releaseMarkRead.signal()
+        releaseForeground.signal()
         await Task.yield()
 
-        // Watermark must remain parked so resuming flushes it cleanly.
-        #expect(marker.highestReadWatermark?.messageIdHex == messageId)
+        #expect(marker.highestReadWatermark?.messageIdHex == secondMessageId)
         marker.flushIfNeeded()
         try await eventually { sleeper.sleepingCount == 1 }
         sleeper.releaseAll()
-        try await eventually { attempts.withLock { $0 } == 2 }
+        try await eventually { retryCommitted.withLock { $0 } }
+        #expect(publishedRowLastRead.withLock { $0 } == [secondMessageId])
+        await stopReadyRuntime(appState)
+    }
+
+    @Test func signOutRefreshWithHeldAttentionStreamPrunesDepartingProfileFromBadge() async throws {
+        let badges = Mutex<[Int]>([])
+        let notifications = AppNotifications.test(
+            applicationBadgeCountSetter: { count in badges.withLock { $0.append(count) } }
+        )
+        let seeded = try await readyAppStateWithCreatedIdentities(notifications: notifications)
+        let appState = seeded.appState
+        let accountA = seeded.accounts[0]
+        let accountB = AccountSummaryFfi(
+            label: "departing-profile",
+            accountIdHex: hex("bb"),
+            localSigning: true,
+            externalSigning: false,
+            signedOut: false,
+            running: true,
+            unlinked: false
+        )
+
+        // Wait for the live attention stream's initial snapshot to settle so it is now idle/held.
+        try await eventually {
+            appState.accountUnreadStore.applicationBadgeCount() == 0
+        }
+        await notifications.drainApplicationBadgeUpdates()
+
+        // Seed both profiles' known unread totals (2 + 5 = 7) while the attention stream stays active & held.
+        appState.accountStore.accounts = [accountA, accountB]
+        appState.applyAccountAttention(
+            AccountAttentionSnapshotFfi(
+                subscriptionGeneration: "held-stream",
+                sequence: 1,
+                accounts: [
+                    AccountAttentionEntryFfi(
+                        accountIdHex: accountA.accountIdHex,
+                        state: .ready(total: AccountAttentionTotalFfi(
+                            unreadCount: 2, unreadMentionCount: 0,
+                            unreadConversations: 1, attentionOnlyConversations: 0
+                        ))
+                    ),
+                    AccountAttentionEntryFfi(
+                        accountIdHex: accountB.accountIdHex,
+                        state: .ready(total: AccountAttentionTotalFfi(
+                            unreadCount: 5, unreadMentionCount: 0,
+                            unreadConversations: 1, attentionOnlyConversations: 0
+                        ))
+                    ),
+                ]
+            )
+        )
+        await notifications.drainApplicationBadgeUpdates()
+        #expect(badges.withLock { $0.last } == 7)
+
+        // Simulate sign-out clearing `latestAccountAttention` (via `drainUnreadSummaryRefresh`)
+        // followed by a successful `refreshAccounts()` while `attentionTask` is still active and
+        // has not emitted a post-sign-out snapshot yet: `refreshAccountUnreadSummaries()` must
+        // prune the departing profile and immediately drop the badge from 7 to 2.
+        await appState.drainUnreadSummaryRefresh()
+        try await appState.refreshAccounts()
+        await notifications.drainApplicationBadgeUpdates()
+
+        #expect(appState.accountUnreadStore.badgeCount(forAccountIdHex: accountB.accountIdHex) == nil)
+        #expect(appState.accountUnreadStore.applicationBadgeCount() == 2)
+        #expect(badges.withLock { $0.last } == 2)
         await stopReadyRuntime(appState)
     }
 
