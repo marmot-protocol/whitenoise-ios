@@ -27,7 +27,8 @@ final class AccountUnreadStore {
     }
 
     func applicationBadgeCount() -> Int? {
-        // An unavailable account with no prior total must not clear the system badge.
+        // An unavailable account with no prior in-memory trustworthy total
+        // must not invent zero and clear its unread messages from the system badge.
         guard unavailableAccountIds.allSatisfy({ byAccountId[$0] != nil }) else { return nil }
         return ApplicationBadgeCountProjection.count(for: byAccountId.values)
     }
@@ -50,16 +51,22 @@ final class AccountUnreadStore {
             return
         }
         var refreshed = AccountUnreadSummaryProjection.byAccountId(summaries, accounts: accounts)
-        let knownAccountIds = Set(accounts.filter { !$0.signedOut }.map(\.accountIdHex))
+        let knownAccountIds = Set(accounts.filter { !$0.signedOut && !$0.unlinked }.map(\.accountIdHex))
         var nextUnavailable = unavailableAccountIds
         for account in accounts {
             let accountIdHex = account.accountIdHex
+            guard knownAccountIds.contains(accountIdHex) else { continue }
             let hasNewerLiveUpdate = incrementalRevisionByAccountId[accountIdHex, default: 0]
                 > baseline[accountIdHex, default: 0]
             if hasNewerLiveUpdate {
                 refreshed[accountIdHex] = byAccountId[accountIdHex]
-            } else {
+            } else if refreshed[accountIdHex] != nil {
                 nextUnavailable.remove(accountIdHex)
+            } else {
+                // Signed-in account omitted by MDK's unread summary (unreadable):
+                // keep it unavailable and reuse its last known in-memory total instead of zero.
+                nextUnavailable.insert(accountIdHex)
+                refreshed[accountIdHex] = byAccountId[accountIdHex]
             }
         }
         nextUnavailable.formIntersection(knownAccountIds)
@@ -75,7 +82,7 @@ final class AccountUnreadStore {
     }
 
     func applyAttention(_ snapshot: AccountAttentionSnapshotFfi, accounts: [AccountSummaryFfi]) {
-        let known = Set(accounts.filter { !$0.signedOut }.map(\.accountIdHex))
+        let known = Set(accounts.filter { !$0.signedOut && !$0.unlinked }.map(\.accountIdHex))
         let included = Set(snapshot.accounts.map(\.accountIdHex)).intersection(known)
         var nextByAccountId = byAccountId.filter { included.contains($0.key) }
         var nextUnavailable = unavailableAccountIds.intersection(included)
@@ -106,9 +113,9 @@ final class AccountUnreadStore {
     }
 
     /// Patch one account's total from a live chat-list update; ignores ids that
-    /// aren't currently known accounts.
+    /// aren't currently known signed-in, linked accounts.
     func update(accountIdHex: String, chatListRows: [ChatListRowFfi], accounts: [AccountSummaryFfi]) {
-        guard accounts.contains(where: { $0.accountIdHex == accountIdHex }) else { return }
+        guard accounts.contains(where: { $0.accountIdHex == accountIdHex && !$0.signedOut && !$0.unlinked }) else { return }
         incrementalRevision &+= 1
         incrementalRevisionByAccountId[accountIdHex] = incrementalRevision
         let next = AccountUnreadSummaryProjection.summary(
@@ -118,17 +125,24 @@ final class AccountUnreadStore {
         if byAccountId[accountIdHex] != next {
             byAccountId[accountIdHex] = next
         }
+        unavailableAccountIds.remove(accountIdHex)
     }
 
-    /// Drop entries for accounts that no longer exist (used as the fallback when
-    /// a refresh fetch fails, so stale signed-out totals don't linger).
+    /// Fallback when an aggregate unread summary fetch fails: drops entries for
+    /// signed-out/unlinked accounts, preserves last-known in-memory totals for
+    /// eligible accounts, and marks any eligible account with no known total
+    /// unavailable so `applicationBadgeCount()` skips writing zero instead of
+    /// clearing the system badge.
     func pruneToCurrentAccounts(_ accounts: [AccountSummaryFfi]) {
-        let knownAccountIds = Set(accounts.filter { !$0.signedOut }.map(\.accountIdHex))
+        let knownAccountIds = Set(accounts.filter { !$0.signedOut && !$0.unlinked }.map(\.accountIdHex))
         let nextByAccountId = byAccountId.filter { knownAccountIds.contains($0.key) }
+        var nextUnavailable = unavailableAccountIds.intersection(knownAccountIds)
+        for accountIdHex in knownAccountIds where nextByAccountId[accountIdHex] == nil {
+            nextUnavailable.insert(accountIdHex)
+        }
         if byAccountId != nextByAccountId {
             byAccountId = nextByAccountId
         }
-        let nextUnavailable = unavailableAccountIds.intersection(knownAccountIds)
         if unavailableAccountIds != nextUnavailable {
             unavailableAccountIds = nextUnavailable
         }

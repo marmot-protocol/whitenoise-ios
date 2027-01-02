@@ -578,6 +578,157 @@ struct NotificationServiceProjectionTests {
         }
     }
 
+    @Test func applicationBadgeCountProjectionExcludesSignedOutAndUnlinkedAccounts() {
+        let accounts = [
+            AccountSummaryFfi(
+                label: "active",
+                accountIdHex: "active-id",
+                localSigning: true,
+                signedOut: false,
+                running: true
+            ),
+            AccountSummaryFfi(
+                label: "signed-out",
+                accountIdHex: "signed-out-id",
+                localSigning: true,
+                signedOut: true,
+                running: false
+            ),
+            AccountSummaryFfi(
+                label: "unlinked",
+                accountIdHex: "unlinked-id",
+                localSigning: true,
+                externalSigning: false,
+                signedOut: false,
+                running: false,
+                unlinked: true
+            ),
+        ]
+        let summaries = [
+            AccountUnreadFfi(
+                accountIdHex: "active-id",
+                unreadCount: 2,
+                unreadConversations: 1,
+                attentionOnlyConversations: 1,
+                hasUnread: true
+            ),
+            AccountUnreadFfi(
+                accountIdHex: "signed-out-id",
+                unreadCount: 7,
+                unreadConversations: 2,
+                attentionOnlyConversations: 0,
+                hasUnread: true
+            ),
+            AccountUnreadFfi(
+                accountIdHex: "unlinked-id",
+                unreadCount: 5,
+                unreadConversations: 1,
+                attentionOnlyConversations: 0,
+                hasUnread: true
+            ),
+        ]
+
+        #expect(ApplicationBadgeCountProjection.count(for: summaries, accounts: accounts) == 3)
+    }
+
+    @Test func notificationServiceStorageReaderExcludesSignedOutAccountFromNonzeroBadgeCount() async {
+        let active = AccountSummaryFfi(
+            label: "active",
+            accountIdHex: "active-id",
+            localSigning: true,
+            signedOut: false,
+            running: true
+        )
+        let signedOut = AccountSummaryFfi(
+            label: "signed-out",
+            accountIdHex: "signed-out-id",
+            localSigning: true,
+            signedOut: true,
+            running: false
+        )
+        let badgeCount = await NotificationServiceStorageReader.applicationBadgeCount(
+            readAccounts: { [active, signedOut] },
+            readSummaries: {
+                [
+                    AccountUnreadFfi(
+                        accountIdHex: active.accountIdHex,
+                        unreadCount: 2,
+                        unreadConversations: 1,
+                        attentionOnlyConversations: 1,
+                        hasUnread: true
+                    ),
+                    AccountUnreadFfi(
+                        accountIdHex: signedOut.accountIdHex,
+                        unreadCount: 9,
+                        unreadConversations: 2,
+                        attentionOnlyConversations: 0,
+                        hasUnread: true
+                    ),
+                ]
+            }
+        )
+
+        #expect(badgeCount == 3)
+    }
+
+    @Test func notificationServiceStorageReaderSkipsBadgeWhenEligibleProfileIsOmittedFromSummaries() async {
+        let activeA = AccountSummaryFfi(
+            label: "alice",
+            accountIdHex: "alice-id",
+            localSigning: true,
+            signedOut: false,
+            running: true
+        )
+        let activeB = AccountSummaryFfi(
+            label: "bob",
+            accountIdHex: "bob-id",
+            localSigning: true,
+            signedOut: false,
+            running: false
+        )
+        // Profile A has 0 unread, but eligible profile B is omitted (unreadable).
+        // Must return nil to preserve the existing system badge rather than writing 0.
+        let omittedBadgeCount = await NotificationServiceStorageReader.applicationBadgeCount(
+            readAccounts: { [activeA, activeB] },
+            readSummaries: {
+                [
+                    AccountUnreadFfi(
+                        accountIdHex: activeA.accountIdHex,
+                        unreadCount: 0,
+                        unreadConversations: 0,
+                        attentionOnlyConversations: 0,
+                        hasUnread: false
+                    ),
+                ]
+            }
+        )
+        #expect(omittedBadgeCount == nil)
+
+        // When summaries cover every eligible profile with 0 unread, returns 0 cleanly.
+        let completeZeroBadgeCount = await NotificationServiceStorageReader.applicationBadgeCount(
+            readAccounts: { [activeA, activeB] },
+            readSummaries: {
+                [
+                    AccountUnreadFfi(
+                        accountIdHex: activeA.accountIdHex,
+                        unreadCount: 0,
+                        unreadConversations: 0,
+                        attentionOnlyConversations: 0,
+                        hasUnread: false
+                    ),
+                    AccountUnreadFfi(
+                        accountIdHex: activeB.accountIdHex,
+                        unreadCount: 0,
+                        unreadConversations: 0,
+                        attentionOnlyConversations: 0,
+                        hasUnread: false
+                    ),
+                ]
+            }
+        )
+        #expect(completeZeroBadgeCount == 0)
+    }
+
     @Test func noDataCollectionKeepsGenericFallback() {
         let collection = BackgroundNotificationCollectionFfi(
             status: .noData,

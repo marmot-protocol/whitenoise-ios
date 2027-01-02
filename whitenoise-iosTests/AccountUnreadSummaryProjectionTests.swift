@@ -283,6 +283,49 @@ struct AccountUnreadSummaryProjectionTests {
         #expect(result["account-a-id"]?.unreadCount == 3)
     }
 
+    @MainActor
+    @Test func storeUpdateIgnoresSignedOutAndUnlinkedAccounts() {
+        let store = AccountUnreadStore()
+        let unlinked = AccountSummaryFfi(
+            label: "unlinked-account",
+            accountIdHex: "unlinked-account-id",
+            localSigning: true,
+            externalSigning: false,
+            signedOut: false,
+            running: true,
+            unlinked: true
+        )
+        let signedOut = AccountSummaryFfi(
+            label: "signed-out-account",
+            accountIdHex: "signed-out-account-id",
+            localSigning: true,
+            externalSigning: false,
+            signedOut: true,
+            running: false,
+            unlinked: false
+        )
+        let active = AccountSummaryFfi(
+            label: "active-account",
+            accountIdHex: "active-account-id",
+            localSigning: true,
+            externalSigning: false,
+            signedOut: false,
+            running: true,
+            unlinked: false
+        )
+        let accounts = [unlinked, signedOut, active]
+        let rows = [row(groupIdHex: "g1", archived: false, unreadCount: 4)]
+
+        store.update(accountIdHex: unlinked.accountIdHex, chatListRows: rows, accounts: accounts)
+        store.update(accountIdHex: signedOut.accountIdHex, chatListRows: rows, accounts: accounts)
+        store.update(accountIdHex: active.accountIdHex, chatListRows: rows, accounts: accounts)
+
+        #expect(store.summary(forAccountIdHex: unlinked.accountIdHex) == nil)
+        #expect(store.summary(forAccountIdHex: signedOut.accountIdHex) == nil)
+        #expect(store.badgeCount(forAccountIdHex: active.accountIdHex) == 4)
+        #expect(store.applicationBadgeCount() == 4)
+    }
+
     private func row(
         groupIdHex: String,
         archived: Bool,

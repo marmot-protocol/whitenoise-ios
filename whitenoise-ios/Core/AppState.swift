@@ -294,6 +294,17 @@ final class AppState {
     /// Per-account unread totals (account-switcher badges).
     @ObservationIgnored let accountUnreadStore = AccountUnreadStore()
 
+    private struct WeakReadMarker {
+        weak var value: ConversationReadMarker?
+    }
+
+    @ObservationIgnored private var activeReadMarkers: [ObjectIdentifier: WeakReadMarker] = [:]
+
+    func registerReadMarker(_ marker: ConversationReadMarker) {
+        activeReadMarkers = activeReadMarkers.filter { $0.value.value != nil }
+        activeReadMarkers[ObjectIdentifier(marker)] = WeakReadMarker(value: marker)
+    }
+
     /// Account/group-scoped composer drafts. Marmot owns encrypted persistence;
     /// this store keeps the shared in-memory summary and pending-write projection.
     @ObservationIgnored let conversationDraftStore: ConversationDraftStore
@@ -985,6 +996,7 @@ final class AppState {
             do {
                 let activationClient = try currentMarmotClient()
                 _ = try await activationClient.signInAccount(accountRef: accountRef)
+                await drainUnreadSummaryRefresh()
                 try await refreshAccounts()
             } catch {
                 recordSwitch(error is CancellationError ? .cancelled : .failure)
@@ -1131,6 +1143,7 @@ final class AppState {
     ) async -> [WipeFailureItem] {
         var localCleanupFailures: [WipeFailureItem] = []
         if let removedAccountIdHex { toastState.discardQueued(forAccount: removedAccountIdHex) }
+        latestAccountAttention = nil
         pendingInviteAvatarReveals.clear(account: removedRef)
         avatarManualReveals.clear(account: removedRef)
         if let removedAccountIdHex {
@@ -1846,24 +1859,47 @@ final class AppState {
     @discardableResult
     func startRuntimeSuspension() -> Task<Void, Never> {
         // Claim the live runtime before the lifecycle flips its foreground gate.
-        // Start the draft flush promptly before scheduling suspension; the
-        // suspension task waits for this mutation lease under a bounded timeout
-        // before closing SQLCipher so final composer keystrokes cannot race
-        // teardown without risking 0xdead10cc.
-        let draftLease = try? runtimeLifecycle.beginForegroundRuntimeMutation()
+        // Start the draft and pending-read flushes promptly before scheduling
+        // suspension; the suspension task waits for this mutation lease under a
+        // bounded timeout before closing SQLCipher so final composer keystrokes
+        // and viewed messages cannot race teardown without risking 0xdead10cc.
+        let flushLease = try? runtimeLifecycle.beginForegroundRuntimeMutation()
         let conversationDraftStore = conversationDraftStore
         let runtimeLifecycle = runtimeLifecycle
-        let draftFlushTask: Task<Void, Never>? = draftLease.map { lease in
-            Task { @MainActor in
+        let notifications = notifications
+        let preSuspensionFlushTask: Task<Void, Never>? = flushLease.map { lease in
+            Task { @MainActor [weak self] in
                 defer { runtimeLifecycle.endForegroundRuntimeMutation(lease) }
                 await conversationDraftStore.flush(using: lease.client)
+                if let self {
+                    await self.flushPendingReadMarkersForSuspension(using: lease.client)
+                }
             }
         }
         let runtimeSuspensionTask = runtimeLifecycle.startRuntimeSuspension()
         return Task { @MainActor in
-            await draftFlushTask?.value
+            await preSuspensionFlushTask?.value
             await runtimeSuspensionTask.value
+            // SQLCipher is closed once `runtimeSuspensionTask` settles, so draining
+            // any badge update scheduled by the suspension read flush keeps the
+            // UIKit background assertion alive until `setBadgeCount` lands without
+            // risking `0xdead10cc`.
+            await notifications.drainApplicationBadgeUpdates()
         }
+    }
+
+    @MainActor
+    private func flushPendingReadMarkersForSuspension(using client: MarmotClient) async {
+        activeReadMarkers = activeReadMarkers.filter { $0.value.value != nil }
+        let markers = activeReadMarkers.values.compactMap(\.value)
+        var flushedAnyRead = false
+        for marker in markers {
+            if await marker.flushPendingReadMarksForSuspension(using: client) {
+                flushedAnyRead = true
+            }
+        }
+        guard flushedAnyRead, !blocksAccountWork else { return }
+        await refreshAccountUnreadSummaries(using: client, awaitBadgeWrite: false)
     }
 
     /// Cancels the AppState-side foreground maintenance for the lifecycle
@@ -1951,6 +1987,7 @@ final class AppState {
     @MainActor
     func leaveUnlinkedAccount(accountIdHex: String) async {
         guard !blocksAccountWork else { return }
+        latestAccountAttention = nil
         do {
             try await refreshAccounts()
         } catch {
@@ -2064,7 +2101,7 @@ final class AppState {
     @ObservationIgnored private var attentionTask: Task<Void, Never>?
     @ObservationIgnored private var attentionTaskID: UUID?
     @ObservationIgnored private var attentionDrainInProgress = false
-    @ObservationIgnored private var latestAccountAttention: AccountAttentionSnapshotFfi?
+    @ObservationIgnored private(set) var latestAccountAttention: AccountAttentionSnapshotFfi?
 
     private func startAccountAttentionIfNeeded() {
         guard !attentionDrainInProgress, attentionTask == nil, canUseRuntimeForForegroundWork, let client else { return }
@@ -2130,7 +2167,7 @@ final class AppState {
         let previous = unreadSummaryRefreshTask
         unreadSummaryRefreshTask = Task { @MainActor [weak self] in
             await previous?.value
-            await self?.refreshAccountUnreadSummaries()
+            await self?.refreshAccountUnreadSummaries(awaitBadgeWrite: false)
         }
     }
 
@@ -2143,6 +2180,7 @@ final class AppState {
         let attention = attentionTask
         attentionTaskID = nil
         attentionTask = nil
+        latestAccountAttention = nil
         attention?.cancel()
         await attention?.value
         let task = unreadSummaryRefreshTask
@@ -2168,6 +2206,7 @@ final class AppState {
             }
         }
         let targetAccounts: [AccountSummaryFfi]
+        let usedColdLoadedAccounts: Bool
         if accounts.isEmpty {
             // Cold UI-less notification actions run on an ephemeral frozen
             // runtime without running durable bootstrap, so `accounts` is still
@@ -2185,8 +2224,10 @@ final class AppState {
                 return
             }
             targetAccounts = loadedAccounts
+            usedColdLoadedAccounts = true
         } else {
             targetAccounts = accounts
+            usedColdLoadedAccounts = false
         }
 #if DEBUG
         if let beforeUnreadSummaryRefreshForTesting {
@@ -2203,7 +2244,16 @@ final class AppState {
         if leasedClient == nil {
             startAccountAttentionIfNeeded()
             if attentionTask != nil {
-                if let latestAccountAttention { applyAccountAttention(latestAccountAttention) }
+                if let latestAccountAttention {
+                    applyAccountAttention(latestAccountAttention)
+                } else {
+                    // When an account exit cleared `latestAccountAttention` and
+                    // the attention stream has not emitted a fresh snapshot yet,
+                    // still prune departing accounts from the in-memory badge
+                    // projection so the icon drops their unread count promptly.
+                    accountUnreadStore.pruneToCurrentAccounts(accounts)
+                    await finishBadgeUpdate()
+                }
                 return
             }
         }
@@ -2213,16 +2263,21 @@ final class AppState {
         do {
             let summaries = try await summaryClient.accountUnreadSummaries()
             guard generation == unreadSummaryRefreshGeneration else { return }
+            if leasedClient != nil {
+                latestAccountAttention = nil
+            }
+            let commitAccounts = usedColdLoadedAccounts && accounts.isEmpty ? targetAccounts : accounts
             accountUnreadStore.refreshed(
                 from: summaries,
-                accounts: targetAccounts,
+                accounts: commitAccounts,
                 preservingUpdatesAfter: incrementalBaseline
             )
             await finishBadgeUpdate()
         } catch {
             guard generation == unreadSummaryRefreshGeneration else { return }
-            guard !accounts.isEmpty else { return }
-            accountUnreadStore.pruneToCurrentAccounts(accounts)
+            let commitAccounts = usedColdLoadedAccounts && accounts.isEmpty ? targetAccounts : accounts
+            guard !commitAccounts.isEmpty || !usedColdLoadedAccounts else { return }
+            accountUnreadStore.pruneToCurrentAccounts(commitAccounts)
             await finishBadgeUpdate()
         }
     }

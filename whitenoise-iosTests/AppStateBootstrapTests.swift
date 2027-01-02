@@ -3758,6 +3758,1436 @@ struct AppStateBootstrapTests {
         await stopReadyRuntime(appState)
     }
 
+    @Test func backgroundSuspensionFlushesPendingReadMarkerAndUpdatesBadgeBeforeClosingStorage() async throws {
+        let appliedBadgeCounts = Mutex<[Int]>([])
+        let holdZeroBadgeWrite = Mutex(false)
+        let zeroBadgeWriteEntered = TestLatch()
+        let releaseZeroBadgeWrite = TestLatch()
+        let badgeDrainSleeper = ControlledSleeper()
+        defer {
+            releaseZeroBadgeWrite.signal()
+            badgeDrainSleeper.releaseAll()
+        }
+        let notifications = AppNotifications.test(
+            requestAuthorizationHandler: { false },
+            authorizationStatusProvider: { .denied },
+            remoteNotificationRegistrar: {},
+            applicationBadgeCountSetter: { count in
+                let shouldHold = holdZeroBadgeWrite.withLock { armed -> Bool in
+                    guard armed, count == 0 else { return false }
+                    armed = false
+                    return true
+                }
+                if shouldHold {
+                    zeroBadgeWriteEntered.signal()
+                    await releaseZeroBadgeWrite.hold()
+                }
+                appliedBadgeCounts.withLock { $0.append(count) }
+            },
+            badgeDrainSleep: { duration in
+                try await badgeDrainSleeper.sleep(duration)
+            }
+        )
+        let seeded = try await readyAppStateWithCreatedIdentities(notifications: notifications)
+        let appState = seeded.appState
+        let liveClient = try #require(appState.client)
+        let marmot = liveClient.marmot
+        // Wait explicitly for the live attention stream's initial `0` snapshot to settle before
+        // seeding `3` or arming `holdZeroBadgeWrite`, so the initial snapshot cannot race in
+        // and overwrite `[3]` or consume the held `0` badge write early.
+        try await eventually {
+            appState.accountUnreadStore.summary(forAccountIdHex: seeded.accounts[0].accountIdHex) != nil
+        }
+        await notifications.drainApplicationBadgeUpdates()
+        appliedBadgeCounts.withLock { $0.removeAll() }
+
+        // Seed a real nonzero badge total before suspension so flushing the read
+        // exercises a genuine nonzero -> 0 badge transition.
+        appState.applyAccountAttention(AccountAttentionSnapshotFfi(
+            subscriptionGeneration: "seed",
+            sequence: 1,
+            accounts: [
+                AccountAttentionEntryFfi(
+                    accountIdHex: seeded.accounts[0].accountIdHex,
+                    state: .ready(total: AccountAttentionTotalFfi(
+                        unreadCount: 3,
+                        unreadMentionCount: 0,
+                        unreadConversations: 1,
+                        attentionOnlyConversations: 0
+                    ))
+                ),
+            ]
+        ))
+        await notifications.drainApplicationBadgeUpdates()
+        #expect(appliedBadgeCounts.withLock { $0 } == [3])
+        try await eventually { badgeDrainSleeper.sleepingCount == 0 }
+        let drainEntriesBeforeSuspension = badgeDrainSleeper.requestedDelays.count
+
+        let sleeper = ControlledSleeper()
+        let messageId = String(repeating: "a", count: 64)
+        let groupId = String(repeating: "b", count: 64)
+        let orderKey = TimelineHistoryOrderKey(
+            sourceMessageIdHex: messageId,
+            sourceEpoch: 1,
+            kind: MessageSemantics.kindChat,
+            timelineAt: 100,
+            messageIdHex: messageId
+        )
+        var storageWasOpenDuringFlush: Bool?
+        var flushedIds: [String] = []
+        let marker = ConversationReadMarker(
+            groupIdHex: groupId,
+            appState: appState,
+            orderKey: { $0 == messageId ? orderKey : nil },
+            onChatListRowUpdated: nil,
+            sleep: { try await sleeper.sleep($0) },
+            markRead: { _, _, _, ids in
+                storageWasOpenDuringFlush = !marmot.storageIsClosed()
+                flushedIds.append(contentsOf: ids)
+                return ids.map { TimelineReadMarkResult(messageIdHex: $0, row: nil, succeeded: true) }
+            }
+        )
+
+        let record = AppMessageRecordFfi(
+            messageIdHex: messageId,
+            direction: "incoming",
+            groupIdHex: groupId,
+            sender: seeded.accounts[0].accountIdHex,
+            plaintext: "unread message",
+            contentTokens: MarkdownDocumentFfi(blocks: [], truncated: false),
+            kind: MessageSemantics.kindChat,
+            tags: [],
+            recordedAt: 100,
+            receivedAt: 100
+        )
+        marker.advanceWatermark(to: record, isDeleted: false)
+        try await eventually { sleeper.sleepingCount == 1 }
+        #expect(flushedIds.isEmpty)
+
+        // Hold the `0` badge write during suspension to verify:
+        // 1. SQLCipher closes while the `0` badge write is still held, and
+        // 2. `startRuntimeSuspension()` enters `drainApplicationBadgeUpdates()`
+        //    after storage closes and stays pending until the `0` write completes.
+        holdZeroBadgeWrite.withLock { $0 = true }
+        var suspensionCompleted = false
+        let suspensionTask = Task { @MainActor in
+            await appState.startRuntimeSuspension().value
+            suspensionCompleted = true
+        }
+
+        try await zeroBadgeWriteEntered.wait()
+        try await eventually { marmot.storageIsClosed() }
+        try await eventually {
+            (badgeDrainSleeper.sleepingCount == 1
+                && badgeDrainSleeper.requestedDelays.count > drainEntriesBeforeSuspension)
+                || suspensionCompleted
+        }
+        #expect(badgeDrainSleeper.sleepingCount == 1)
+        #expect(badgeDrainSleeper.requestedDelays.count > drainEntriesBeforeSuspension)
+        #expect(!suspensionCompleted)
+        #expect(marmot.storageIsClosed())
+
+        releaseZeroBadgeWrite.signal()
+        await suspensionTask.value
+
+        #expect(suspensionCompleted)
+        #expect(badgeDrainSleeper.sleepingCount == 0)
+        #expect(flushedIds == [messageId])
+        #expect(storageWasOpenDuringFlush == true)
+        #expect(marmot.storageIsClosed())
+        #expect(appliedBadgeCounts.withLock { $0 } == [3, 0])
+        resetPersistedActiveAccountRef()
+    }
+
+    @Test func backgroundSuspensionClosesStorageOnSlowReadFlushAndRetriesOnForegroundResume() async throws {
+        let seeded = try await readyAppStateWithCreatedIdentities(
+            mutationDrainSleeper: AppStateTestResources.immediateRetry
+        )
+        let appState = seeded.appState
+        let liveClient = try #require(appState.client)
+        let marmot = liveClient.marmot
+        let sleeper = ControlledSleeper()
+        let markEntered = TestLatch()
+        let releaseFirstMark = TestLatch()
+        defer { releaseFirstMark.signal() }
+        var attempts = 0
+        var succeededAfterResume = false
+
+        let messageId = String(repeating: "c", count: 64)
+        let groupId = String(repeating: "d", count: 64)
+        let orderKey = TimelineHistoryOrderKey(
+            sourceMessageIdHex: messageId,
+            sourceEpoch: 1,
+            kind: MessageSemantics.kindChat,
+            timelineAt: 200,
+            messageIdHex: messageId
+        )
+        let marker = ConversationReadMarker(
+            groupIdHex: groupId,
+            appState: appState,
+            orderKey: { $0 == messageId ? orderKey : nil },
+            onChatListRowUpdated: nil,
+            sleep: { try await sleeper.sleep($0) },
+            markRead: { _, _, _, ids in
+                attempts += 1
+                if attempts == 1 {
+                    markEntered.signal()
+                    await releaseFirstMark.hold()
+                    return ids.map { TimelineReadMarkResult(messageIdHex: $0, row: nil, succeeded: false) }
+                }
+                succeededAfterResume = true
+                return ids.map { TimelineReadMarkResult(messageIdHex: $0, row: nil, succeeded: true) }
+            }
+        )
+
+        let record = AppMessageRecordFfi(
+            messageIdHex: messageId,
+            direction: "incoming",
+            groupIdHex: groupId,
+            sender: seeded.accounts[0].accountIdHex,
+            plaintext: "slow read",
+            contentTokens: MarkdownDocumentFfi(blocks: [], truncated: false),
+            kind: MessageSemantics.kindChat,
+            tags: [],
+            recordedAt: 200,
+            receivedAt: 200
+        )
+        marker.advanceWatermark(to: record, isDeleted: false)
+        try await eventually { sleeper.sleepingCount == 1 }
+
+        let suspension = appState.startRuntimeSuspension()
+        try await markEntered.wait()
+
+        // Bounded drain must still close SQLCipher even while markRead is stalled.
+        try await eventually {
+            marmot.storageIsClosed() && appState.client == nil
+        }
+
+        releaseFirstMark.signal()
+        await suspension.value
+        #expect(attempts == 1)
+
+        // Foreground resume retries the preserved pending watermark.
+        await appState.startForegroundActivation().value
+        marker.flushIfNeeded()
+        try await eventually { sleeper.sleepingCount == 1 }
+        sleeper.releaseAll()
+        try await eventually { succeededAfterResume }
+        #expect(attempts == 2)
+
+        await stopReadyRuntime(appState)
+    }
+
+    @Test func backgroundSuspensionSkipsPendingReadForNonActiveAccount() async throws {
+        let seeded = try await readyAppStateWithCreatedIdentities()
+        let appState = seeded.appState
+        let sleeper = ControlledSleeper()
+        let messageId = String(repeating: "e", count: 64)
+        let groupId = String(repeating: "f", count: 64)
+        let orderKey = TimelineHistoryOrderKey(
+            sourceMessageIdHex: messageId,
+            sourceEpoch: 1,
+            kind: MessageSemantics.kindChat,
+            timelineAt: 300,
+            messageIdHex: messageId
+        )
+        var flushedIds: [String] = []
+        let marker = ConversationReadMarker(
+            groupIdHex: groupId,
+            appState: appState,
+            orderKey: { $0 == messageId ? orderKey : nil },
+            onChatListRowUpdated: nil,
+            sleep: { try await sleeper.sleep($0) },
+            markRead: { _, _, _, ids in
+                flushedIds.append(contentsOf: ids)
+                return ids.map { TimelineReadMarkResult(messageIdHex: $0, row: nil, succeeded: true) }
+            }
+        )
+
+        let record = AppMessageRecordFfi(
+            messageIdHex: messageId,
+            direction: "incoming",
+            groupIdHex: groupId,
+            sender: seeded.accounts[0].accountIdHex,
+            plaintext: "other account",
+            contentTokens: MarkdownDocumentFfi(blocks: [], truncated: false),
+            kind: MessageSemantics.kindChat,
+            tags: [],
+            recordedAt: 300,
+            receivedAt: 300
+        )
+        marker.advanceWatermark(to: record, isDeleted: false)
+        try await eventually { sleeper.sleepingCount == 1 }
+
+        // Switch away to a different active profile before suspension.
+        appState.activeAccountRef = "other-profile"
+        await appState.startRuntimeSuspension().value
+        #expect(flushedIds.isEmpty)
+        resetPersistedActiveAccountRef()
+    }
+
+    @Test func failedSuspensionReadFlushAfterEarlyForegroundReturnReArmsRetryAutomatically() async throws {
+        let seeded = try await readyAppStateWithCreatedIdentities()
+        let appState = seeded.appState
+        let liveClient = try #require(appState.client)
+        let sleeper = ControlledSleeper()
+        let markEntered = TestLatch()
+        let releaseFirstMark = TestLatch()
+        defer { releaseFirstMark.signal() }
+        var attempts = 0
+        var succeededAfterResume = false
+
+        let messageId = String(repeating: "1", count: 64)
+        let groupId = String(repeating: "2", count: 64)
+        let orderKey = TimelineHistoryOrderKey(
+            sourceMessageIdHex: messageId,
+            sourceEpoch: 1,
+            kind: MessageSemantics.kindChat,
+            timelineAt: 400,
+            messageIdHex: messageId
+        )
+        let marker = ConversationReadMarker(
+            groupIdHex: groupId,
+            appState: appState,
+            orderKey: { $0 == messageId ? orderKey : nil },
+            onChatListRowUpdated: nil,
+            sleep: { try await sleeper.sleep($0) },
+            markRead: { _, _, _, ids in
+                attempts += 1
+                if attempts == 1 {
+                    markEntered.signal()
+                    await releaseFirstMark.hold()
+                    return ids.map { TimelineReadMarkResult(messageIdHex: $0, row: nil, succeeded: false) }
+                }
+                succeededAfterResume = true
+                return ids.map { TimelineReadMarkResult(messageIdHex: $0, row: nil, succeeded: true) }
+            }
+        )
+
+        let record = AppMessageRecordFfi(
+            messageIdHex: messageId,
+            direction: "incoming",
+            groupIdHex: groupId,
+            sender: seeded.accounts[0].accountIdHex,
+            plaintext: "early return",
+            contentTokens: MarkdownDocumentFfi(blocks: [], truncated: false),
+            kind: MessageSemantics.kindChat,
+            tags: [],
+            recordedAt: 400,
+            receivedAt: 400
+        )
+        marker.advanceWatermark(to: record, isDeleted: false)
+        try await eventually { sleeper.sleepingCount == 1 }
+
+        // Background and begin the suspension flush; pause it while in flight.
+        appState.setAppSceneActive(false)
+        #expect(!appState.canUseRuntimeForForegroundWork)
+        let flushTask = Task { @MainActor in
+            await marker.flushPendingReadMarksForSuspension(using: liveClient)
+        }
+        try await markEntered.wait()
+
+        // Return to the foreground BEFORE the failed suspension flush finishes,
+        // so any lifecycle `flushIfNeeded()` has already run while `pendingWatermark` is nil.
+        appState.setAppSceneActive(true)
+        #expect(appState.canUseRuntimeForForegroundWork)
+        marker.flushIfNeeded()
+        #expect(sleeper.sleepingCount == 0)
+
+        // Now fail the suspension flush: it must automatically re-arm without
+        // requiring another manual `flushIfNeeded()` call.
+        releaseFirstMark.signal()
+        let flushed = await flushTask.value
+        #expect(!flushed)
+        try await eventually { sleeper.sleepingCount == 1 }
+        sleeper.releaseAll()
+        try await eventually { succeededAfterResume }
+        #expect(attempts == 2)
+        _ = marker.readBoundary
+
+        await stopReadyRuntime(appState)
+    }
+
+    @Test func suspensionReadFlushDeferredNotificationCleanupSkipsRemovalAfterRuntimeResumes() async throws {
+        let listingEntered = TestLatch()
+        let releaseListing = TestLatch()
+        let listingReturned = TestLatch()
+        defer { releaseListing.signal() }
+        let removedDelivered = Mutex<[String]>([])
+        let groupId = String(repeating: "3", count: 64)
+        let messageId = String(repeating: "4", count: 64)
+        var targetAccountRef = ""
+
+        let notifications = AppNotifications.test(
+            requestAuthorizationHandler: { false },
+            authorizationStatusProvider: { .denied },
+            remoteNotificationRegistrar: {},
+            deliveredNotificationDescriptorsProvider: {
+                listingEntered.signal()
+                await releaseListing.hold()
+                defer { listingReturned.signal() }
+                return [
+                    DeliveredNotificationDescriptor(
+                        identifier: "newer-after-resume",
+                        route: LocalNotificationRoute(
+                            accountRef: targetAccountRef,
+                            groupIdHex: groupId,
+                            notificationKey: "newer-after-resume",
+                            messageIdHex: String(repeating: "5", count: 64)
+                        ),
+                        isMessageNotification: true,
+                        isActionFailure: false
+                    ),
+                ]
+            },
+            deliveredNotificationIdentifiersRemover: { ids in
+                removedDelivered.withLock { $0.append(contentsOf: ids) }
+            }
+        )
+        let seeded = try await readyAppStateWithCreatedIdentities(notifications: notifications)
+        let appState = seeded.appState
+        targetAccountRef = seeded.accounts[0].label
+
+        let sleeper = ControlledSleeper()
+        let orderKey = TimelineHistoryOrderKey(
+            sourceMessageIdHex: messageId,
+            sourceEpoch: 1,
+            kind: MessageSemantics.kindChat,
+            timelineAt: 500,
+            messageIdHex: messageId
+        )
+        let fullyReadRow = chatListRow(
+            groupIdHex: groupId,
+            title: "Chat",
+            unreadCount: 0,
+            lastReadMessageIdHex: messageId,
+            lastReadTimelineAt: 500,
+            conversationCreatedAt: 1,
+            activitySortAt: 500,
+            updatedAt: 500
+        )
+        let marker = ConversationReadMarker(
+            groupIdHex: groupId,
+            appState: appState,
+            orderKey: { $0 == messageId ? orderKey : nil },
+            onChatListRowUpdated: nil,
+            sleep: { try await sleeper.sleep($0) },
+            markRead: { _, _, _, ids in
+                ids.map { TimelineReadMarkResult(messageIdHex: $0, row: fullyReadRow, succeeded: true) }
+            }
+        )
+
+        let record = AppMessageRecordFfi(
+            messageIdHex: messageId,
+            direction: "incoming",
+            groupIdHex: groupId,
+            sender: seeded.accounts[0].accountIdHex,
+            plaintext: "read before suspend",
+            contentTokens: MarkdownDocumentFfi(blocks: [], truncated: false),
+            kind: MessageSemantics.kindChat,
+            tags: [],
+            recordedAt: 500,
+            receivedAt: 500
+        )
+        marker.advanceWatermark(to: record, isDeleted: false)
+        try await eventually { sleeper.sleepingCount == 1 }
+
+        await appState.startRuntimeSuspension().value
+        try await listingEntered.wait()
+
+        // Resume into a newer runtime generation before the stalled listing finishes.
+        await appState.startForegroundActivation().value
+        releaseListing.signal()
+        try await listingReturned.wait()
+        await Task.yield()
+        await notifications.drainNotificationCenterMutations()
+
+        #expect(removedDelivered.withLock { $0.isEmpty })
+        await stopReadyRuntime(appState)
+    }
+
+    @Test func suspensionReadFlushPreservesNewerUnreadNotificationOnAbortedSuspensionAndPreRebuildReturn() async throws {
+        let groupId = String(repeating: "7", count: 64)
+        let readMessageId = String(repeating: "8", count: 64)
+        let newerUnreadMessageId = String(repeating: "9", count: 64)
+
+        // Path A: Aborted suspension (quick foreground return keeps the same runtimeGeneration).
+        let removedAborted = Mutex<[String]>([])
+        let abortedListingEntered = TestLatch()
+        let releaseAbortedListing = TestLatch()
+        defer { releaseAbortedListing.signal() }
+        let abortedListingReturned = TestLatch()
+        let accountRefBox = Mutex("")
+        let notificationsA = AppNotifications.test(
+            deliveredNotificationDescriptorsProvider: {
+                abortedListingEntered.signal()
+                await releaseAbortedListing.hold()
+                defer { abortedListingReturned.signal() }
+                let acctRef = accountRefBox.withLock { $0 }
+                let now = Date()
+                return [
+                    DeliveredNotificationDescriptor(
+                        identifier: "earlier-read-notif",
+                        route: LocalNotificationRoute(
+                            accountRef: acctRef,
+                            groupIdHex: groupId,
+                            notificationKey: "earlier-read-notif",
+                            messageIdHex: hex("a0")
+                        ),
+                        isMessageNotification: true,
+                        isActionFailure: false,
+                        deliveredDate: now.addingTimeInterval(-120)
+                    ),
+                    DeliveredNotificationDescriptor(
+                        identifier: "old-read-notif",
+                        route: LocalNotificationRoute(
+                            accountRef: acctRef,
+                            groupIdHex: groupId,
+                            notificationKey: "old-read-notif",
+                            messageIdHex: readMessageId
+                        ),
+                        isMessageNotification: true,
+                        isActionFailure: false,
+                        deliveredDate: now.addingTimeInterval(-60)
+                    ),
+                    DeliveredNotificationDescriptor(
+                        identifier: "newer-unread-notif",
+                        route: LocalNotificationRoute(
+                            accountRef: acctRef,
+                            groupIdHex: groupId,
+                            notificationKey: "newer-unread-notif",
+                            messageIdHex: newerUnreadMessageId
+                        ),
+                        isMessageNotification: true,
+                        isActionFailure: false,
+                        deliveredDate: now.addingTimeInterval(60)
+                    ),
+                ]
+            },
+            deliveredNotificationIdentifiersRemover: { ids in
+                removedAborted.withLock { $0.append(contentsOf: ids) }
+            }
+        )
+        let seededA = try await readyAppStateWithCreatedIdentities(notifications: notificationsA)
+        let appStateA = seededA.appState
+        accountRefBox.withLock { $0 = seededA.accounts[0].label }
+        let genBeforeSuspend = appStateA.runtimeGeneration
+        let fullyReadRow = chatListRow(groupIdHex: groupId, title: "Chat", unreadCount: 0)
+        let sleeperA = ControlledSleeper()
+        let orderKey = TimelineHistoryOrderKey(
+            sourceMessageIdHex: readMessageId,
+            sourceEpoch: 1,
+            kind: MessageSemantics.kindChat,
+            timelineAt: 600,
+            messageIdHex: readMessageId
+        )
+        let markerA = ConversationReadMarker(
+            groupIdHex: groupId,
+            appState: appStateA,
+            orderKey: { $0 == readMessageId ? orderKey : nil },
+            onChatListRowUpdated: nil,
+            sleep: { try await sleeperA.sleep($0) },
+            markReadWithClient: { _, _, _, _, ids in
+                ids.map { TimelineReadMarkResult(messageIdHex: $0, row: fullyReadRow, succeeded: true) }
+            }
+        )
+        let readRecord = AppMessageRecordFfi(
+            messageIdHex: readMessageId,
+            direction: "incoming",
+            groupIdHex: groupId,
+            sender: seededA.accounts[0].accountIdHex,
+            plaintext: "old read",
+            contentTokens: MarkdownDocumentFfi(blocks: [], truncated: false),
+            kind: MessageSemantics.kindChat,
+            tags: [],
+            recordedAt: 600,
+            receivedAt: 600
+        )
+        markerA.advanceWatermark(to: readRecord, isDeleted: false)
+        try await eventually { sleeperA.sleepingCount == 1 }
+
+        // Start suspension, wait until the deferred cleanup listing enters, then immediately
+        // return to foreground so suspension aborts (or before rebuild increments generation).
+        let suspendTask = appStateA.startRuntimeSuspension()
+        try await abortedListingEntered.wait()
+        let resumeTask = appStateA.startForegroundActivation()
+        releaseAbortedListing.signal()
+        try await abortedListingReturned.wait()
+        await suspendTask.value
+        await resumeTask.value
+        await notificationsA.drainNotificationCenterMutations()
+
+        // Newer unread notification must NEVER be removed even if generation stayed the same.
+        #expect(!removedAborted.withLock { $0.contains("newer-unread-notif") })
+        if appStateA.runtimeGeneration == genBeforeSuspend {
+            #expect(removedAborted.withLock { $0.contains("earlier-read-notif") })
+            #expect(removedAborted.withLock { $0.contains("old-read-notif") })
+        }
+        await stopReadyRuntime(appStateA)
+
+        // Path B: Listing returns AFTER suspension closed storage, BEFORE rebuilt runtime is ready.
+        let removedPreRebuild = Mutex<[String]>([])
+        let preRebuildListingEntered = TestLatch()
+        let releasePreRebuildListing = TestLatch()
+        defer { releasePreRebuildListing.signal() }
+        let preRebuildListingReturned = TestLatch()
+        let accountRefBoxB = Mutex("")
+        let notificationsB = AppNotifications.test(
+            deliveredNotificationDescriptorsProvider: {
+                preRebuildListingEntered.signal()
+                await releasePreRebuildListing.hold()
+                defer { preRebuildListingReturned.signal() }
+                let acctRef = accountRefBoxB.withLock { $0 }
+                let now = Date()
+                return [
+                    DeliveredNotificationDescriptor(
+                        identifier: "earlier-read-b",
+                        route: LocalNotificationRoute(
+                            accountRef: acctRef,
+                            groupIdHex: groupId,
+                            notificationKey: "earlier-read-b",
+                            messageIdHex: hex("b0")
+                        ),
+                        isMessageNotification: true,
+                        isActionFailure: false,
+                        deliveredDate: now.addingTimeInterval(-120)
+                    ),
+                    DeliveredNotificationDescriptor(
+                        identifier: "old-read-b",
+                        route: LocalNotificationRoute(
+                            accountRef: acctRef,
+                            groupIdHex: groupId,
+                            notificationKey: "old-read-b",
+                            messageIdHex: readMessageId
+                        ),
+                        isMessageNotification: true,
+                        isActionFailure: false,
+                        deliveredDate: now.addingTimeInterval(-60)
+                    ),
+                    DeliveredNotificationDescriptor(
+                        identifier: "newer-unread-b",
+                        route: LocalNotificationRoute(
+                            accountRef: acctRef,
+                            groupIdHex: groupId,
+                            notificationKey: "newer-unread-b",
+                            messageIdHex: newerUnreadMessageId
+                        ),
+                        isMessageNotification: true,
+                        isActionFailure: false,
+                        deliveredDate: now.addingTimeInterval(60)
+                    ),
+                ]
+            },
+            deliveredNotificationIdentifiersRemover: { ids in
+                removedPreRebuild.withLock { $0.append(contentsOf: ids) }
+            }
+        )
+        let seededB = try await readyAppStateWithCreatedIdentities(notifications: notificationsB)
+        let appStateB = seededB.appState
+        accountRefBoxB.withLock { $0 = seededB.accounts[0].label }
+        let sleeperB = ControlledSleeper()
+        let markerB = ConversationReadMarker(
+            groupIdHex: groupId,
+            appState: appStateB,
+            orderKey: { $0 == readMessageId ? orderKey : nil },
+            onChatListRowUpdated: nil,
+            sleep: { try await sleeperB.sleep($0) },
+            markReadWithClient: { _, _, _, _, ids in
+                ids.map { TimelineReadMarkResult(messageIdHex: $0, row: fullyReadRow, succeeded: true) }
+            }
+        )
+        markerB.advanceWatermark(to: readRecord, isDeleted: false)
+        try await eventually { sleeperB.sleepingCount == 1 }
+
+        await appStateB.startRuntimeSuspension().value
+        try await preRebuildListingEntered.wait()
+        // Release listing BEFORE foreground rebuild runs (generation still matches startedRuntimeGeneration).
+        releasePreRebuildListing.signal()
+        try await preRebuildListingReturned.wait()
+        await Task.yield()
+        await notificationsB.drainNotificationCenterMutations()
+
+        #expect(removedPreRebuild.withLock { $0.contains("earlier-read-b") })
+        #expect(removedPreRebuild.withLock { $0.contains("old-read-b") })
+        #expect(!removedPreRebuild.withLock { $0.contains("newer-unread-b") })
+        await stopReadyRuntime(appStateB)
+    }
+
+    @Test func staleAttentionSnapshotDoesNotOverwriteNewerSuspensionReadOrSignOutSignIn() async throws {
+        let appliedBadgeCounts = Mutex<[Int]>([])
+        let notifications = AppNotifications.test(
+            applicationBadgeCountSetter: { count in
+                appliedBadgeCounts.withLock { $0.append(count) }
+            }
+        )
+        let seeded = try await readyAppStateWithCreatedIdentities(
+            notifications: notifications
+        )
+        let appState = seeded.appState
+        let account = seeded.accounts[0]
+
+        // Wait explicitly for the live attention stream's initial `.ready` snapshot to land and
+        // settle before seeding `2`, so the initial snapshot cannot race in and overwrite it.
+        try await eventually {
+            guard let snapshot = appState.latestAccountAttention,
+                  let entry = snapshot.accounts.first(where: { $0.accountIdHex == account.accountIdHex }),
+                  case .ready = entry.state else {
+                return false
+            }
+            return true
+        }
+        let initialGeneration = try #require(appState.latestAccountAttention?.subscriptionGeneration)
+        await notifications.drainApplicationBadgeUpdates()
+
+        // 1. Seed a higher attention snapshot (2), then drain attention as suspension does
+        //    and commit a lower leased-client unread read (0).
+        appState.applyAccountAttention(AccountAttentionSnapshotFfi(
+            subscriptionGeneration: "pre-suspend",
+            sequence: 1,
+            accounts: [
+                AccountAttentionEntryFfi(
+                    accountIdHex: account.accountIdHex,
+                    state: .ready(total: AccountAttentionTotalFfi(
+                        unreadCount: 2, unreadMentionCount: 0,
+                        unreadConversations: 1, attentionOnlyConversations: 0
+                    ))
+                ),
+            ]
+        ))
+        await notifications.drainApplicationBadgeUpdates()
+        #expect(appliedBadgeCounts.withLock { $0.last } == 2)
+
+        await appState.drainUnreadSummaryRefresh()
+        let liveClient = try #require(appState.client)
+        await appState.refreshAccountUnreadSummaries(using: liveClient, awaitBadgeWrite: true)
+        #expect(appliedBadgeCounts.withLock { $0.last } == 0)
+
+        // Foreground refresh before the new attention subscription emits must NOT replay
+        // the stale pre-suspension `2` snapshot or write `2` anywhere in the post-reset sequence.
+        appliedBadgeCounts.withLock { $0.removeAll() }
+        await appState.refreshAccountUnreadSummaries(awaitBadgeWrite: true)
+        await notifications.drainApplicationBadgeUpdates()
+        #expect(appState.accountUnreadSummary(forAccountIdHex: account.accountIdHex)?.unreadCount == 0)
+        let postSuspensionWrites = appliedBadgeCounts.withLock { $0 }
+        #expect(!postSuspensionWrites.contains(2))
+        #expect(postSuspensionWrites.allSatisfy { $0 == 0 })
+
+        // Wait explicitly for a fresh `.ready` snapshot from the restarted attention subscription
+        // (ignoring stale replays and `.unavailable` entries) before seeding pre-sign-out `2`.
+        try await eventually {
+            guard let snapshot = appState.latestAccountAttention,
+                  snapshot.subscriptionGeneration != "pre-suspend",
+                  snapshot.subscriptionGeneration != initialGeneration,
+                  let entry = snapshot.accounts.first(where: { $0.accountIdHex == account.accountIdHex }),
+                  case .ready = entry.state else {
+                return false
+            }
+            return true
+        }
+        await notifications.drainApplicationBadgeUpdates()
+        #expect(!appliedBadgeCounts.withLock { $0 }.contains(2))
+
+        // 2. Same guard across sign-out and subsequent sign-in: stale attention snapshot
+        //    cannot restore a pre-sign-out count when refreshing before the subscription emits.
+        appState.applyAccountAttention(AccountAttentionSnapshotFfi(
+            subscriptionGeneration: "pre-signout",
+            sequence: 2,
+            accounts: [
+                AccountAttentionEntryFfi(
+                    accountIdHex: account.accountIdHex,
+                    state: .ready(total: AccountAttentionTotalFfi(
+                        unreadCount: 2, unreadMentionCount: 0,
+                        unreadConversations: 1, attentionOnlyConversations: 0
+                    ))
+                ),
+            ]
+        ))
+        await notifications.drainApplicationBadgeUpdates()
+        #expect(appliedBadgeCounts.withLock { $0.last } == 2)
+
+        appliedBadgeCounts.withLock { $0.removeAll() }
+        let signedOut = await appState.signOut()
+        #expect(signedOut)
+        #expect(appState.activeAccountRef == nil)
+        await appState.activateAccount(account.label)
+        #expect(appState.activeAccountRef == account.label)
+        #expect(appState.accounts.first(where: { $0.accountIdHex == account.accountIdHex })?.signedOut == false)
+        await appState.refreshAccountUnreadSummaries(awaitBadgeWrite: true)
+        await notifications.drainApplicationBadgeUpdates()
+        #expect(appState.accountUnreadSummary(forAccountIdHex: account.accountIdHex)?.unreadCount != 2)
+        try await eventually {
+            appState.accountUnreadSummary(forAccountIdHex: account.accountIdHex)?.unreadCount == 0
+        }
+        await notifications.drainApplicationBadgeUpdates()
+        let postSignOutWrites = appliedBadgeCounts.withLock { $0 }
+        #expect(!postSignOutWrites.contains(2))
+        #expect(postSignOutWrites.last == 0)
+
+        await stopReadyRuntime(appState)
+    }
+
+    @Test func aggregateReadFailureBeforeFirstAttentionSkipsUnknownAndPreservesInMemoryBadge() async throws {
+        let account = AccountSummaryFfi(
+            label: "alice",
+            accountIdHex: String(repeating: "a", count: 64),
+            localSigning: true,
+            externalSigning: false,
+            signedOut: false,
+            running: true,
+            unlinked: false
+        )
+
+        try await withTestClient { closedClient in
+            try await closedClient.marmot.shutdownAndClose()
+
+            // Case A: Known in-memory total exists -> thrown aggregate read publishes 4 (not 0).
+            let badgesWithInMemory = Mutex<[Int]>([])
+            let notificationsA = AppNotifications.test(
+                applicationBadgeCountSetter: { count in badgesWithInMemory.withLock { $0.append(count) } }
+            )
+            let stateA = AppState.test(client: nil, notifications: notificationsA)
+            notificationsA.configure(appState: stateA)
+            stateA.setPhase(.ready)
+            stateA.accountStore.accounts = [account]
+            stateA.accountUnreadStore.applyAttention(
+                AccountAttentionSnapshotFfi(
+                    subscriptionGeneration: "seed",
+                    sequence: 1,
+                    accounts: [
+                        AccountAttentionEntryFfi(
+                            accountIdHex: account.accountIdHex,
+                            state: .ready(total: AccountAttentionTotalFfi(
+                                unreadCount: 4, unreadMentionCount: 0,
+                                unreadConversations: 1, attentionOnlyConversations: 0
+                            ))
+                        ),
+                    ]
+                ),
+                accounts: [account]
+            )
+            await stateA.refreshAccountUnreadSummaries(using: closedClient, awaitBadgeWrite: true)
+            await notificationsA.drainApplicationBadgeUpdates()
+            #expect(badgesWithInMemory.withLock { $0 } == [4])
+
+            // Case B: No known total -> thrown aggregate read skips writing 0.
+            let badgesWithoutTotal = Mutex<[Int]>([])
+            let notificationsB = AppNotifications.test(
+                applicationBadgeCountSetter: { count in badgesWithoutTotal.withLock { $0.append(count) } }
+            )
+            let stateB = AppState.test(client: nil, notifications: notificationsB)
+            notificationsB.configure(appState: stateB)
+            stateB.setPhase(.ready)
+            stateB.accountStore.accounts = [account]
+            await stateB.refreshAccountUnreadSummaries(using: closedClient, awaitBadgeWrite: true)
+            await notificationsB.drainApplicationBadgeUpdates()
+            #expect(badgesWithoutTotal.withLock { $0 }.isEmpty)
+        }
+    }
+
+    @Test func suspensionReadFlushPreservesReusedNotificationIdentifierAdmittedDuringCleanup() async throws {
+        let groupId = hex("cc")
+        let earlierMessageId = hex("ca")
+        let readMessageId = hex("cd")
+        let reusedKey = "reused-notif-key"
+        let earlierIdentifier = "wn.earlier-msg-1"
+        let removedDelivered = Mutex<[String]>([])
+        let scheduledIdentifier = Mutex<String?>(nil)
+        let receivedLeasedClient = Mutex<Bool>(false)
+        let listingEntered = TestLatch()
+        let releaseListing = TestLatch()
+        defer { releaseListing.signal() }
+        let listingReturned = TestLatch()
+        let accountRefBox = Mutex("")
+
+        let notifications = AppNotifications.test(
+            deliveredNotificationDescriptorsProvider: {
+                listingEntered.signal()
+                await releaseListing.hold()
+                defer { listingReturned.signal() }
+                let acctRef = accountRefBox.withLock { $0 }
+                let identifier = scheduledIdentifier.withLock { $0 } ?? "wn.\(reusedKey)"
+                // Snapshot captured before the newer notification reused `identifier`:
+                // contains both an earlier message from the same chat AND the watermark
+                // message whose identifier gets reused by the newer unread arrival.
+                return [
+                    DeliveredNotificationDescriptor(
+                        identifier: earlierIdentifier,
+                        route: LocalNotificationRoute(
+                            accountRef: acctRef,
+                            groupIdHex: groupId,
+                            notificationKey: "earlier-notif-key",
+                            messageIdHex: earlierMessageId
+                        ),
+                        isMessageNotification: true,
+                        isActionFailure: false
+                    ),
+                    DeliveredNotificationDescriptor(
+                        identifier: identifier,
+                        route: LocalNotificationRoute(
+                            accountRef: acctRef,
+                            groupIdHex: groupId,
+                            notificationKey: reusedKey,
+                            messageIdHex: readMessageId
+                        ),
+                        isMessageNotification: true,
+                        isActionFailure: false
+                    ),
+                ]
+            },
+            deliveredNotificationIdentifiersRemover: { ids in
+                removedDelivered.withLock { $0.append(contentsOf: ids) }
+            },
+            notificationRequestScheduler: { request in
+                scheduledIdentifier.withLock { $0 = request.identifier }
+            }
+        )
+
+        let seeded = try await readyAppStateWithCreatedIdentities(notifications: notifications)
+        let appState = seeded.appState
+        let account = seeded.accounts[0]
+        let expectedClient = try #require(appState.client)
+        accountRefBox.withLock { $0 = account.label }
+        let fullyReadRow = chatListRow(groupIdHex: groupId, title: "Chat", unreadCount: 0, lastReadMessageIdHex: readMessageId)
+        let sleeper = ControlledSleeper()
+        let orderKey = TimelineHistoryOrderKey(
+            sourceMessageIdHex: readMessageId,
+            sourceEpoch: 1,
+            kind: MessageSemantics.kindChat,
+            timelineAt: 700,
+            messageIdHex: readMessageId
+        )
+        let marker = ConversationReadMarker(
+            groupIdHex: groupId,
+            appState: appState,
+            orderKey: { $0 == readMessageId ? orderKey : nil },
+            onChatListRowUpdated: nil,
+            sleep: { try await sleeper.sleep($0) },
+            markReadWithClient: { _, leasedClient, _, _, ids in
+                if let leasedClient, leasedClient === expectedClient {
+                    receivedLeasedClient.withLock { $0 = true }
+                }
+                return ids.map { TimelineReadMarkResult(messageIdHex: $0, row: fullyReadRow, succeeded: true) }
+            }
+        )
+        let readRecord = message(
+            id: readMessageId,
+            groupIdHex: groupId,
+            sender: account.accountIdHex,
+            plaintext: "old read",
+            recordedAt: 700
+        )
+        marker.advanceWatermark(to: readRecord, isDeleted: false)
+        try await eventually { sleeper.sleepingCount == 1 }
+
+        // Start suspension; wait for the deferred delivered-notification listing to enter.
+        let suspendTask = appState.startRuntimeSuspension()
+        try await listingEntered.wait()
+
+        // While the listing is in flight, admit a newer foreground notification reusing the
+        // exact same identifier (even carrying the same message ID so removing the reused-ID
+        // ownership guard would mistakenly withdraw this newly admitted notification).
+        let newerUpdate = notificationUpdate(
+            notificationKey: reusedKey,
+            conversationKey: groupId,
+            accountRef: account.label,
+            accountIdHex: account.accountIdHex,
+            groupIdHex: groupId,
+            messageIdHex: readMessageId
+        )
+        await notifications.present(update: newerUpdate)
+        let reusedIdentifier = try #require(scheduledIdentifier.withLock { $0 })
+
+        releaseListing.signal()
+        try await listingReturned.wait()
+        await suspendTask.value
+        await notifications.drainNotificationCenterMutations()
+
+        // Suspension flush passed the leased client through the unified markRead dependency.
+        #expect(receivedLeasedClient.withLock { $0 })
+        // Newer foreground arrival downgraded conversation-wide wipe AND reused-ID guard protected
+        // the newly admitted notification even though it reused `reusedIdentifier` with `readMessageId`.
+        #expect(!removedDelivered.withLock { $0.contains(earlierIdentifier) })
+        #expect(!removedDelivered.withLock { $0.contains(reusedIdentifier) })
+        await stopReadyRuntime(appState)
+    }
+
+    @Test func backgroundSuspensionBoundsStalledBadgeWriteWhilePreservingQueueOrder() async throws {
+        let appliedBadgeCounts = Mutex<[Int]>([])
+        let stallNextBadgeWrite = Mutex(false)
+        let armBadgeDrainSleep = Mutex(false)
+        let badgeEntered = TestLatch()
+        let releaseStalledBadge = TestLatch()
+        defer { releaseStalledBadge.signal() }
+        let badgeSleepEntered = TestLatch()
+        let releaseBadgeSleep = TestLatch()
+        defer { releaseBadgeSleep.signal() }
+
+        let notifications = AppNotifications.test(
+            applicationBadgeCountSetter: { count in
+                let shouldStall = stallNextBadgeWrite.withLock { armed -> Bool in
+                    guard armed else { return false }
+                    armed = false
+                    return true
+                }
+                if shouldStall {
+                    badgeEntered.signal()
+                    await releaseStalledBadge.hold()
+                }
+                appliedBadgeCounts.withLock { $0.append(count) }
+            },
+            badgeDrainTimeout: .milliseconds(50),
+            badgeDrainSleep: { _ in
+                guard armBadgeDrainSleep.withLock({ $0 }) else {
+                    try await parkUntilCancelled()
+                    return
+                }
+                badgeSleepEntered.signal()
+                await releaseBadgeSleep.hold()
+            }
+        )
+
+        let seeded = try await readyAppStateWithCreatedIdentities(notifications: notifications)
+        let appState = seeded.appState
+        await appState.drainUnreadSummaryRefresh()
+        await notifications.drainApplicationBadgeUpdates()
+        appliedBadgeCounts.withLock { $0.removeAll() }
+        let marmot = try #require(appState.client?.marmot)
+
+        // Queue a stalled badge write before suspension begins.
+        stallNextBadgeWrite.withLock { $0 = true }
+        notifications.scheduleApplicationBadgeCount(4)
+        try await badgeEntered.wait()
+
+        // Start suspension: SQLCipher closes and suspension enters the bounded badge drain.
+        armBadgeDrainSleep.withLock { $0 = true }
+        let suspensionTask = appState.startRuntimeSuspension()
+        try await badgeSleepEntered.wait()
+
+        // Verify SQLCipher storage is already closed before the bounded badge drain even expires.
+        #expect(marmot.storageIsClosed())
+        #expect(appState.client == nil)
+
+        // Expire the bounded drain timer while the badge write is still stalled -> suspension finishes promptly.
+        releaseBadgeSleep.signal()
+        await suspensionTask.value
+
+        // Queue a newer badge write while the first is still stalled, then release the first:
+        // serialized queue order is preserved (4 lands before 0).
+        notifications.scheduleApplicationBadgeCount(0)
+        releaseStalledBadge.signal()
+        try await eventually {
+            appliedBadgeCounts.withLock { $0 } == [4, 0]
+        }
+        await stopReadyRuntime(appState)
+    }
+
+    @Test func suspendPendingReadMarksPreservesInterruptedForegroundWatermarkWhenSuspensionFlushIdDiffers() async throws {
+        let groupId = hex("ff")
+        let firstMessageId = hex("11")
+        let secondMessageId = hex("22")
+        let suspensionEntered = TestLatch()
+        let releaseSuspension = TestLatch()
+        defer { releaseSuspension.signal() }
+        let foregroundEntered = TestLatch()
+        let releaseForeground = TestLatch()
+        defer { releaseForeground.signal() }
+        let publishedRowLastRead = Mutex<[String?]>([])
+        let retryCommitted = Mutex(false)
+        let sleeper = ControlledSleeper()
+        let firstKey = TimelineHistoryOrderKey(
+            sourceMessageIdHex: firstMessageId,
+            sourceEpoch: 1,
+            kind: MessageSemantics.kindChat,
+            timelineAt: 800,
+            messageIdHex: firstMessageId
+        )
+        let secondKey = TimelineHistoryOrderKey(
+            sourceMessageIdHex: secondMessageId,
+            sourceEpoch: 1,
+            kind: MessageSemantics.kindChat,
+            timelineAt: 810,
+            messageIdHex: secondMessageId
+        )
+
+        let seeded = try await readyAppStateWithCreatedIdentities()
+        let appState = seeded.appState
+        let account = seeded.accounts[0]
+        let leasedClient = try #require(appState.client)
+        let callIndex = Mutex(0)
+
+        let marker = ConversationReadMarker(
+            groupIdHex: groupId,
+            appState: appState,
+            orderKey: { id in
+                switch id {
+                case firstMessageId: firstKey
+                case secondMessageId: secondKey
+                default: nil
+                }
+            },
+            onChatListRowUpdated: { row in
+                publishedRowLastRead.withLock { $0.append(row.lastReadMessageIdHex) }
+            },
+            sleep: { try await sleeper.sleep($0) },
+            markReadWithClient: { _, client, _, _, ids in
+                let idx = callIndex.withLock { n -> Int in
+                    n += 1
+                    return n
+                }
+                if idx == 1 {
+                    // Suspension flush A (receives leased client) holds while foreground flush B starts.
+                    #expect(client === leasedClient)
+                    suspensionEntered.signal()
+                    await releaseSuspension.hold()
+                    let staleRow = chatListRow(groupIdHex: groupId, title: "Chat", unreadCount: 1, lastReadMessageIdHex: firstMessageId)
+                    return ids.map { TimelineReadMarkResult(messageIdHex: $0, row: staleRow, succeeded: true) }
+                }
+                if idx == 2 {
+                    // Foreground flush B runs in flight while suspension flush A is still awaiting.
+                    #expect(client == nil)
+                    foregroundEntered.signal()
+                    await releaseForeground.hold()
+                    return ids.map { TimelineReadMarkResult(messageIdHex: $0, row: nil, succeeded: false) }
+                }
+                // Retry of watermark 2 after suspension flush A finished and second suspension interrupted B.
+                retryCommitted.withLock { $0 = true }
+                let finalRow = chatListRow(groupIdHex: groupId, title: "Chat", unreadCount: 0, lastReadMessageIdHex: secondMessageId)
+                return ids.map { TimelineReadMarkResult(messageIdHex: $0, row: finalRow, succeeded: true) }
+            }
+        )
+
+        // 1. Park watermark 1 and start suspension flush A so `suspensionFlushID` is non-nil.
+        let firstRecord = message(id: firstMessageId, groupIdHex: groupId, sender: account.accountIdHex, plaintext: "m1", recordedAt: 800)
+        marker.advanceWatermark(to: firstRecord, isDeleted: false)
+        try await eventually { sleeper.sleepingCount == 1 }
+        let suspensionTask = Task { @MainActor in
+            await marker.flushPendingReadMarksForSuspension(using: leasedClient)
+        }
+        try await suspensionEntered.wait()
+
+        // 2. Foreground returns early while suspension flush A is still awaiting, and watermark 2 starts foreground flush B.
+        let secondRecord = message(id: secondMessageId, groupIdHex: groupId, sender: account.accountIdHex, plaintext: "m2", recordedAt: 810)
+        marker.advanceWatermark(to: secondRecord, isDeleted: false)
+        try await eventually { sleeper.sleepingCount == 1 }
+        sleeper.releaseAll()
+        try await foregroundEntered.wait()
+
+        // 3. A second suspension interrupts foreground flush B while suspension flush A is still awaiting
+        //    (`suspensionFlushID` is still non-nil for A, while `inFlightFlush` belongs to B).
+        //    Watermark 2 (and its accountRef) must be preserved for retry immediately.
+        marker.suspendPendingReadMarks()
+        #expect(marker.highestReadWatermark?.messageIdHex == secondMessageId)
+
+        // 4. Suspension flush A succeeds while foreground flush B finishes its interrupted call:
+        //    A must NOT publish its stale row (superseded by B) and must NOT clear `pendingAccountRef`
+        //    for watermark 2.
+        releaseSuspension.signal()
+        let firstSucceeded = await suspensionTask.value
+        #expect(firstSucceeded)
+        #expect(publishedRowLastRead.withLock { $0 }.isEmpty)
+
+        releaseForeground.signal()
+        await Task.yield()
+
+        #expect(marker.highestReadWatermark?.messageIdHex == secondMessageId)
+        marker.flushIfNeeded()
+        try await eventually { sleeper.sleepingCount == 1 }
+        sleeper.releaseAll()
+        try await eventually { retryCommitted.withLock { $0 } }
+        #expect(publishedRowLastRead.withLock { $0 } == [secondMessageId])
+        await stopReadyRuntime(appState)
+    }
+
+    @Test func signOutRefreshWithHeldAttentionStreamPrunesDepartingProfileFromBadge() async throws {
+        let badges = Mutex<[Int]>([])
+        let notifications = AppNotifications.test(
+            applicationBadgeCountSetter: { count in badges.withLock { $0.append(count) } }
+        )
+        let seeded = try await readyAppStateWithCreatedIdentities(notifications: notifications)
+        let appState = seeded.appState
+        let accountA = seeded.accounts[0]
+        let accountB = AccountSummaryFfi(
+            label: "departing-profile",
+            accountIdHex: hex("bb"),
+            localSigning: true,
+            externalSigning: false,
+            signedOut: false,
+            running: true,
+            unlinked: false
+        )
+
+        // Wait explicitly for the live attention stream's real initial snapshot for accountA
+        // (`summary(forAccountIdHex:)` stays `nil` until the first snapshot actually lands,
+        // whereas `applicationBadgeCount()` already reports 0 on an empty store).
+        try await eventually {
+            appState.accountUnreadStore.summary(forAccountIdHex: accountA.accountIdHex) != nil
+        }
+        await notifications.drainApplicationBadgeUpdates()
+
+        // Seed both profiles' known unread totals (2 + 5 = 7) while the same live attention stream
+        // stays parked on `nextCancellable()`.
+        appState.accountStore.accounts = [accountA, accountB]
+        appState.applyAccountAttention(
+            AccountAttentionSnapshotFfi(
+                subscriptionGeneration: "held-stream",
+                sequence: 1,
+                accounts: [
+                    AccountAttentionEntryFfi(
+                        accountIdHex: accountA.accountIdHex,
+                        state: .ready(total: AccountAttentionTotalFfi(
+                            unreadCount: 2, unreadMentionCount: 0,
+                            unreadConversations: 1, attentionOnlyConversations: 0
+                        ))
+                    ),
+                    AccountAttentionEntryFfi(
+                        accountIdHex: accountB.accountIdHex,
+                        state: .ready(total: AccountAttentionTotalFfi(
+                            unreadCount: 5, unreadMentionCount: 0,
+                            unreadConversations: 1, attentionOnlyConversations: 0
+                        ))
+                    ),
+                ]
+            )
+        )
+        await notifications.drainApplicationBadgeUpdates()
+        #expect(badges.withLock { $0.last } == 7)
+
+        // Drive real account-exit refresh (`leaveUnlinkedAccount`) without stopping or replacing the
+        // held `attentionTask`: `leaveUnlinkedAccount` clears `latestAccountAttention` and runs
+        // `refreshAccounts()`, which refreshes `accounts` to `[accountA]` while the same attention
+        // stream remains held. `refreshAccountUnreadSummaries()` must prune `accountB` and drop the
+        // badge directly from 7 to 2.
+        await appState.leaveUnlinkedAccount(accountIdHex: accountB.accountIdHex)
+        await notifications.drainApplicationBadgeUpdates()
+
+        #expect(appState.accountUnreadStore.badgeCount(forAccountIdHex: accountB.accountIdHex) == nil)
+        #expect(appState.accountUnreadStore.badgeCount(forAccountIdHex: accountA.accountIdHex) == 2)
+        #expect(appState.accountUnreadStore.applicationBadgeCount() == 2)
+        #expect(badges.withLock { $0.last } == 2)
+        await stopReadyRuntime(appState)
+    }
+
+    @Test func concurrentSuspensionAndForegroundFlushesPreserveNewerOffWindowMarkerInBothOrders() async throws {
+        let seeded = try await readyAppStateWithCreatedIdentities()
+        let appState = seeded.appState
+        let account = seeded.accounts[0]
+        let leasedClient = try #require(appState.client)
+
+        let groupId = hex("b9")
+        let firstMessageId = hex("c1")
+        let secondMessageId = hex("c2")
+        let offWindowFromA = hex("e1")
+        let offWindowFromB = hex("e2")
+        let firstKey = TimelineHistoryOrderKey(
+            sourceMessageIdHex: firstMessageId, sourceEpoch: 1,
+            kind: MessageSemantics.kindChat, timelineAt: 900, messageIdHex: firstMessageId
+        )
+        let secondKey = TimelineHistoryOrderKey(
+            sourceMessageIdHex: secondMessageId, sourceEpoch: 1,
+            kind: MessageSemantics.kindChat, timelineAt: 910, messageIdHex: secondMessageId
+        )
+
+        func runOrder(finishNewerFirst: Bool) async throws -> String? {
+            let sleeper = ControlledSleeper()
+            let suspensionEntered = TestLatch()
+            let releaseSuspension = TestLatch()
+            let foregroundEntered = TestLatch()
+            let releaseForeground = TestLatch()
+            defer {
+                releaseSuspension.signal()
+                releaseForeground.signal()
+            }
+            let callIndex = Mutex(0)
+
+            let marker = ConversationReadMarker(
+                groupIdHex: groupId,
+                appState: appState,
+                orderKey: { id in
+                    switch id {
+                    case firstMessageId: firstKey
+                    case secondMessageId: secondKey
+                    default: nil
+                    }
+                },
+                onChatListRowUpdated: nil,
+                sleep: { try await sleeper.sleep($0) },
+                markReadWithClient: { _, _, _, _, ids in
+                    let idx = callIndex.withLock { n -> Int in
+                        n += 1
+                        return n
+                    }
+                    if idx == 1 {
+                        suspensionEntered.signal()
+                        await releaseSuspension.hold()
+                        let rowA = chatListRow(
+                            groupIdHex: groupId, title: "Chat", unreadCount: 2,
+                            lastReadMessageIdHex: offWindowFromA
+                        )
+                        return ids.map { TimelineReadMarkResult(messageIdHex: $0, row: rowA, succeeded: true) }
+                    }
+                    foregroundEntered.signal()
+                    await releaseForeground.hold()
+                    let rowB = chatListRow(
+                        groupIdHex: groupId, title: "Chat", unreadCount: 1,
+                        lastReadMessageIdHex: offWindowFromB
+                    )
+                    return ids.map { TimelineReadMarkResult(messageIdHex: $0, row: rowB, succeeded: true) }
+                }
+            )
+
+            // Start older suspension flush A, then newer foreground flush B while A is in flight.
+            marker.advanceWatermark(
+                to: message(id: firstMessageId, groupIdHex: groupId, sender: account.accountIdHex, plaintext: "m1", recordedAt: 900),
+                isDeleted: false
+            )
+            try await eventually { sleeper.sleepingCount == 1 }
+            let suspensionTask = Task { @MainActor in
+                await marker.flushPendingReadMarksForSuspension(using: leasedClient)
+            }
+            try await suspensionEntered.wait()
+
+            marker.advanceWatermark(
+                to: message(id: secondMessageId, groupIdHex: groupId, sender: account.accountIdHex, plaintext: "m2", recordedAt: 910),
+                isDeleted: false
+            )
+            try await eventually { sleeper.sleepingCount == 1 }
+            sleeper.releaseAll()
+            try await foregroundEntered.wait()
+
+            if finishNewerFirst {
+                // Newer foreground flush B finishes first and sets off-window marker B;
+                // older suspension flush A finishing afterward must NOT overwrite or clear it.
+                releaseForeground.signal()
+                try await eventually { marker.readBoundary.unplacedSavedMarker?.messageIdHex == offWindowFromB }
+                releaseSuspension.signal()
+                #expect(await suspensionTask.value)
+            } else {
+                // Older suspension flush A finishes first and sets off-window marker A;
+                // newer foreground flush B finishing afterward advances it to B.
+                releaseSuspension.signal()
+                #expect(await suspensionTask.value)
+                #expect(marker.readBoundary.unplacedSavedMarker?.messageIdHex == offWindowFromA)
+                releaseForeground.signal()
+                try await eventually { marker.readBoundary.unplacedSavedMarker?.messageIdHex == offWindowFromB }
+            }
+            return marker.readBoundary.unplacedSavedMarker?.messageIdHex
+        }
+
+        #expect(try await runOrder(finishNewerFirst: true) == offWindowFromB)
+        #expect(try await runOrder(finishNewerFirst: false) == offWindowFromB)
+        await stopReadyRuntime(appState)
+    }
+
+    @Test func stalledBadgeSetterInScheduledRefreshDoesNotBlockRuntimeSuspension() async throws {
+        let holdNextBadgeWrite = Mutex(false)
+        let badgeWriteEntered = TestLatch()
+        let releaseBadgeWrite = TestLatch()
+        defer { releaseBadgeWrite.signal() }
+        let notifications = AppNotifications.test(
+            applicationBadgeCountSetter: { _ in
+                let shouldHold = holdNextBadgeWrite.withLock { armed -> Bool in
+                    guard armed else { return false }
+                    armed = false
+                    return true
+                }
+                if shouldHold {
+                    badgeWriteEntered.signal()
+                    await releaseBadgeWrite.hold()
+                }
+            },
+            badgeDrainTimeout: .milliseconds(60),
+            badgeDrainSleep: { _ in }
+        )
+        let seeded = try await readyAppStateWithCreatedIdentities(notifications: notifications)
+        let appState = seeded.appState
+        let account = seeded.accounts[0]
+
+        try await eventually {
+            appState.accountUnreadStore.summary(forAccountIdHex: account.accountIdHex) != nil
+        }
+        await notifications.drainApplicationBadgeUpdates()
+
+        // Clear latestAccountAttention without cancelling attentionTask via a departing-profile exit,
+        // then stall the badge setter and fire `scheduleAccountUnreadSummaryRefresh()`.
+        await appState.leaveUnlinkedAccount(accountIdHex: hex("ff"))
+        await notifications.drainApplicationBadgeUpdates()
+
+        holdNextBadgeWrite.withLock { $0 = true }
+        appState.scheduleAccountUnreadSummaryRefresh()
+        try await badgeWriteEntered.wait()
+
+        // Runtime suspension must still close storage and complete within the bounded badge-drain timeout
+        // instead of hanging forever inside `drainUnreadSummaryRefresh()`.
+        await appState.startRuntimeSuspension().value
+        #expect(appState.runtimeSuspendedForBackground)
+        #expect(appState.client == nil)
+        releaseBadgeWrite.signal()
+        await notifications.drainApplicationBadgeUpdates()
+        await stopReadyRuntime(appState)
+    }
+
+    @Test func failedSuspensionUnreadSummaryRefreshDoesNotMarkRemovedProfileUnavailable() async throws {
+        let accountA = AccountSummaryFfi(
+            label: "alice",
+            accountIdHex: String(repeating: "a", count: 64),
+            localSigning: true,
+            externalSigning: false,
+            signedOut: false,
+            running: true,
+            unlinked: false
+        )
+        let accountB = AccountSummaryFfi(
+            label: "bob",
+            accountIdHex: String(repeating: "b", count: 64),
+            localSigning: true,
+            externalSigning: false,
+            signedOut: false,
+            running: true,
+            unlinked: false
+        )
+
+        try await withTestClient { closedClient in
+            try await closedClient.marmot.shutdownAndClose()
+
+            let badges = Mutex<[Int]>([])
+            let notifications = AppNotifications.test(
+                applicationBadgeCountSetter: { count in badges.withLock { $0.append(count) } }
+            )
+            let state = AppState.test(client: nil, notifications: notifications)
+            notifications.configure(appState: state)
+            state.setPhase(.ready)
+            state.accountStore.accounts = [accountA, accountB]
+            state.accountUnreadStore.applyAttention(
+                AccountAttentionSnapshotFfi(
+                    subscriptionGeneration: "seed",
+                    sequence: 1,
+                    accounts: [
+                        AccountAttentionEntryFfi(
+                            accountIdHex: accountA.accountIdHex,
+                            state: .ready(total: AccountAttentionTotalFfi(
+                                unreadCount: 2, unreadMentionCount: 0,
+                                unreadConversations: 1, attentionOnlyConversations: 0
+                            ))
+                        ),
+                    ]
+                ),
+                accounts: [accountA]
+            )
+
+            // Simulate profile B being signed out / removed while the unread summary read is in flight.
+            state.beforeUnreadSummaryRefreshForTesting = {
+                state.accountStore.accounts = [accountA]
+            }
+            await state.refreshAccountUnreadSummaries(using: closedClient, awaitBadgeWrite: true)
+            await notifications.drainApplicationBadgeUpdates()
+
+            // Profile B was removed, so it must NOT be marked unavailable or suppress A's known badge of 2.
+            #expect(!state.accountUnreadStore.unavailableAccountIds.contains(accountB.accountIdHex))
+            #expect(state.accountUnreadStore.applicationBadgeCount() == 2)
+            #expect(badges.withLock { $0.last } == 2)
+        }
+    }
+
     @Test func suspensionClosesStorageBeforeForegroundMutationLeaseDrains() async throws {
         let seeded = try await readyAppStateWithCreatedIdentities()
         let appState = seeded.appState

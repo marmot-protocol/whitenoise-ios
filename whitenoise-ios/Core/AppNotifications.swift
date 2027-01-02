@@ -24,6 +24,8 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     private let authorizationStatusProvider: (() async -> UNAuthorizationStatus)?
     private let remoteNotificationRegistrar: (() -> Void)?
     private let applicationBadgeCountSetter: ((Int) async throws -> Void)?
+    private let badgeDrainTimeout: Duration
+    private let badgeDrainSleep: @Sendable (Duration) async throws -> Void
     private let pendingNotificationDescriptorsProvider:
         (() async -> [DeliveredNotificationDescriptor])?
     private let deliveredNotificationDescriptorsProvider:
@@ -86,6 +88,8 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         authorizationStatusProvider: (() async -> UNAuthorizationStatus)? = nil,
         remoteNotificationRegistrar: (() -> Void)? = nil,
         applicationBadgeCountSetter: ((Int) async throws -> Void)? = nil,
+        badgeDrainTimeout: Duration = .seconds(2),
+        badgeDrainSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         pendingNotificationDescriptorsProvider:
             (() async -> [DeliveredNotificationDescriptor])? = nil,
         deliveredNotificationDescriptorsProvider:
@@ -114,6 +118,8 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         self.authorizationStatusProvider = authorizationStatusProvider
         self.remoteNotificationRegistrar = remoteNotificationRegistrar
         self.applicationBadgeCountSetter = applicationBadgeCountSetter
+        self.badgeDrainTimeout = badgeDrainTimeout
+        self.badgeDrainSleep = badgeDrainSleep
         self.pendingNotificationDescriptorsProvider = pendingNotificationDescriptorsProvider
         self.deliveredNotificationDescriptorsProvider = deliveredNotificationDescriptorsProvider
         self.localNotificationsEnabledProvider = localNotificationsEnabledProvider
@@ -425,8 +431,37 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         await scheduleApplicationBadgeCount(count).value
     }
 
-    func drainApplicationBadgeUpdates() async {
-        await applicationBadgeUpdateTask?.value
+    /// Waits up to `timeout` for the latest serialized badge write to land
+    /// without cancelling the underlying badge queue, so a stalled system
+    /// `setBadgeCount` call cannot hold the UIKit background assertion open
+    /// indefinitely while future badge writes remain ordered.
+    func drainApplicationBadgeUpdates(timeout: Duration? = nil) async {
+        guard let task = applicationBadgeUpdateTask else { return }
+        let limit = timeout ?? badgeDrainTimeout
+        let sleep = badgeDrainSleep
+        let resumed = Mutex(false)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            @Sendable func finishOnce() {
+                let shouldResume = resumed.withLock { alreadyResumed -> Bool in
+                    guard !alreadyResumed else { return false }
+                    alreadyResumed = true
+                    return true
+                }
+                if shouldResume {
+                    continuation.resume()
+                }
+            }
+
+            let timeoutTask = Task {
+                try? await sleep(limit)
+                finishOnce()
+            }
+            Task {
+                await task.value
+                timeoutTask.cancel()
+                finishOnce()
+            }
+        }
     }
 
     @discardableResult
