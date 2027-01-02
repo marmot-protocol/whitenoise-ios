@@ -471,6 +471,8 @@ final class AppState {
     let appLock = AppLockController()
     /// Tracks profile reads by account and publishes a generation for bulk consumers.
     @ObservationIgnored let profileStore = ProfileStore()
+    @ObservationIgnored let nostrPublicEventStore: NostrPublicEventStore
+    @ObservationIgnored let nostrReaderImageCache: NostrReaderImageCache
     @ObservationIgnored private var recentDirectChatPeers = RecentDirectChatPeerStore()
     @ObservationIgnored private var recentCreatedChatRows = RecentCreatedChatRowStore()
     /// True only while `signOut()` is tearing down the departing account. Set
@@ -638,6 +640,8 @@ final class AppState {
         client: MarmotClient?,
         notifications: AppNotifications,
         attachmentPolicyBridge: AttachmentPolicyBridge? = nil,
+        nostrPublicEventStore: NostrPublicEventStore? = nil,
+        nostrReaderImageCache: NostrReaderImageCache = .shared,
         conversationDraftStore: ConversationDraftStore? = nil,
         signUpDraftStore: SignUpDraftStore? = nil,
         accountDefaults: UserDefaults = .standard,
@@ -699,6 +703,8 @@ final class AppState {
             hostPerformanceRecorder: hostPerformanceRecorder
         )
         self.accountStore = AccountStore(defaults: accountDefaults)
+        self.nostrPublicEventStore = nostrPublicEventStore ?? NostrPublicEventStore()
+        self.nostrReaderImageCache = nostrReaderImageCache
         self.notifications = notifications
         self.signUpDraftStore = signUpDraftStore ?? SignUpDraftStore()
         self.conversationDraftStore = conversationDraftStore ?? ConversationDraftStore()
@@ -727,7 +733,12 @@ final class AppState {
             ?? Self.defaultReactions
         self.customizedQuickReactions = QuickReactionPreferences.load(from: preferenceDefaults)
         self.profileStore.appState = self
-        self.accountStore.activeAccountDidChange = { [weak self] in self?.stickerAssets.clear() }
+        self.accountStore.activeAccountDidChange = { [weak self] in
+            guard let self else { return }
+            self.stickerAssets.clear()
+            self.nostrPublicEventStore.clearAll()
+            self.nostrReaderImageCache.clearAll()
+        }
         self.runtimeLifecycle.configure(appState: self)
         self.conversationDraftStore.configure(persistence: self)
         self.appReviewDemo.configure(appState: self, defaults: accountDefaults)
@@ -1118,6 +1129,27 @@ final class AppState {
         return true
     }
 
+    /// Clears cached Nostr public-event cards and reader images for a removed
+    /// profile (or globally when the active route leaves the current account).
+    @MainActor
+    func clearNostrPublicEventCaches(
+        forRemovedProfile removedRef: String,
+        accountIdHex removedAccountIdHex: String?,
+        routesAway: Bool
+    ) {
+        if routesAway {
+            nostrPublicEventStore.clearAll()
+            nostrReaderImageCache.clearAll()
+        } else {
+            if let removedAccountIdHex, !removedAccountIdHex.isEmpty {
+                nostrPublicEventStore.cancelAndClear(forAccountScope: removedAccountIdHex)
+                nostrReaderImageCache.clear(forAccountScope: removedAccountIdHex)
+            }
+            nostrPublicEventStore.cancelAndClear(forAccountScope: removedRef)
+            nostrReaderImageCache.clear(forAccountScope: removedRef)
+        }
+    }
+
     /// App-state cleanup shared by normal sign-out and destructive wipe. A
     /// normal sign-out keeps account-scoped local state and leaves a signed-out
     /// row available for reactivation; a wipe removes its drafts/projections
@@ -1171,6 +1203,11 @@ final class AppState {
                 ))
             }
             let clearedPreviews = await LinkPreviewLoader.eraseCaches()
+            clearNostrPublicEventCaches(
+                forRemovedProfile: removedRef,
+                accountIdHex: removedAccountIdHex,
+                routesAway: routesAway
+            )
             let clearedDecryptedMedia = await MessageMediaCache.purgeAllDecryptedMedia()
             await RemoteAvatarImageLoader.clearCachesAndDrain()
             await GroupAvatarImageLoader.clearCachesAndDrain()
@@ -1220,6 +1257,8 @@ final class AppState {
             // entries.
             cancelProfileFetchQueue()
             profileStore.clearForSignOut()
+            nostrPublicEventStore.clearAll()
+            nostrReaderImageCache.clearAll()
             stopNotificationSubscription()
             retentionSweeper.cancelWithoutAwaiting()
             phase = .onboarding
@@ -1490,6 +1529,8 @@ final class AppState {
             guard await LinkPreviewLoader.eraseCaches() else {
                 throw ForegroundRuntimeMutationError.runtimeUnavailable
             }
+            nostrPublicEventStore.clearAll()
+            nostrReaderImageCache.clearAll()
             let stored = try await erasingClient.listAccounts()
             for account in stored {
                 _ = try? await erasingClient.marmot.clearPushRegistration(accountRef: account.label)
@@ -1938,7 +1979,7 @@ final class AppState {
     /// of the profile that was signed in again since.
     @MainActor
     private func requireUnlinked(_ accountRef: String, using client: MarmotClient) async throws -> AccountSummaryFfi {
-        guard let account = try await client.listAccounts()
+        guard let account = try await accountRefreshReads.listAccounts(client)
             .first(where: { $0.label == accountRef || $0.accountIdHex == accountRef }),
             account.unlinked else { throw ProfileNotUnlinkedError() }
         return account

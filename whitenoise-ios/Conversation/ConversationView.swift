@@ -805,6 +805,7 @@ struct ConversationView: View {
         let messageID: String
     }
     @State private var longMessageTarget: LongMessageTarget?
+    @State private var presentedNostrEvent: NostrPresentedEvent?
     @State private var oversizedSearchResultID: String?
     @State private var messageInfoTarget: ActionsTarget?
     @State private var reactionDetailsTarget: ReactionDetailsTarget?
@@ -1173,6 +1174,7 @@ struct ConversationView: View {
                     showDetails = false
                     senderProfileTarget = nil
                     longMessageTarget = nil
+                    presentedNostrEvent = nil
                 }
             }
             .navigationDestination(item: $senderProfileTarget) { target in
@@ -1217,6 +1219,9 @@ struct ConversationView: View {
                 speech.reset()
                 configureVoicePlayback()
             }
+            .onChange(of: nostrReaderPresentationScope) {
+                presentedNostrEvent = nil
+            }
             .onChange(of: currentVoicePlaybackScope, initial: true) { _, _ in
                 configureVoicePlayback()
             }
@@ -1231,6 +1236,14 @@ struct ConversationView: View {
                             }
                         }
                 }
+                .appAppearance()
+            }
+            .sheet(item: $presentedNostrEvent) { event in
+                NostrEventReaderView(
+                    reference: event.reference,
+                    card: event.card,
+                    accountScope: event.accountScope
+                )
                 .appAppearance()
             }
             .environment(\.mediaOpenIntent, mediaOpenIntent)
@@ -3179,6 +3192,9 @@ struct ConversationView: View {
             onSenderAvatarTap: isSelectingMessages || viewModel.search.isActive
                 ? nil
                 : { senderProfileTarget = SenderProfileTarget(senderAccountIdHex: record.sender) },
+            onOpenNostrEvent: isSelectingMessages
+                ? nil
+                : { presentedNostrEvent = $0 },
             displaysReader: displaysReader,
             isBodyExpanded: viewModel.expandedBodies.contains(rowID: item.id, messageID: record.messageIdHex),
             onExpandBody: {
@@ -4583,6 +4599,15 @@ struct ConversationView: View {
             .accessibilityElement(children: .contain)
             .accessibilityAction(.escape) { dismissActions(resumingComposerFocus: true) }
         }
+    }
+
+    private struct NostrReaderPresentationScope: Equatable {
+        let groupID: String
+        let account: String?
+    }
+
+    private var nostrReaderPresentationScope: NostrReaderPresentationScope {
+        .init(groupID: chat.groupIdHex, account: appState.activeAccountRef)
     }
 
     private var speechScope: ConversationSpeech.Scope {

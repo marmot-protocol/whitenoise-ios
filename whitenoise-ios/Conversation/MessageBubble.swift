@@ -527,6 +527,7 @@ extension MessageBubble: Equatable {
             && (lhs.onOpenReactionPicker == nil) == (rhs.onOpenReactionPicker == nil)
             && (lhs.onFailedTap == nil) == (rhs.onFailedTap == nil)
             && (lhs.onSenderAvatarTap == nil) == (rhs.onSenderAvatarTap == nil)
+            && (lhs.onOpenNostrEvent == nil) == (rhs.onOpenNostrEvent == nil)
     }
 
     /// `MessageMediaAttachment`'s own equality leaves out the fields that decide
@@ -746,6 +747,7 @@ struct MessageBubble: View {
     /// retry/discard sheet.
     var onFailedTap: (() -> Void)? = nil
     var onSenderAvatarTap: (() -> Void)? = nil
+    var onOpenNostrEvent: ((NostrPresentedEvent) -> Void)? = nil
     var displaysReader = false
     /// Owned by the list, not the bubble: a lazy list rebuilds rows that
     /// scroll away, and a "Read more" the reader chose must survive that.
@@ -981,6 +983,33 @@ struct MessageBubble: View {
         return LinkPreviewMetadata.previewURL(in: markdownBlocks)
     }
 
+    private var nostrEventReferences: [NostrPublicEventReference] {
+        guard allowsLinkPreviews, debugStyle == nil else { return [] }
+        return Self.resolvedNostrEventReferences(
+            document: record.contentTokens,
+            plaintext: record.plaintext,
+            allowsLinkPreviews: allowsLinkPreviews,
+            showsLinkPreviews: LinkPreviewSettingsStore.shared.showsPreview(
+                forSender: record.sender,
+                isFromMe: isFromMe,
+                viewerAccountKey: appState.activeAccountRef,
+                viewerAccountIdHex: appState.activeAccount?.accountIdHex
+            ),
+            hasDebugStyle: debugStyle != nil
+        )
+    }
+
+    nonisolated static func resolvedNostrEventReferences(
+        document: MarkdownDocumentFfi,
+        plaintext: String? = nil,
+        allowsLinkPreviews: Bool,
+        showsLinkPreviews: Bool,
+        hasDebugStyle: Bool = false
+    ) -> [NostrPublicEventReference] {
+        guard !hasDebugStyle, allowsLinkPreviews, showsLinkPreviews else { return [] }
+        return NostrPublicEventReference.extract(from: document, plaintext: plaintext)
+    }
+
     private var showsStandardBody: Bool {
         debugStyle?.isUserVisibleBubble ?? true
     }
@@ -1088,6 +1117,7 @@ struct MessageBubble: View {
         let location = showsStandardBody ? sharedLocation : nil
         let userCard = showsStandardBody && location == nil ? sharedUser : nil
         let previewURL = showsStandardBody && location == nil && userCard == nil ? linkPreviewURL : nil
+        let nostrEvents = showsStandardBody && location == nil && userCard == nil ? nostrEventReferences : []
         let offersReader = offersSourceReader
         let presentation = BodyPresentation.resolve(
             plaintext: record.plaintext,
@@ -1102,7 +1132,7 @@ struct MessageBubble: View {
             isPoll: record.kind == MessageSemantics.kindPoll,
             hasRemoteGiphyMedia: giphyMedia != nil,
             hasSharedLocation: location != nil,
-            hasLinkPreviewURL: previewURL != nil,
+            hasLinkPreviewURL: previewURL != nil || !nostrEvents.isEmpty,
             showsReactionStrip: showsReactionStrip,
             offersSourceReader: offersReader,
             resolvableCustomEmoji: customEmoji.shortcodes,
@@ -1116,7 +1146,8 @@ struct MessageBubble: View {
                 remoteGiphyMedia: giphyMedia,
                 sharedLocation: location,
                 sharedUser: userCard,
-                linkPreviewURL: previewURL
+                linkPreviewURL: previewURL,
+                nostrEventReferences: nostrEvents
             )
                 .modifier(MessageActionHold(isEnabled: showMessageActions != nil, onDoubleTap: onDoubleTapReact) {
                     showMessageActions?(.bubble)
@@ -1204,11 +1235,12 @@ struct MessageBubble: View {
         _ presentation: BodyPresentation,
         location: SharedLocation?,
         preview: URL?,
+        nostrEvents: [NostrPublicEventReference],
         giphy: RemoteGiphyMedia?
     ) -> String? {
         guard markdownBlocks == nil, !isDeleted, record.kind == MessageSemantics.kindChat,
               mediaItems.isEmpty, record.sticker == nil, customEmoji.isEmpty,
-              location == nil, preview == nil, giphy == nil, replyPreview == nil,
+              location == nil, preview == nil, nostrEvents.isEmpty, giphy == nil, replyPreview == nil,
               debugStyle == nil, agentActivity == nil, !isAgentCommentary,
               presentation.standaloneEmoji == nil, !presentation.offersSourceReader,
               actionBodySize == nil, readingSpeech == nil, searchQuery == nil,
@@ -1259,9 +1291,10 @@ struct MessageBubble: View {
         remoteGiphyMedia: RemoteGiphyMedia?,
         sharedLocation: SharedLocation?,
         sharedUser: SharedUser?,
-        linkPreviewURL: URL?
+        linkPreviewURL: URL?,
+        nostrEventReferences: [NostrPublicEventReference]
     ) -> some View {
-        if sharedUser == nil, let text = plainTranscriptText(presentation, location: sharedLocation, preview: linkPreviewURL, giphy: remoteGiphyMedia) {
+        if sharedUser == nil, let text = plainTranscriptText(presentation, location: sharedLocation, preview: linkPreviewURL, nostrEvents: nostrEventReferences, giphy: remoteGiphyMedia) {
             plainTextSurface(text)
                 .opacity(status == .sending ? 0.7 : 1)
         } else if isDeleted {
@@ -1271,7 +1304,8 @@ struct MessageBubble: View {
                 StickerKey(sticker),
                 presentation: presentation,
                 sharedLocation: sharedLocation,
-                linkPreviewURL: linkPreviewURL
+                linkPreviewURL: linkPreviewURL,
+                nostrEventReferences: nostrEventReferences
             )
         } else if record.kind == MessageSemantics.kindPoll, showsStandardBody {
             let rich = poll != nil || replyPreview != nil
@@ -1318,7 +1352,10 @@ struct MessageBubble: View {
         } else if let remoteGiphyMedia, showsStandardBody {
             remoteGiphyMessageContent(remoteGiphyMedia)
         } else if !mediaItems.isEmpty, showsStandardBody {
-            mediaMessageContent(presentation: presentation)
+            mediaMessageContent(
+                presentation: presentation,
+                nostrEventReferences: nostrEventReferences
+            )
         } else if let standaloneEmoji = presentation.standaloneEmoji {
             if status == .failed {
                 standaloneEmojiContent(standaloneEmoji)
@@ -1334,7 +1371,8 @@ struct MessageBubble: View {
                     standaloneCustomEmoji,
                     presentation: presentation,
                     sharedLocation: sharedLocation,
-                    linkPreviewURL: linkPreviewURL
+                    linkPreviewURL: linkPreviewURL,
+                    nostrEventReferences: nostrEventReferences
                 )
                     .contentShape(.rect)
                     .onTapGesture { onFailedTap?() }
@@ -1343,7 +1381,8 @@ struct MessageBubble: View {
                     standaloneCustomEmoji,
                     presentation: presentation,
                     sharedLocation: sharedLocation,
-                    linkPreviewURL: linkPreviewURL
+                    linkPreviewURL: linkPreviewURL,
+                    nostrEventReferences: nostrEventReferences
                 )
                     .opacity(status == .sending ? 0.7 : 1)
             }
@@ -1355,7 +1394,8 @@ struct MessageBubble: View {
                     presentation: presentation,
                     sharedLocation: sharedLocation,
                     sharedUser: sharedUser,
-                    linkPreviewURL: linkPreviewURL
+                    linkPreviewURL: linkPreviewURL,
+                    nostrEventReferences: nostrEventReferences
                 )
                     .contentShape(.rect)
                     .onTapGesture { onFailedTap?() }
@@ -1364,7 +1404,8 @@ struct MessageBubble: View {
                     presentation: presentation,
                     sharedLocation: sharedLocation,
                     sharedUser: sharedUser,
-                    linkPreviewURL: linkPreviewURL
+                    linkPreviewURL: linkPreviewURL,
+                    nostrEventReferences: nostrEventReferences
                 )
                     .opacity(status == .sending ? 0.7 : 1)
             }
@@ -1376,7 +1417,8 @@ struct MessageBubble: View {
         _ sticker: StickerKey,
         presentation: BodyPresentation,
         sharedLocation: SharedLocation?,
-        linkPreviewURL: URL?
+        linkPreviewURL: URL?,
+        nostrEventReferences: [NostrPublicEventReference]
     ) -> some View {
         let standsAlone = StickerBubbleLayout.standsAlone(plaintext: record.plaintext, hasReply: replyPreview != nil,
                                                           hasMedia: !mediaItems.isEmpty)
@@ -1386,10 +1428,14 @@ struct MessageBubble: View {
                     textBubble(
                         presentation: presentation,
                         sharedLocation: sharedLocation,
-                        linkPreviewURL: linkPreviewURL
+                        linkPreviewURL: linkPreviewURL,
+                        nostrEventReferences: nostrEventReferences
                     )
                 } else {
-                    mediaMessageContent(presentation: presentation)
+                    mediaMessageContent(
+                        presentation: presentation,
+                        nostrEventReferences: nostrEventReferences
+                    )
                 }
             }
             StickerMessageContent(sticker: sticker, isFromMe: isFromMe)
@@ -1413,7 +1459,8 @@ struct MessageBubble: View {
         _ shortcode: CustomEmojiShortcode,
         presentation: BodyPresentation,
         sharedLocation: SharedLocation?,
-        linkPreviewURL: URL?
+        linkPreviewURL: URL?,
+        nostrEventReferences: [NostrPublicEventReference]
     ) -> some View {
         StandaloneCustomEmoji(
             shortcode: shortcode,
@@ -1423,7 +1470,8 @@ struct MessageBubble: View {
             textBubble(
                 presentation: presentation,
                 sharedLocation: sharedLocation,
-                linkPreviewURL: linkPreviewURL
+                linkPreviewURL: linkPreviewURL,
+                nostrEventReferences: nostrEventReferences
             )
         }
         .modifier(CustomEmojiInlineLoader(resolution: customEmoji, fixedPointSize: SingleCustomEmojiMessagePresentation.side))
@@ -1495,9 +1543,10 @@ struct MessageBubble: View {
         presentation: BodyPresentation,
         sharedLocation location: SharedLocation?,
         sharedUser userCard: SharedUser? = nil,
-        linkPreviewURL previewURL: URL?
+        linkPreviewURL previewURL: URL?,
+        nostrEventReferences: [NostrPublicEventReference] = []
     ) -> some View {
-        let fitsQuote = replyPreview != nil && showsStandardBody && location == nil && userCard == nil && previewURL == nil
+        let fitsQuote = replyPreview != nil && showsStandardBody && location == nil && userCard == nil && previewURL == nil && nostrEventReferences.isEmpty
         return MessageTextBubbleLayout(fitsQuote: fitsQuote, widensForReactions: presentation.widensTextForReactions) {
             VStack(alignment: .leading, spacing: 0) {
                 if let debugStyle {
@@ -1530,6 +1579,13 @@ struct MessageBubble: View {
                                 _ = handleMessageLink(previewURL)
                             }
                             .id(key)
+                        }
+                        if !nostrEventReferences.isEmpty {
+                            NostrEventPreviewCardsSection(
+                                references: nostrEventReferences,
+                                isFromMe: isFromMe,
+                                onOpenEvent: onOpenNostrEvent
+                            )
                         }
                         messageBodyText(
                             hasReply: replyPreview != nil,
@@ -1647,8 +1703,12 @@ struct MessageBubble: View {
             && SharedContactPreview.isPureContactShareCaption(record.plaintext)
     }
 
-    private func mediaMessageContent(presentation: BodyPresentation) -> some View {
-        let compact = isStandaloneUnsupportedAttachment(hasVisibleBodyText: presentation.hasVisibleBodyText)
+    private func mediaMessageContent(
+        presentation: BodyPresentation,
+        nostrEventReferences: [NostrPublicEventReference] = []
+    ) -> some View {
+        let showsNostrCards = !nostrEventReferences.isEmpty && !hidesDuplicateContactCaption
+        let compact = !showsNostrCards && isStandaloneUnsupportedAttachment(hasVisibleBodyText: presentation.hasVisibleBodyText)
         let contentWidth = compact ? nil : MessageVisualMediaBubblePresentation.contentWidth(for: mediaItems, maxWidth: mediaGridWidth)
         return VStack(alignment: .leading, spacing: 6) {
             if let replyPreview {
@@ -1656,6 +1716,14 @@ struct MessageBubble: View {
             }
 
             mediaAttachments(isStandaloneUnsupportedAttachment: compact)
+
+            if showsNostrCards {
+                NostrEventPreviewCardsSection(
+                    references: nostrEventReferences,
+                    isFromMe: isFromMe,
+                    onOpenEvent: onOpenNostrEvent
+                )
+            }
 
             if presentation.hasVisibleBodyText, !hidesDuplicateContactCaption {
                 messageBodyText(
@@ -2555,7 +2623,7 @@ private struct ReactionMetadataRowLayout: Layout {
     }
 }
 
-private struct PendingMessageExternalLink: Identifiable, Equatable {
+struct PendingMessageExternalLink: Identifiable, Equatable {
     let url: URL
     var displayHost: MarkdownLinkDisplayHostFfi?
     var confirmationReasons: [MarkdownLinkConfirmationReasonFfi] = []

@@ -27,6 +27,8 @@ extension AppState {
         client: MarmotClient? = nil,
         notifications: AppNotifications? = nil,
         attachmentPolicyBridge: AttachmentPolicyBridge = AttachmentPolicyBridge(),
+        nostrPublicEventStore: NostrPublicEventStore? = nil,
+        nostrReaderImageCache: NostrReaderImageCache? = nil,
         conversationDraftStore: ConversationDraftStore? = nil,
         signUpDraftStore: SignUpDraftStore? = nil,
         accountDefaults: UserDefaults? = nil,
@@ -64,6 +66,8 @@ extension AppState {
             client: client,
             notifications: notifications ?? AppNotifications.test(),
             attachmentPolicyBridge: attachmentPolicyBridge,
+            nostrPublicEventStore: nostrPublicEventStore,
+            nostrReaderImageCache: nostrReaderImageCache ?? NostrReaderImageCache(),
             conversationDraftStore: conversationDraftStore ?? ConversationDraftStore(
                 legacyFileURL: resources.makeDirectory("ConversationDraftTests")
                     .appendingPathComponent("conversation-drafts.json", isDirectory: false)

@@ -134,7 +134,7 @@ extension MarkdownDisplayBlock {
 }
 
 struct MarkdownDisplayListItem: Equatable {
-    enum Marker: Equatable {
+    nonisolated enum Marker: Equatable, Hashable, Sendable {
         case bullet
         case ordered(label: String)
         case task(done: Bool)
@@ -352,10 +352,14 @@ enum MarkdownMessageBuilder {
         for document: MarkdownDocumentFfi,
         mentionDisplayName: MarkdownMentionResolver? = nil,
         timestampContext: MarkdownTimestampRenderContext? = nil,
-        usesStaticTimestamps: Bool = false
+        usesStaticTimestamps: Bool = false,
+        maxCharacters: Int = maxCharacters,
+        maxNodes: Int = maxNodes
     ) -> (blocks: [MarkdownDisplayBlock]?, timestamps: MarkdownTimestampUsage, isTruncated: Bool) {
         guard !document.blocks.isEmpty else { return (nil, MarkdownTimestampUsage(), document.truncated) }
         var budget = Budget()
+        budget.remainingCharacters = maxCharacters
+        budget.remainingNodes = maxNodes
         budget.usesStaticTimestamps = usesStaticTimestamps
         budget.timestampContext = timestampContext
         var blocks = walkBlocks(
