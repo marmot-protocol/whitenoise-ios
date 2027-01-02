@@ -601,7 +601,7 @@ final class ConversationMediaDownloader {
         guard !isStopped else { throw CancellationError() }
         let source = AttachmentHandoffSource(media)
         guard source != .none else { return nil }
-        let hostHasBytes = media.localData != nil
+        let hostHasBytes = media.exportableLocalData != nil
         guard let appState, let account = appState.activeAccountRef else { throw MediaDataError.missingAccount }
         let client = try appState.currentMarmotClient()
         let generation = appState.runtimeGeneration

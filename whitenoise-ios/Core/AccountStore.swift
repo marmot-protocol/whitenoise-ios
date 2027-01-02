@@ -23,8 +23,48 @@ final class AccountStore {
     /// Runs on every change of the active account, signing out included.
     @ObservationIgnored var activeAccountDidChange: (() -> Void)?
 
+    /// Monotonic counter incremented whenever `accounts` changes, paired with
+    /// per-account stamps so deferred post-action cleanup detects reactivation
+    /// of a rejected target without letting unrelated account changes veto it.
+    @ObservationIgnored private(set) var accountsRevision: UInt64 = 0
+    @ObservationIgnored private var revisionByAccountIdHex: [String: UInt64] = [:]
+    @ObservationIgnored private var revisionByAccountRef: [String: UInt64] = [:]
+
     /// All accounts known to marmot-app, refreshed after every account-changing call.
-    var accounts: [AccountSummaryFfi] = []
+    var accounts: [AccountSummaryFfi] = [] {
+        didSet {
+            guard accounts != oldValue else { return }
+            accountsRevision &+= 1
+            let oldByID = Dictionary(
+                oldValue.map { ($0.accountIdHex.lowercased(), $0) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+            let newByID = Dictionary(
+                accounts.map { ($0.accountIdHex.lowercased(), $0) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+            for id in Set(oldByID.keys).union(newByID.keys) where oldByID[id] != newByID[id] {
+                revisionByAccountIdHex[id] = accountsRevision
+            }
+            let oldByRef = Dictionary(
+                oldValue.map { ($0.label, $0) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+            let newByRef = Dictionary(
+                accounts.map { ($0.label, $0) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+            for ref in Set(oldByRef.keys).union(newByRef.keys) where oldByRef[ref] != newByRef[ref] {
+                revisionByAccountRef[ref] = accountsRevision
+            }
+        }
+    }
+
+    func hasAccountChanged(accountIdHex: String, accountRef: String, since revision: UInt64) -> Bool {
+        let idChanged = (revisionByAccountIdHex[accountIdHex.lowercased()] ?? 0) > revision
+        let refChanged = (revisionByAccountRef[accountRef] ?? 0) > revision
+        return idChanged || refChanged
+    }
 
     /// The account whose chats / messages are currently displayed.
     /// `nil` during onboarding or while choosing a profile. Restored from and

@@ -49,6 +49,12 @@ nonisolated struct DeviceGroupRefusal: Equatable {
             L10n.string("This chat can’t be repaired from another device.")
         case "sender_not_tagged":
             L10n.string("Your linked devices aren’t ready for chat repair yet. Try again in a moment.")
+        case "no_pending_sibling_recovery_grant":
+            L10n.string("There’s no pending chat repair to confirm.")
+        case "sibling_recovery_offer_expired":
+            L10n.string("That chat repair offer expired. Start Repair from Another Device again.")
+        case "sibling_recovery_baseline_ineligible":
+            L10n.string("This chat changed while waiting for confirmation. Start Repair from Another Device again.")
         case "unknown_device":
             L10n.string("That device is no longer in your device list.")
         case "device_group_busy":

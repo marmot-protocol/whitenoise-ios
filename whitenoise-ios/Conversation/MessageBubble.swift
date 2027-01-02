@@ -143,16 +143,18 @@ final class ConversationMediaLoader {
 
     /// A file for the share sheet. MDK's handoff lease when it has a source slot for
     /// the item; otherwise the host's own export of bytes it already holds.
+    /// Pre-sanitized display-only own-send bytes are stripped so exports always
+    /// resolve the published bytes from MDK.
     func shareFile(for media: MessageMediaAttachment, demand: AttachmentDemand = .explicit,
                    control: MediaFileTransferControlFfi) async throws -> AttachmentShareFile {
-        var requested = media
+        var requested = media.forPublishedExport
         requested.demand = demand
         if let openHandoff, let lease = try await openHandoff(requested, control) {
             return AttachmentShareFile(lease: lease)
         }
         let producerEpoch = MessageMediaCache.currentProducerEpoch()
         let data = try await load(requested)
-        guard let url = await MediaPlaybackFileStore.fileURL(for: media, data: data, producerEpoch: producerEpoch) else {
+        guard let url = await MediaPlaybackFileStore.fileURL(for: requested, data: data, producerEpoch: producerEpoch) else {
             throw AttachmentReadError.unavailable
         }
         return AttachmentShareFile(hostURL: url)
@@ -4767,6 +4769,7 @@ private struct FullscreenMediaPrepared: Identifiable {
     let id: String
     let item: MessageMediaAttachment
     let data: Data?
+    var dataIsDisplayOnly: Bool = false
     var pendingSelection: MessageMediaGallery.PendingSelection? = nil
 }
 
@@ -4778,6 +4781,66 @@ private struct ForwardMediaPayload: Identifiable {
 }
 
 enum MessageMediaFullscreenPresentation {
+    enum ForwardSourceResolution: Equatable {
+        case immediate(Data)
+        case loadPublished(MessageMediaAttachment)
+    }
+
+    /// Tracks bytes cached by a fullscreen image page together with whether they
+    /// came from a pre-sanitized display-only overlay, so re-selecting a page
+    /// after `OwnSendMediaStore` evicts the overlay never promotes them to
+    /// exportable bytes.
+    struct PreparedPageBytes: Equatable {
+        private(set) var data: Data?
+        private(set) var isDisplayOnly = false
+
+        mutating func adoptInitialIfNeeded(_ initialData: Data?, isDisplayOnly: Bool) {
+            guard data == nil, let initialData else { return }
+            data = initialData
+            self.isDisplayOnly = isDisplayOnly
+        }
+
+        mutating func recordLoaded(_ loadedData: Data, itemIsDisplayOnly: Bool) {
+            data = loadedData
+            isDisplayOnly = itemIsDisplayOnly
+        }
+
+        mutating func clear() {
+            data = nil
+            isDisplayOnly = false
+        }
+    }
+
+    /// Prepared fullscreen bytes may only be forwarded immediately when neither
+    /// the captured bytes nor the current item are a pre-sanitized display-only
+    /// overlay; otherwise forwarding resolves the published bytes from MDK.
+    static func forwardSource(
+        for item: MessageMediaAttachment,
+        preparedData: Data?,
+        preparedDataIsDisplayOnly: Bool
+    ) -> ForwardSourceResolution {
+        if let preparedData, !preparedDataIsDisplayOnly, !item.localDataIsDisplayOnly {
+            return .immediate(preparedData)
+        }
+        return .loadPublished(item.forPublishedExport)
+    }
+
+    /// Resolves the bytes submitted by the Forward chooser. If a pending photo
+    /// confirmed as a display-only overlay while the chooser was open, resolves
+    /// the published sanitized bytes and revalidates source authorization after
+    /// the load completes before returning them.
+    static func resolveSubmittedForwardData(
+        verify: () async throws -> MessageMediaAttachment?,
+        initialData: Data,
+        loadPublished: (MessageMediaAttachment) async throws -> Data
+    ) async throws -> Data? {
+        guard let verified = try await verify() else { return nil }
+        guard verified.localDataIsDisplayOnly else { return initialData }
+        let published = try await loadPublished(verified.forPublishedExport)
+        guard try await verify() != nil else { return nil }
+        return published
+    }
+
     /// Leave detail for zooming, with a hard ceiling on peer-controlled bitmap allocation.
     static func fullscreenMaxPixelSize(forLongestScreenEdge longestEdge: CGFloat) -> Int {
         guard longestEdge.isFinite, longestEdge >= 1 else { return 1 }
@@ -4982,7 +5045,12 @@ struct MessageMediaFullscreenGalleryView: View {
             case .unavailable: onDismiss(); return
             case .confirmed(let item): replacement = item
             }
-            preparedMedia = FullscreenMediaPrepared(id: replacement.id, item: replacement, data: pendingSelection.data)
+            preparedMedia = FullscreenMediaPrepared(
+                id: replacement.id,
+                item: replacement,
+                data: pendingSelection.data,
+                dataIsDisplayOnly: replacement.localDataIsDisplayOnly
+            )
             let wasPlaying = pendingVideo.wantsPlayback ?? selection.demand(for: pendingSelection.id,
                 allowsOpeningDemand: !restored && transcriptHistory?.allowsOpeningDemand != false).isUserInitiated
             selection.confirm(replacement.id, resumeVideo: replacement.isVideo && wasPlaying)
@@ -5014,9 +5082,16 @@ struct MessageMediaFullscreenGalleryView: View {
                 ForwardMessageSheet(
                     media: prepared.item,
                     data: prepared.data,
-                    verifySource: { item in
-                        if let transcriptHistory { return try await transcriptHistory.verifyForward(item, prepared.pendingSelection) }
-                        return try await gallery.mayExport(item, verify: nil)
+                    resolveSourceData: { item, initialData in
+                        if let transcriptHistory {
+                            return try await MessageMediaFullscreenPresentation.resolveSubmittedForwardData(
+                                verify: { try await transcriptHistory.verifyForward(item, prepared.pendingSelection) },
+                                initialData: initialData,
+                                loadPublished: { try await onLoadMedia.data(for: $0, demand: .explicit) }
+                            )
+                        }
+                        guard try await gallery.mayExport(item, verify: nil) else { return nil }
+                        return initialData
                     },
                     viewModel: forwardingContext.viewModel,
                     destinationProvider: forwardingContext.destinationProvider
@@ -5078,19 +5153,24 @@ struct MessageMediaFullscreenGalleryView: View {
 
     private func page(_ item: MessageMediaAttachment) -> some View {
         let source = gallery.transcriptCaptions == nil ? item : item.forTranscriptPage
+        let reusedPrepared = preparedMedia.flatMap { item.canUseBytesPrepared(for: $0.item) ? $0 : nil }
+        let initialData = reusedPrepared?.data ?? gallery.initialData(for: source)
+        let initialDataIsDisplayOnly = reusedPrepared?.dataIsDisplayOnly ?? item.localDataIsDisplayOnly
         return MessageMediaFullscreenPage(
             item: source,
             isSelected: item.id == selectedItemID,
-            initialImageData: preparedMedia.flatMap { item.canUseBytesPrepared(for: $0.item) ? $0.data : nil } ?? gallery.initialData(for: source),
+            initialImageData: initialData,
+            initialImageDataIsDisplayOnly: initialDataIsDisplayOnly,
             selectionDemand: gallery.transcriptCaptions == nil && !item.isVideo ? .explicit
                 : selection.demand(for: item.id, allowsOpeningDemand: !restored && transcriptHistory?.allowsOpeningDemand != false),
             waitsForRestoredPlay: restored && item.id == selection.openingID,
             resumeConfirmedVideo: selection.resumingVideoID == item.id,
             pendingVideo: pendingSelection?.id == item.id ? pendingVideo : nil,
             onLoadMedia: onLoadMedia,
-            onData: { data in
+            onData: { data, isDisplayOnly in
                 guard selectedItemID == item.id, selectedItem != nil else { return }
                 preparedMedia = FullscreenMediaPrepared(id: item.id, item: item, data: data,
+                    dataIsDisplayOnly: isDisplayOnly || item.localDataIsDisplayOnly,
                     pendingSelection: gallery.pendingSelection(for: item.id))
             },
             onToggleChrome: toggleChrome,
@@ -5145,6 +5225,7 @@ struct MessageMediaFullscreenGalleryView: View {
     private var currentPreparedMedia: FullscreenMediaPrepared? {
         guard let selectedItem, let preparedMedia, selectedItem.canUseBytesPrepared(for: preparedMedia.item) else { return nil }
         return FullscreenMediaPrepared(id: selectedItem.id, item: selectedItem, data: preparedMedia.data,
+            dataIsDisplayOnly: preparedMedia.dataIsDisplayOnly || selectedItem.localDataIsDisplayOnly,
             pendingSelection: preparedMedia.pendingSelection)
     }
 
@@ -5231,7 +5312,13 @@ struct MessageMediaFullscreenGalleryView: View {
 
     private func forwardSelectedMedia() {
         guard let prepared = currentPreparedMedia else { return }
-        if let data = prepared.data {
+        let item: MessageMediaAttachment
+        switch MessageMediaFullscreenPresentation.forwardSource(
+            for: prepared.item,
+            preparedData: prepared.data,
+            preparedDataIsDisplayOnly: prepared.dataIsDisplayOnly
+        ) {
+        case .immediate(let data):
             forwardMedia = ForwardMediaPayload(
                 id: prepared.id,
                 item: prepared.item,
@@ -5239,9 +5326,10 @@ struct MessageMediaFullscreenGalleryView: View {
                 pendingSelection: prepared.pendingSelection
             )
             return
+        case .loadPublished(let publishedItem):
+            item = publishedItem
         }
         guard mediaActionTask == nil else { return }
-        let item = prepared.item
         let pendingSelection = prepared.pendingSelection
         let taskID = UUID()
         mediaActionTaskID = taskID
@@ -5329,12 +5417,13 @@ private struct MessageMediaFullscreenPage: View {
     let item: MessageMediaAttachment
     let isSelected: Bool
     let initialImageData: Data?
+    let initialImageDataIsDisplayOnly: Bool
     let selectionDemand: AttachmentDemand
     let waitsForRestoredPlay: Bool
     let resumeConfirmedVideo: Bool
     let pendingVideo: PendingVideoPlayback?
     let onLoadMedia: ConversationMediaLoader
-    let onData: (Data?) -> Void
+    let onData: (Data?, Bool) -> Void
     let onToggleChrome: () -> Void
     let onSourceReplaced: () -> Void
     let onZoomChanged: (Bool) -> Void
@@ -5364,7 +5453,7 @@ private struct MessageMediaFullscreenPage: View {
                 resumeConfirmedVideo: sourceGeneration == 0 && resumeConfirmedVideo,
                 pendingVideo: pendingVideo,
                 onLoadMedia: onLoadMedia,
-                onData: onData,
+                onData: { onData($0, item.localDataIsDisplayOnly) },
                 onToggleChrome: onToggleChrome
             )
         } else {
@@ -5372,9 +5461,10 @@ private struct MessageMediaFullscreenPage: View {
                 item: item,
                 isSelected: isSelected,
                 initialImageData: sourceGeneration == 0 ? initialImageData : nil,
+                initialImageDataIsDisplayOnly: sourceGeneration == 0 && initialImageDataIsDisplayOnly,
                 selectionDemand: demand,
                 onLoadMedia: onLoadMedia,
-                onData: { onData($0) },
+                onData: { onData($0, $1) },
                 onToggleChrome: onToggleChrome,
                 onZoomChanged: onZoomChanged
             )
@@ -5584,16 +5674,17 @@ private struct MessageMediaFullscreenImagePage: View {
     let item: MessageMediaAttachment
     let isSelected: Bool
     let initialImageData: Data?
+    let initialImageDataIsDisplayOnly: Bool
     let selectionDemand: AttachmentDemand
     let onLoadMedia: ConversationMediaLoader
-    let onData: (Data) -> Void
+    let onData: (Data, Bool) -> Void
     let onZoomChanged: (Bool) -> Void
 
     @State private var loadRequest = 0
     @State private var handledLoadRequest = 0
     @State private var waitingForTap = false
     @State private var couldNotDecode = false
-    @State private var imageData: Data?
+    @State private var preparedBytes = MessageMediaFullscreenPresentation.PreparedPageBytes()
     @State private var image: UIImage?
     @State private var isLoading = false
     @State private var didFail = false
@@ -5606,9 +5697,10 @@ private struct MessageMediaFullscreenImagePage: View {
         item: MessageMediaAttachment,
         isSelected: Bool,
         initialImageData: Data?,
+        initialImageDataIsDisplayOnly: Bool,
         selectionDemand: AttachmentDemand,
         onLoadMedia: ConversationMediaLoader,
-        onData: @escaping (Data) -> Void,
+        onData: @escaping (Data, Bool) -> Void,
         onToggleChrome: @escaping () -> Void,
         onZoomChanged: @escaping (Bool) -> Void
     ) {
@@ -5620,6 +5712,7 @@ private struct MessageMediaFullscreenImagePage: View {
         self.onToggleChrome = onToggleChrome
         self.onZoomChanged = onZoomChanged
         self.initialImageData = initialImageData
+        self.initialImageDataIsDisplayOnly = initialImageDataIsDisplayOnly
     }
 
     private func fullscreenMaxPixelSize(viewSize: CGSize, scale: CGFloat) -> Int {
@@ -5634,7 +5727,7 @@ private struct MessageMediaFullscreenImagePage: View {
                 WNMediaSurface().ignoresSafeArea()
 
                 if let image {
-                    AttachmentGIFPlayback(contentID: item.id, data: item.supportsAnimatedPlayback ? imageData : nil,
+                    AttachmentGIFPlayback(contentID: item.id, data: item.supportsAnimatedPlayback ? preparedBytes.data : nil,
                         activity: isSelected ? .active : .inactive) { playback in
                         ZoomableMediaImage(image: image, isSelected: isSelected,
                             onTap: onToggleChrome, onZoomChanged: onZoomChanged,
@@ -5680,8 +5773,10 @@ private struct MessageMediaFullscreenImagePage: View {
         let force = demand == .retry
         waitingForTap = false
         couldNotDecode = false
-        if !force, imageData == nil { imageData = initialImageData }
-        if !force, let imageData { onData(imageData) }
+        if !force {
+            preparedBytes.adoptInitialIfNeeded(initialImageData, isDisplayOnly: initialImageDataIsDisplayOnly)
+        }
+        if !force, let existing = preparedBytes.data { onData(existing, preparedBytes.isDisplayOnly) }
         guard image == nil || force else { return }
         let productTicket = appState.productAnalytics.ticket()
         var productOutcome: ProductOutcome = .cancelled
@@ -5691,7 +5786,7 @@ private struct MessageMediaFullscreenImagePage: View {
         // First, try decoding any bytes we already hold (initial data passed in
         // from the gallery / a previous load) off the MainActor before paying
         // for another fetch.
-        if !force, let existing = imageData {
+        if !force, let existing = preparedBytes.data {
             if let decoded = await MessageMediaFullscreenPresentation.decodedImage(
                 from: existing,
                 maxPixelSize: maxPixelSize,
@@ -5716,14 +5811,15 @@ private struct MessageMediaFullscreenImagePage: View {
             guard let data = try await onLoadMedia.selectedPageData(for: item, isSelected: isSelected,
                 demand: demand) else { return }
             guard !Task.isCancelled else { return }
-            onData(data)
+            preparedBytes.recordLoaded(data, itemIsDisplayOnly: item.localDataIsDisplayOnly)
+            onData(data, preparedBytes.isDisplayOnly)
             guard let decoded = await MessageMediaFullscreenPresentation.decodedImage(
                 from: data,
                 maxPixelSize: maxPixelSize,
                 scale: scale
             ) else {
                 guard !Task.isCancelled else { return }
-                imageData = nil
+                preparedBytes.clear()
                 image = nil
                 productOutcome = .failure
                 couldNotDecode = true
@@ -5731,11 +5827,10 @@ private struct MessageMediaFullscreenImagePage: View {
             }
             guard !Task.isCancelled else { return }
             productOutcome = .success
-            imageData = data
             image = decoded
         } catch {
             guard !Task.isCancelled else { return }
-            imageData = nil
+            preparedBytes.clear()
             image = nil
             productOutcome = .failure
             didFail = demand.failureOffersRetry

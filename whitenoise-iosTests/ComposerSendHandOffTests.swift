@@ -396,6 +396,12 @@ struct ComposerSendHandOffTests {
             .build(for: directRecord, ownerId: "msg:\(hex("dd"))")
             .compactMap(\.reference?.plaintextSha256)
         #expect(directRowRefs == [directStrippedSha])
+        let directOverlaid = timelineStore.mediaProjections
+            .items(for: directRecord, ownerId: "msg:\(hex("dd"))")
+        #expect(directOverlaid.count == 1)
+        #expect(directOverlaid.first?.localData == originalPhoto.data)
+        #expect(directOverlaid.first?.localDataIsDisplayOnly == true)
+        #expect(directOverlaid.first?.exportableLocalData == nil)
         #expect(await MessageMediaCache.cachedData(for: directRef) == nil)
         #expect(appState.activeToast == nil)
     }

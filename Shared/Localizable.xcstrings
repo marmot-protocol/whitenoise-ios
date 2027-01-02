@@ -228187,6 +228187,1350 @@
           }
         }
       }
+    },
+    "Confirmation needed to repair" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bestätigung zum Reparieren erforderlich"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se necesita confirmación para reparar"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Korjaamiseen tarvitaan vahvistus"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmation requise pour réparer"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conferma richiesta per riparare"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmação necessária para reparar"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Требуется подтверждение для восстановления"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Onarım için onay gerekiyor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要确认后才能修复"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要確認後才能修復"
+          }
+        }
+      }
+    },
+    "Another linked device offered a working copy of this chat. Confirm before replacing this device’s chat state." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein anderes verknüpftes Gerät hat eine funktionierende Kopie dieses Chats angeboten. Bestätige, bevor der Chat-Status auf diesem Gerät ersetzt wird."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otro dispositivo vinculado ofreció una copia funcional de este chat. Confirma antes de reemplazar el estado del chat en este dispositivo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toinen yhdistetty laite tarjosi toimivan kopion tästä keskustelusta. Vahvista ennen kuin tämän laitteen keskustelutila korvataan."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un autre appareil associé a proposé une copie fonctionnelle de cette discussion. Confirmez avant de remplacer l’état de la discussion sur cet appareil."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un altro dispositivo collegato ha offerto una copia funzionante di questa chat. Conferma prima di sostituire lo stato della chat su questo dispositivo."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outro dispositivo vinculado ofereceu uma cópia funcional desta conversa. Confirme antes de substituir o estado da conversa neste dispositivo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Другое связанное устройство предложило рабочую копию этого чата. Подтвердите, прежде чем заменить состояние чата на этом устройстве."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Başka bir bağlı cihaz bu sohbetin çalışan bir kopyasını sundu. Bu cihazdaki sohbet durumunu değiştirmeden önce onaylayın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "另一台已关联设备提供了此聊天的可用副本。请先确认，再替换此设备上的聊天状态。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "另一部已連結裝置提供了此聊天的可用副本。請先確認，再取代此裝置上的聊天狀態。"
+          }
+        }
+      }
+    },
+    "Chat repair cancelled" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chat-Reparatur abgebrochen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reparación del chat cancelada"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keskustelun korjaus peruutettu"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réparation de la discussion annulée"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Riparazione della chat annullata"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reparo da conversa cancelado"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Восстановление чата отменено"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sohbet onarımı iptal edildi"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已取消聊天修复"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已取消聊天修復"
+          }
+        }
+      }
+    },
+    "Chat repair was cancelled. Your local copy of this chat wasn’t changed." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Chat-Reparatur wurde abgebrochen. Deine lokale Kopie dieses Chats wurde nicht verändert."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se canceló la reparación del chat. Tu copia local de este chat no se modificó."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keskustelun korjaus peruutettiin. Tämän keskustelun paikallista kopiota ei muutettu."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La réparation de la discussion a été annulée. Votre copie locale de cette discussion n’a pas été modifiée."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La riparazione della chat è stata annullata. La copia locale di questa chat non è stata modificata."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O reparo da conversa foi cancelado. Sua cópia local desta conversa não foi alterada."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Восстановление чата отменено. Локальная копия этого чата не изменилась."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sohbet onarımı iptal edildi. Bu sohbetin yerel kopyası değiştirilmedi."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "聊天修复已取消。此聊天的本地副本未做更改。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "聊天修復已取消。此聊天的本機副本未做變更。"
+          }
+        }
+      }
+    },
+    "There’s no pending chat repair to confirm." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es gibt keine ausstehende Chat-Reparatur zum Bestätigen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No hay ninguna reparación de chat pendiente por confirmar."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vahvistettavaa keskustelun korjausta ei ole kesken."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucune réparation de discussion n’est en attente de confirmation."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non c’è alcuna riparazione della chat in attesa di conferma."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não há nenhum reparo de conversa pendente para confirmar."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нет ожидающего подтверждения восстановления чата."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Onay bekleyen bir sohbet onarımı yok."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有待确认的聊天修复。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "沒有待確認的聊天修復。"
+          }
+        }
+      }
+    },
+    "That chat repair offer expired. Start Repair from Another Device again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Angebot zur Chat-Reparatur ist abgelaufen. Starte „Von anderem Gerät reparieren“ erneut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esa oferta de reparación del chat venció. Inicia de nuevo Reparar desde otro dispositivo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keskustelun korjaustarjous vanheni. Käynnistä Korjaa toiselta laitteelta uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette proposition de réparation de la discussion a expiré. Relancez Réparer depuis un autre appareil."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questa proposta di riparazione della chat è scaduta. Avvia di nuovo Ripara da un altro dispositivo."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Essa oferta de reparo da conversa expirou. Inicie Reparar a partir de outro dispositivo novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Срок действия этого предложения восстановления чата истёк. Запустите «Восстановить с другого устройства» снова."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu sohbet onarımı teklifinin süresi doldu. Başka Bir Cihazdan Onar işlemini yeniden başlatın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该聊天修复提议已过期。请重新开始“从另一台设备修复”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "該聊天修復提議已過期。請重新開始「從另一部裝置修復」。"
+          }
+        }
+      }
+    },
+    "This chat changed while waiting for confirmation. Start Repair from Another Device again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Chat hat sich geändert, während auf eine Bestätigung gewartet wurde. Starte „Von anderem Gerät reparieren“ erneut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este chat cambió mientras esperaba confirmación. Inicia de nuevo Reparar desde otro dispositivo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tämä keskustelu muuttui vahvistusta odotettaessa. Käynnistä Korjaa toiselta laitteelta uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette discussion a changé en attendant votre confirmation. Relancez Réparer depuis un autre appareil."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questa chat è cambiata durante l’attesa della conferma. Avvia di nuovo Ripara da un altro dispositivo."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta conversa mudou enquanto aguardava confirmação. Inicie Reparar a partir de outro dispositivo novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот чат изменился во время ожидания подтверждения. Запустите «Восстановить с другого устройства» снова."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Onay beklenirken bu sohbet değişti. Başka Bir Cihazdan Onar işlemini yeniden başlatın."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在等待确认期间，此聊天发生了变化。请重新开始“从另一台设备修复”。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在等待確認期間，此聊天發生了變化。請重新開始「從另一部裝置修復」。"
+          }
+        }
+      }
+    },
+    "Confirming chat repair…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chat-Reparatur wird bestätigt…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmando reparación del chat…"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vahvistetaan keskustelun korjausta…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmation de la réparation de la discussion…"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conferma della riparazione della chat…"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmando reparo da conversa…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подтверждение восстановления чата…"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sohbet onarımı onaylanıyor…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在确认聊天修复…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在確認聊天修復…"
+          }
+        }
+      }
+    },
+    "Authorizing another linked device to send a working copy of this chat. Keep White Noise open while it finishes." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein anderes verknüpftes Gerät wird autorisiert, eine funktionierende Kopie dieses Chats zu senden. Lass White Noise geöffnet, bis der Vorgang abgeschlossen ist."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autorizando a otro dispositivo vinculado a enviar una copia funcional de este chat. Mantén White Noise abierto mientras termina."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Valtuutetaan toinen yhdistetty laite lähettämään toimiva kopio tästä keskustelusta. Pidä White Noise avoinna, kunnes se valmistuu."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autorisation d’un autre appareil associé à envoyer une copie fonctionnelle de cette discussion. Gardez White Noise ouvert jusqu’à la fin."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autorizzazione di un altro dispositivo collegato a inviare una copia funzionante di questa chat. Tieni aperto White Noise fino al termine."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autorizando outro dispositivo vinculado a enviar uma cópia funcional desta conversa. Mantenha o White Noise aberto até concluir."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разрешение другому связанному устройству отправить рабочую копию этого чата. Не закрывайте White Noise до завершения."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Başka bir bağlı cihaza bu sohbetin çalışan bir kopyasını göndermesi için yetki veriliyor. İşlem bitene kadar White Noise’u açık tutun."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在授权另一台已关联设备发送此聊天的可用副本。完成前请保持 White Noise 打开。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在授權另一部已連結裝置傳送此聊天的可用副本。完成前請保持 White Noise 開啟。"
+          }
+        }
+      }
+    },
+    "Cancelling chat repair…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chat-Reparatur wird abgebrochen…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancelando reparación del chat…"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Peruutetaan keskustelun korjausta…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annulation de la réparation de la discussion…"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annullamento della riparazione della chat…"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancelando reparo da conversa…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отмена восстановления чата…"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sohbet onarımı iptal ediliyor…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在取消聊天修复…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在取消聊天修復…"
+          }
+        }
+      }
+    },
+    "Keeping this device’s local copy of this chat." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die lokale Kopie dieses Chats auf diesem Gerät wird beibehalten."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se conserva la copia local de este chat en este dispositivo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tämän laitteen paikallinen kopio keskustelusta säilytetään."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conservation de la copie locale de cette discussion sur cet appareil."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Viene mantenuta la copia locale di questa chat su questo dispositivo."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mantendo a cópia local desta conversa neste dispositivo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Локальная копия этого чата на устройстве сохраняется."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu sohbetin bu cihazdaki yerel kopyası korunuyor."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将保留此设备上该聊天的本地副本。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "將保留此裝置上該聊天的本機副本。"
+          }
+        }
+      }
+    },
+    "Couldn’t confirm chat repair" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chat-Reparatur konnte nicht bestätigt werden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo confirmar la reparación del chat"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keskustelun korjausta ei voitu vahvistaa"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de confirmer la réparation de la discussion"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossibile confermare la riparazione della chat"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível confirmar o reparo da conversa"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось подтвердить восстановление чата"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sohbet onarımı onaylanamadı"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法确认聊天修复"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法確認聊天修復"
+          }
+        }
+      }
+    },
+    "Couldn’t cancel chat repair" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chat-Reparatur konnte nicht abgebrochen werden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo cancelar la reparación del chat"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keskustelun korjausta ei voitu peruuttaa"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’annuler la réparation de la discussion"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossibile annullare la riparazione della chat"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível cancelar o reparo da conversa"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось отменить восстановление чата"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sohbet onarımı iptal edilemedi"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法取消聊天修复"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法取消聊天修復"
+          }
+        }
+      }
+    },
+    "Confirm Repair" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reparatur bestätigen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmar reparación"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vahvista korjaus"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmer la réparation"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conferma riparazione"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmar reparo"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подтвердить восстановление"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Onarımı Onayla"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "确认修复"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "確認修復"
+          }
+        }
+      }
+    },
+    "Cancel Repair" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reparatur abbrechen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancelar reparación"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Peruuta korjaus"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annuler la réparation"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annulla riparazione"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancelar reparo"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Отменить восстановление"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Onarımı İptal Et"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消修复"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消修復"
+          }
+        }
+      }
+    },
+    "Confirm Chat Repair?" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chat-Reparatur bestätigen?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Confirmar la reparación del chat?"
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vahvistetaanko keskustelun korjaus?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmer la réparation de la discussion ?"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confermare la riparazione della chat?"
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmar o reparo da conversa?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подтвердить восстановление чата?"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sohbet Onarımı Onaylansın mı?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "确认聊天修复？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "確認聊天修復？"
+          }
+        }
+      }
+    },
+    "Confirming lets another linked device replace this device’s chat state. Some messages you sent from this device couldn’t be verified on your other devices. Your saved message history stays on this device." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Durch die Bestätigung darf ein anderes verknüpftes Gerät den Chat-Status auf diesem Gerät ersetzen. Einige Nachrichten, die du von diesem Gerät gesendet hast, konnten auf deinen anderen Geräten nicht überprüft werden. Dein gespeicherter Nachrichtenverlauf bleibt auf diesem Gerät."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Al confirmar, otro dispositivo vinculado podrá reemplazar el estado del chat en este dispositivo. Algunos mensajes que enviaste desde este dispositivo no se pudieron verificar en tus otros dispositivos. Tu historial de mensajes guardado permanece en este dispositivo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vahvistaminen antaa toisen yhdistetyn laitteen korvata tämän laitteen keskustelutilan. Joitakin tältä laitteelta lähettämiäsi viestejä ei voitu vahvistaa muilla laitteillasi. Tallennettu viestihistoriasi säilyy tällä laitteella."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La confirmation autorise un autre appareil associé à remplacer l’état de la discussion sur cet appareil. Certains messages envoyés depuis cet appareil n’ont pas pu être vérifiés sur vos autres appareils. Votre historique de messages enregistré reste sur cet appareil."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La conferma consente a un altro dispositivo collegato di sostituire lo stato della chat su questo dispositivo. Alcuni messaggi inviati da questo dispositivo non sono stati verificati sugli altri tuoi dispositivi. La cronologia dei messaggi salvata resta su questo dispositivo."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmar permite que outro dispositivo vinculado substitua o estado da conversa neste dispositivo. Algumas mensagens enviadas por você deste dispositivo não puderam ser verificadas nos seus outros dispositivos. Seu histórico de mensagens salvo permanece neste dispositivo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подтверждение позволит другому связанному устройству заменить состояние чата на этом устройстве. Не удалось проверить на других ваших устройствах некоторые сообщения, отправленные с этого устройства. Сохранённая история сообщений останется на этом устройстве."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Onaylamak, başka bir bağlı cihazın bu cihazdaki sohbet durumunu değiştirmesine izin verir. Bu cihazdan gönderdiğiniz bazı mesajlar diğer cihazlarınızda doğrulanamadı. Kayıtlı mesaj geçmişiniz bu cihazda kalır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "确认后，另一台已关联设备将替换此设备上的聊天状态。你从此设备发送的部分消息无法在你的其他设备上验证。你已保存的消息历史记录仍会留在此设备上。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "確認後，另一部已連結裝置將取代此裝置上的聊天狀態。你從此裝置傳送的部分訊息無法在你的其他裝置上驗證。你已儲存的訊息歷史記錄仍會留在此裝置上。"
+          }
+        }
+      }
+    },
+    "Confirming lets another linked device replace this device’s chat state. Your saved message history stays on this device." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Durch die Bestätigung darf ein anderes verknüpftes Gerät den Chat-Status auf diesem Gerät ersetzen. Dein gespeicherter Nachrichtenverlauf bleibt auf diesem Gerät."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Al confirmar, otro dispositivo vinculado podrá reemplazar el estado del chat en este dispositivo. Tu historial de mensajes guardado permanece en este dispositivo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vahvistaminen antaa toisen yhdistetyn laitteen korvata tämän laitteen keskustelutilan. Tallennettu viestihistoriasi säilyy tällä laitteella."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La confirmation autorise un autre appareil associé à remplacer l’état de la discussion sur cet appareil. Votre historique de messages enregistré reste sur cet appareil."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La conferma consente a un altro dispositivo collegato di sostituire lo stato della chat su questo dispositivo. La cronologia dei messaggi salvata resta su questo dispositivo."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmar permite que outro dispositivo vinculado substitua o estado da conversa neste dispositivo. Seu histórico de mensagens salvo permanece neste dispositivo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подтверждение позволит другому связанному устройству заменить состояние чата на этом устройстве. Сохранённая история сообщений останется на этом устройстве."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Onaylamak, başka bir bağlı cihazın bu cihazdaki sohbet durumunu değiştirmesine izin verir. Kayıtlı mesaj geçmişiniz bu cihazda kalır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "确认后，另一台已关联设备将替换此设备上的聊天状态。你已保存的消息历史记录仍会留在此设备上。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "確認後，另一部已連結裝置將取代此裝置上的聊天狀態。你已儲存的訊息歷史記錄仍會留在此裝置上。"
+          }
+        }
+      }
+    },
+    "Some messages you sent from this device couldn’t be verified on your other devices. They stay on this device and won’t be sent again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einige Nachrichten, die du von diesem Gerät gesendet hast, konnten auf deinen anderen Geräten nicht überprüft werden. Sie bleiben auf diesem Gerät und werden nicht erneut gesendet."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Algunos mensajes que enviaste desde este dispositivo no se pudieron verificar en tus otros dispositivos. Permanecen en este dispositivo y no se enviarán de nuevo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Joitakin tältä laitteelta lähettämiäsi viestejä ei voitu vahvistaa muilla laitteillasi. Ne säilyvät tällä laitteella eikä niitä lähetetä uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Certains messages envoyés depuis cet appareil n’ont pas pu être vérifiés sur vos autres appareils. Ils restent sur cet appareil et ne seront pas renvoyés."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alcuni messaggi inviati da questo dispositivo non sono stati verificati sugli altri tuoi dispositivi. Restano su questo dispositivo e non verranno inviati di nuovo."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Algumas mensagens enviadas por você deste dispositivo não puderam ser verificadas nos seus outros dispositivos. Elas permanecem neste dispositivo e não serão enviadas novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось проверить на других ваших устройствах некоторые сообщения, отправленные с этого устройства. Они останутся на этом устройстве и не будут отправлены повторно."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu cihazdan gönderdiğiniz bazı mesajlar diğer cihazlarınızda doğrulanamadı. Bu cihazda kalırlar ve yeniden gönderilmezler."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你从此设备发送的部分消息无法在你的其他设备上验证。它们会留在此设备上，不会重新发送。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你從此裝置傳送的部分訊息無法在你的其他裝置上驗證。它們會留在此裝置上，不會重新傳送。"
+          }
+        }
+      }
+    },
+    "Couldn’t confirm chat repair. Try again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Chat-Reparatur konnte nicht bestätigt werden. Versuche es erneut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo confirmar la reparación del chat. Inténtalo de nuevo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keskustelun korjausta ei voitu vahvistaa. Yritä uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de confirmer la réparation de la discussion. Réessayez."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossibile confermare la riparazione della chat. Riprova."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível confirmar o reparo da conversa. Tente novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось подтвердить восстановление чата. Повторите попытку."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sohbet onarımı onaylanamadı. Tekrar deneyin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法确认聊天修复。请重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法確認聊天修復。請重試。"
+          }
+        }
+      }
+    },
+    "Couldn’t cancel chat repair. Try again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Chat-Reparatur konnte nicht abgebrochen werden. Versuche es erneut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo cancelar la reparación del chat. Inténtalo de nuevo."
+          }
+        },
+        "fi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keskustelun korjausta ei voitu peruuttaa. Yritä uudelleen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’annuler la réparation de la discussion. Réessayez."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossibile annullare la riparazione della chat. Riprova."
+          }
+        },
+        "pt" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível cancelar o reparo da conversa. Tente novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось отменить восстановление чата. Повторите попытку."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sohbet onarımı iptal edilemedi. Tekrar deneyin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法取消聊天修复。请重试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法取消聊天修復。請重試。"
+          }
+        }
+      }
     }
   },
   "version" : "1.1"

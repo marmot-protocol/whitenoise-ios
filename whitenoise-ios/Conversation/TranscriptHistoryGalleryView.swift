@@ -10,7 +10,7 @@ struct TranscriptHistoryControls {
     var allowsOpeningDemand: Bool
     var didSelect: (String) -> Void
     var verify: (MessageMediaAttachment) async throws -> Bool
-    var verifyForward: (MessageMediaAttachment, MessageMediaGallery.PendingSelection?) async throws -> Bool
+    var verifyForward: (MessageMediaAttachment, MessageMediaGallery.PendingSelection?) async throws -> MessageMediaAttachment?
 }
 
 extension EnvironmentValues {
@@ -233,17 +233,19 @@ struct TranscriptHistoryGalleryView: View {
     }
 
     private func verifyForward(_ item: MessageMediaAttachment, pending: MessageMediaGallery.PendingSelection?,
-                               in scope: TranscriptAttachmentHistory.Scope?) async throws -> Bool {
+                               in scope: TranscriptAttachmentHistory.Scope?) async throws -> MessageMediaAttachment? {
         if let pending, let window = conversation.transcriptMediaGallery(opening: item.id, initialData: nil,
                                                                             includingGIFsIn: gifRowID, allowsEmptyWindow: true),
            window.transcriptCaptions?[item.id] == nil {
             // The chooser may outlive an optimistic UUID. Use the gallery's original
             // row, slot and plaintext match before verifying the confirmed source.
             guard window.confirmedItem(for: pending) != nil else { throw AttachmentReadError.stale }
-            guard let confirmed = await window.confirmedSelection(for: pending) else { return false }
-            return try await verify(confirmed, in: scope, allowingConfirmation: true)
+            guard let confirmed = await window.confirmedSelection(for: pending) else { return nil }
+            guard try await verify(confirmed, in: scope, allowingConfirmation: true) else { return nil }
+            return confirmed
         }
-        return try await verify(item, in: scope, allowingConfirmation: true)
+        guard try await verify(item, in: scope, allowingConfirmation: true) else { return nil }
+        return item
     }
 
     private func verify(_ item: MessageMediaAttachment, in openingScope: TranscriptAttachmentHistory.Scope?,

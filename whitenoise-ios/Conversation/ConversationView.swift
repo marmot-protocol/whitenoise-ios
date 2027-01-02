@@ -5016,7 +5016,7 @@ struct ConversationView: View {
                       case .message(let record, _) = row.kind, !viewModel.isDeleted(record.messageIdHex),
                       !viewModel.timelineStore.isHidden(record.messageIdHex), !viewModel.timelineStore.isBlockedAuthor(record.sender)
                 else { return false }
-                if requiringOwnBytes, record.direction != "sent" || media.localData == nil { return false }
+                if requiringOwnBytes, !media.canShareOwnBytesWithoutLease(direction: record.direction) { return false }
                 return viewModel.mediaItems(for: row).contains {
                     $0.isSameDocumentSource(as: media, leasedTarget: leasedTarget) && (!requiringOwnBytes || $0.localDataToken == media.localDataToken)
                 }

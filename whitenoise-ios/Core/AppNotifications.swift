@@ -18,8 +18,8 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     private let notificationClock: () -> TimeInterval
     private let actionClock: @MainActor () -> ContinuousClock.Instant
     private let notificationPreviewModeProvider: @MainActor () -> NotificationPreviewMode
-    private let centerReference: NotificationCenterReference
-    private var center: UNUserNotificationCenter { centerReference.value }
+    private let centerReference: NotificationCenterReference?
+    private var center: UNUserNotificationCenter? { centerReference?.value }
     private let requestAuthorizationHandler: (() async throws -> Bool)?
     private let authorizationStatusProvider: (() async -> UNAuthorizationStatus)?
     private let remoteNotificationRegistrar: (() -> Void)?
@@ -69,6 +69,8 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     @ObservationIgnored private var conversationCleanupEpoch: UInt64 = 0
     @ObservationIgnored private var conversationCleanupEpochsByKey: [String: UInt64] = [:]
     @ObservationIgnored private var latestAdmittedCleanupGenerationByIdentifier: [String: UInt64] = [:]
+    @ObservationIgnored private var messageNotificationArrivalGenerationByConversation: [String: UInt64] = [:]
+    @ObservationIgnored private var latestAdmittedMessageArrivalGenerationByIdentifier: [String: UInt64] = [:]
 
     private(set) var apnsTokenHex: String?
     private(set) var lastRegistrationError: String?
@@ -79,7 +81,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     }
 
     init(
-        center: UNUserNotificationCenter = .current(),
+        center: UNUserNotificationCenter? = .current(),
         requestAuthorizationHandler: (() async throws -> Bool)? = nil,
         authorizationStatusProvider: (() async -> UNAuthorizationStatus)? = nil,
         remoteNotificationRegistrar: (() -> Void)? = nil,
@@ -103,7 +105,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         cleanupSessionID: String = UUID().uuidString
     ) {
         self.cleanupSessionID = cleanupSessionID
-        self.centerReference = NotificationCenterReference(value: center)
+        self.centerReference = center.map(NotificationCenterReference.init(value:))
         self.notificationRequestScheduler = notificationRequestScheduler
         self.notificationClock = notificationClock
         self.actionClock = actionClock
@@ -117,29 +119,29 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         self.localNotificationsEnabledProvider = localNotificationsEnabledProvider
         let centerReference = self.centerReference
         self.pendingNotificationRequestsRemover = pendingNotificationRequestsRemover ?? { identifiers in
-            centerReference.value.removePendingNotificationRequests(withIdentifiers: identifiers)
+            centerReference?.value.removePendingNotificationRequests(withIdentifiers: identifiers)
         }
         self.deliveredNotificationIdentifiersRemover = deliveredNotificationIdentifiersRemover ?? { identifiers in
-            centerReference.value.removeDeliveredNotifications(withIdentifiers: identifiers)
+            centerReference?.value.removeDeliveredNotifications(withIdentifiers: identifiers)
         }
         self.notificationCategoriesSetter = notificationCategoriesSetter ?? { categories in
-            centerReference.value.setNotificationCategories(categories)
+            centerReference?.value.setNotificationCategories(categories)
         }
         if let activeNotificationCategoryIdentifiersProvider {
             self.activeNotificationCategoryIdentifiersProvider = activeNotificationCategoryIdentifiersProvider
-        } else if notificationCategoriesSetter != nil {
-            self.activeNotificationCategoryIdentifiersProvider = { [] }
-        } else {
+        } else if notificationCategoriesSetter == nil, let centerReference {
             self.activeNotificationCategoryIdentifiersProvider = {
                 Self.fetchActiveNotificationCategoryIdentifiers(from: centerReference)
             }
+        } else {
+            self.activeNotificationCategoryIdentifiersProvider = { [] }
         }
         self.quickReactionDefaultsSuiteName = quickReactionDefaultsSuiteName
         super.init()
     }
 
     func installDelegate() {
-        center.delegate = self
+        center?.delegate = self
         registerNotificationCategories()
         guard languageChangeObserver == nil else { return }
         // Action titles are baked into the registered category; re-register on
@@ -360,8 +362,10 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         let granted: Bool
         if let requestAuthorizationHandler {
             granted = try await requestAuthorizationHandler()
-        } else {
+        } else if let center {
             granted = try await center.requestAuthorization(options: [.alert, .badge, .sound])
+        } else {
+            granted = false
         }
         let status = await authorizationStatus()
         let outcome: ProductPermissionOutcome?
@@ -380,6 +384,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         if let authorizationStatusProvider {
             return await authorizationStatusProvider()
         }
+        guard let center else { return .notDetermined }
         return await center.notificationSettings().authorizationStatus
     }
 
@@ -404,7 +409,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             do {
                 if let applicationBadgeCountSetter {
                     try await applicationBadgeCountSetter(boundedCount)
-                } else {
+                } else if let center {
                     try await center.setBadgeCount(boundedCount)
                 }
             } catch {
@@ -529,7 +534,12 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             generation: cleanupGeneration
         )
         var trigger: UNNotificationTrigger?
+        var admittedMessageArrivalGeneration: UInt64?
         if update.trigger == .newMessage {
+            admittedMessageArrivalGeneration = recordMessageNotificationArrival(
+                accountRef: update.accountRef,
+                groupIdHex: update.groupIdHex
+            )
             let plan = foregroundBatches.schedule(
                 presentation,
                 now: notificationClock(),
@@ -559,6 +569,13 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             previousAdmittedGeneration ?? 0,
             cleanupGeneration
         )
+        let previousAdmittedArrival = latestAdmittedMessageArrivalGenerationByIdentifier[request.identifier]
+        if let admittedMessageArrivalGeneration {
+            latestAdmittedMessageArrivalGenerationByIdentifier[request.identifier] = max(
+                previousAdmittedArrival ?? 0,
+                admittedMessageArrivalGeneration
+            )
+        }
         do {
             try await addNotificationRequest(request)
             let deletedMidFlight = conversationCleanupGeneration(
@@ -577,6 +594,10 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         } catch {
             if latestAdmittedCleanupGenerationByIdentifier[request.identifier] == cleanupGeneration {
                 latestAdmittedCleanupGenerationByIdentifier[request.identifier] = previousAdmittedGeneration
+            }
+            if let admittedMessageArrivalGeneration,
+               latestAdmittedMessageArrivalGenerationByIdentifier[request.identifier] == admittedMessageArrivalGeneration {
+                latestAdmittedMessageArrivalGenerationByIdentifier[request.identifier] = previousAdmittedArrival
             }
             let deletedMidFlight = conversationCleanupGeneration(
                 accountIdHex: update.accountIdHex,
@@ -1111,8 +1132,10 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     /// given accounts.
     func removeNotifications(
         forAccountIdHexes accountIdHexes: Set<String>,
-        accountRefs: Set<String> = []
+        accountRefs: Set<String> = [],
+        shouldRemoveNotifications: @MainActor () -> Bool = { true }
     ) async {
+        guard !Task.isCancelled, shouldRemoveNotifications() else { return }
         for accountRef in accountRefs {
             cancelForegroundBatches(accountRef: accountRef)
         }
@@ -1120,7 +1143,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         // two reads is still caught by the second read.
         let pending = await pendingNotificationDescriptors()
         let delivered = await deliveredNotificationDescriptors()
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, shouldRemoveNotifications() else { return }
         let identifiers = AccountNotificationCleanupPolicy.identifiersToRemove(
             from: pending + delivered,
             matchingAccountIdHexes: accountIdHexes,
@@ -1136,11 +1159,13 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     /// App-data erasure: drops every pending and delivered notification.
     func removeAllNotifications() {
         latestAdmittedCleanupGenerationByIdentifier.removeAll()
+        latestAdmittedMessageArrivalGenerationByIdentifier.removeAll()
         _ = foregroundBatches.cancel()
-        let centerReference = centerReference
-        centerMutationQueue.async {
-            centerReference.value.removeAllDeliveredNotifications()
-            centerReference.value.removeAllPendingNotificationRequests()
+        if let centerReference {
+            centerMutationQueue.async {
+                centerReference.value.removeAllDeliveredNotifications()
+                centerReference.value.removeAllPendingNotificationRequests()
+            }
         }
     }
 
@@ -1170,7 +1195,10 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             try await notificationRequestScheduler(request)
             return
         }
-        let centerReference = centerReference
+        guard let centerReference else {
+            await drainNotificationCenterMutations()
+            return
+        }
         let request = Mutex(request)
         let queue = centerMutationQueue
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -1200,6 +1228,24 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         )
     }
 
+    func messageNotificationArrivalGeneration(accountRef: String, groupIdHex: String) -> UInt64 {
+        messageNotificationArrivalGenerationByConversation[
+            messageArrivalKey(accountRef: accountRef, groupIdHex: groupIdHex)
+        ] ?? 0
+    }
+
+    @discardableResult
+    private func recordMessageNotificationArrival(accountRef: String, groupIdHex: String) -> UInt64 {
+        let key = messageArrivalKey(accountRef: accountRef, groupIdHex: groupIdHex)
+        let next = (messageNotificationArrivalGenerationByConversation[key] ?? 0) &+ 1
+        messageNotificationArrivalGenerationByConversation[key] = next
+        return next
+    }
+
+    private func messageArrivalKey(accountRef: String, groupIdHex: String) -> String {
+        "\(accountRef)\u{0}\(groupIdHex.lowercased())"
+    }
+
     /// Reconciles Notification Center only after MDK confirms a read-marker
     /// mutation. A fully read chat sheds its whole delivered message stack;
     /// a partially read chat sheds only notifications for the messages that
@@ -1209,21 +1255,42 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         groupIdHex: String,
         readMessageIdHexes: Set<String>,
         conversationStillHasUnread: Bool?,
+        deliveredAtOrBefore: Date? = nil,
+        expectedMessageArrivalGeneration: UInt64? = nil,
         shouldRemoveDeliveredNotifications: @MainActor () -> Bool = { true }
     ) async {
-        guard !readMessageIdHexes.isEmpty else { return }
+        guard !Task.isCancelled, !readMessageIdHexes.isEmpty, shouldRemoveDeliveredNotifications() else { return }
+        let baselineArrivalGeneration = expectedMessageArrivalGeneration
+            ?? messageNotificationArrivalGeneration(accountRef: accountRef, groupIdHex: groupIdHex)
+        let noNewerForegroundMessageBeforeList = expectedMessageArrivalGeneration == nil
+            || messageNotificationArrivalGeneration(accountRef: accountRef, groupIdHex: groupIdHex)
+                == expectedMessageArrivalGeneration
+        let clearAllPending = conversationStillHasUnread == false && noNewerForegroundMessageBeforeList
         let pending = foregroundBatches.cancel(account: accountRef, group: groupIdHex,
-            readMessages: conversationStillHasUnread == false ? nil : readMessageIdHexes)
+            readMessages: clearAllPending ? nil : readMessageIdHexes)
         removePendingNotificationRequests(withIdentifiers: pending)
         let descriptors = await deliveredNotificationDescriptors()
-        guard shouldRemoveDeliveredNotifications() else { return }
-        let identifiers = DeliveredNotificationReadCleanupPolicy.identifiersToRemove(
+        guard !Task.isCancelled, shouldRemoveDeliveredNotifications() else { return }
+        let noNewerForegroundMessageAfterList = expectedMessageArrivalGeneration == nil
+            || messageNotificationArrivalGeneration(accountRef: accountRef, groupIdHex: groupIdHex)
+                == expectedMessageArrivalGeneration
+        let candidateIdentifiers = DeliveredNotificationReadCleanupPolicy.identifiersToRemove(
             from: descriptors,
             accountRef: accountRef,
             groupIdHex: groupIdHex,
             readMessageIdHexes: readMessageIdHexes,
-            removeEntireConversation: conversationStillHasUnread == false
+            removeEntireConversation: conversationStillHasUnread == false && noNewerForegroundMessageAfterList,
+            deliveredAtOrBefore: deliveredAtOrBefore
         )
+        // Guard shared identifiers (such as `foreground-chat:`) that were reused
+        // by a newer unread message before the delivered-notification listing
+        // callback returned.
+        let identifiers = candidateIdentifiers.filter { identifier in
+            guard let admittedGeneration = latestAdmittedMessageArrivalGenerationByIdentifier[identifier] else {
+                return true
+            }
+            return admittedGeneration <= baselineArrivalGeneration
+        }
         removeDeliveredNotifications(withIdentifiers: identifiers)
     }
 
@@ -1246,9 +1313,10 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         if let pendingNotificationDescriptorsProvider {
             return await pendingNotificationDescriptorsProvider()
         }
+        guard let center else { return [] }
         return await withCheckedContinuation { continuation in
             center.getPendingNotificationRequests { requests in
-                continuation.resume(returning: requests.map(DeliveredNotificationDescriptor.init(request:)))
+                continuation.resume(returning: requests.map { DeliveredNotificationDescriptor(request: $0) })
             }
         }
     }
@@ -1257,10 +1325,11 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         if let deliveredNotificationDescriptorsProvider {
             return await deliveredNotificationDescriptorsProvider()
         }
+        guard let center else { return [] }
         return await withCheckedContinuation { continuation in
             center.getDeliveredNotifications { notifications in
                 continuation.resume(
-                    returning: notifications.map { DeliveredNotificationDescriptor(request: $0.request) }
+                    returning: notifications.map(DeliveredNotificationDescriptor.init(notification:))
                 )
             }
         }
@@ -1278,6 +1347,7 @@ nonisolated struct DeliveredNotificationDescriptor: Equatable, Sendable {
     let accountRef: String?
     let isAggregateOverflowSummary: Bool
     let conversationCleanupStamp: ConversationCleanupStamp?
+    let deliveredDate: Date?
 
     init(
         identifier: String,
@@ -1287,7 +1357,8 @@ nonisolated struct DeliveredNotificationDescriptor: Equatable, Sendable {
         accountIdHex: String? = nil,
         accountRef: String? = nil,
         isAggregateOverflowSummary: Bool = false,
-        conversationCleanupStamp: ConversationCleanupStamp? = nil
+        conversationCleanupStamp: ConversationCleanupStamp? = nil,
+        deliveredDate: Date? = nil
     ) {
         self.identifier = identifier
         self.route = route
@@ -1297,9 +1368,14 @@ nonisolated struct DeliveredNotificationDescriptor: Equatable, Sendable {
         self.accountRef = accountRef ?? route?.accountRef
         self.isAggregateOverflowSummary = isAggregateOverflowSummary
         self.conversationCleanupStamp = conversationCleanupStamp
+        self.deliveredDate = deliveredDate
     }
 
     init(request: UNNotificationRequest) {
+        self.init(request: request, deliveredDate: nil)
+    }
+
+    init(request: UNNotificationRequest, deliveredDate: Date?) {
         let content = request.content
         let route = LocalNotificationProjection.route(from: content.userInfo)
         self.init(
@@ -1310,8 +1386,13 @@ nonisolated struct DeliveredNotificationDescriptor: Equatable, Sendable {
             accountIdHex: LocalNotificationProjection.accountIdHex(from: content.userInfo),
             accountRef: content.userInfo[LocalNotificationProjection.accountRefKey] as? String,
             isAggregateOverflowSummary: LocalNotificationProjection.isAggregateOverflowSummary(from: content.userInfo),
-            conversationCleanupStamp: LocalNotificationProjection.conversationCleanupStamp(from: content.userInfo)
+            conversationCleanupStamp: LocalNotificationProjection.conversationCleanupStamp(from: content.userInfo),
+            deliveredDate: deliveredDate
         )
+    }
+
+    init(notification: UNNotification) {
+        self.init(request: notification.request, deliveredDate: notification.date)
     }
 }
 
@@ -1425,7 +1506,8 @@ nonisolated enum DeliveredNotificationReadCleanupPolicy {
         accountRef: String,
         groupIdHex: String,
         readMessageIdHexes: Set<String>,
-        removeEntireConversation: Bool
+        removeEntireConversation: Bool,
+        deliveredAtOrBefore: Date? = nil
     ) -> [String] {
         notifications.compactMap { notification in
             guard notification.isMessageNotification,
@@ -1435,6 +1517,14 @@ nonisolated enum DeliveredNotificationReadCleanupPolicy {
                   route.groupIdHex == groupIdHex
             else { return nil }
             if removeEntireConversation {
+                if let cutoff = deliveredAtOrBefore,
+                   let deliveredDate = notification.deliveredDate,
+                   deliveredDate > cutoff {
+                    guard let messageIdHex = route.messageIdHex,
+                          readMessageIdHexes.contains(messageIdHex)
+                    else { return nil }
+                    return notification.identifier
+                }
                 return notification.identifier
             }
             guard let messageIdHex = route.messageIdHex,

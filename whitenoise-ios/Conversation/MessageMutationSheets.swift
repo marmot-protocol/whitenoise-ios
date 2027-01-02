@@ -18,9 +18,9 @@ struct ForwardMessageSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let destinationProvider: () async throws -> [MessageForwardDestination]
-    let submit: (Set<String>) async -> MessageForwardResult
+    let submit: (Set<String>, Data?) async -> MessageForwardResult
 
-    private var sourceIsAvailable: (() async throws -> Bool)?
+    private var resolveSourceData: (() async throws -> Data?)?
     @State private var sourceUnavailable = false
     @State private var destinations: [MessageForwardDestination] = []
     @State private var selectedGroupIds = Set<String>()
@@ -36,7 +36,7 @@ struct ForwardMessageSheet: View {
         destinationProvider: @escaping () async throws -> [MessageForwardDestination]
     ) {
         self.destinationProvider = destinationProvider
-        self.submit = { groupIds in
+        self.submit = { groupIds, _ in
             await viewModel.forwarding.forward([message], to: groupIds)
         }
     }
@@ -48,7 +48,7 @@ struct ForwardMessageSheet: View {
     ) {
         let messages = Array(messages.prefix(MessageSelectionPolicy.maximumForwardCount))
         self.destinationProvider = destinationProvider
-        self.submit = { groupIds in
+        self.submit = { groupIds, _ in
             await viewModel.forwarding.forward(messages, to: groupIds)
         }
     }
@@ -56,16 +56,16 @@ struct ForwardMessageSheet: View {
     init(
         media: MessageMediaAttachment,
         data: Data,
-        verifySource: ((MessageMediaAttachment) async throws -> Bool)? = nil,
+        resolveSourceData: ((MessageMediaAttachment, Data) async throws -> Data?)? = nil,
         viewModel: ConversationViewModel,
         destinationProvider: @escaping () async throws -> [MessageForwardDestination]
     ) {
         self.destinationProvider = destinationProvider
-        if let verifySource {
-            self.sourceIsAvailable = { try await verifySource(media) }
+        if let resolveSourceData {
+            self.resolveSourceData = { try await resolveSourceData(media, data) }
         }
-        self.submit = { groupIds in
-            await viewModel.forwarding.forward(media, data: data, to: groupIds)
+        self.submit = { groupIds, resolvedData in
+            await viewModel.forwarding.forward(media, data: resolvedData ?? data, to: groupIds)
         }
     }
 
@@ -206,18 +206,20 @@ struct ForwardMessageSheet: View {
         isSending = true
         defer { isSending = false }
         forwardError = nil
-        if let sourceIsAvailable {
+        var resolvedData: Data?
+        if let resolveSourceData {
             do {
-                guard try await sourceIsAvailable() else {
+                guard let data = try await resolveSourceData() else {
                     sourceUnavailable = true
                     return
                 }
+                resolvedData = data
             } catch {
                 forwardError = "Attachment couldn’t be read"
                 return
             }
         }
-        let result = await submit(selectedGroupIds)
+        let result = await submit(selectedGroupIds, resolvedData)
         if result.succeededCompletely {
             dismiss()
         } else {
