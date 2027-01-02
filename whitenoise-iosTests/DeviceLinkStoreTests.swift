@@ -3341,7 +3341,7 @@ extension DeviceLinkStoreTests {
             removed1.withLock { $0.removeAll() }
 
             holdNextSignIn.withLock { $0 = true }
-            state1.deviceLinks.resyncSecurityNotificationsAfterFailedExit(accountRef: profileA.label, using: state1)
+            let resyncTask1 = state1.deviceLinks.resyncSecurityNotificationsAfterFailedExit(accountRef: profileA.label, using: state1)
             try await signInEntered.wait()
 
             // A newer compromise warning arrives while `syncSignInNotifications` is in flight.
@@ -3353,9 +3353,15 @@ extension DeviceLinkStoreTests {
 
             releaseSignIn.signal()
             await refreshTask.value
+            await resyncTask1?.value
             try await eventually { scheduled1.withLock { $0.contains(signInID) } }
             await notifications1.drainNotificationCenterMutations()
             #expect(!removed1.withLock { $0.contains(compromiseID) })
+            let ledgerAfterConcurrentWarning = DeviceSecurityAlertLedger.record(
+                for: profileA.accountIdHex,
+                defaults: defaults1
+            )
+            #expect(ledgerAfterConcurrentWarning.announcedWarningKeys.contains(CompromiseWarningPresentation.itemKey(warning)))
 
             // Case 2: Active profile switches while `syncSignInNotifications` awaits -> must NOT post or withdraw compromise for A,
             // and must preserve A's ledger record intact.
@@ -3415,8 +3421,12 @@ extension DeviceLinkStoreTests {
             )
             try await signInEntered2.wait()
 
-            // Switch to profile B while profile A's sign-in resync is still awaiting.
+            // Switch to profile B and model the real scope reset (clearing cached `compromiseWarning`
+            // while leaving profile A's ledger intact) while profile A's sign-in resync is still awaiting.
+            // Without the post-await scope guard in `resyncSecurityNotificationsAfterFailedExit`, the empty
+            // cached warning would withdraw A's compromise alert and erase its ledger key.
             state2.activeAccountRef = profileB.label
+            state2.deviceLinks.clear(invalidatingAllNotifications: false)
             releaseSignIn2.signal()
             await resyncTask2?.value
             await notifications2.drainNotificationCenterMutations()
