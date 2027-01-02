@@ -996,7 +996,7 @@ final class AppState {
             do {
                 let activationClient = try currentMarmotClient()
                 _ = try await activationClient.signInAccount(accountRef: accountRef)
-                latestAccountAttention = nil
+                await drainUnreadSummaryRefresh()
                 try await refreshAccounts()
             } catch {
                 recordSwitch(error is CancellationError ? .cancelled : .failure)
@@ -2101,7 +2101,7 @@ final class AppState {
     @ObservationIgnored private var attentionTask: Task<Void, Never>?
     @ObservationIgnored private var attentionTaskID: UUID?
     @ObservationIgnored private var attentionDrainInProgress = false
-    @ObservationIgnored private var latestAccountAttention: AccountAttentionSnapshotFfi?
+    @ObservationIgnored private(set) var latestAccountAttention: AccountAttentionSnapshotFfi?
 
     private func startAccountAttentionIfNeeded() {
         guard !attentionDrainInProgress, attentionTask == nil, canUseRuntimeForForegroundWork, let client else { return }
@@ -2167,7 +2167,7 @@ final class AppState {
         let previous = unreadSummaryRefreshTask
         unreadSummaryRefreshTask = Task { @MainActor [weak self] in
             await previous?.value
-            await self?.refreshAccountUnreadSummaries()
+            await self?.refreshAccountUnreadSummaries(awaitBadgeWrite: false)
         }
     }
 

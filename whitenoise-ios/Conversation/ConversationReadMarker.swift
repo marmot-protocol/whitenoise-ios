@@ -83,6 +83,7 @@ final class ConversationReadMarker {
     private var inFlightFlush: (taskID: UUID, watermark: Watermark, accountRef: String)?
     private var suspensionFlushID: UUID?
     private var readFlushSequence: UInt64 = 0
+    private var latestSettledFlushSequence: UInt64 = 0
     private var pendingAccountRef: String?
     private var flushedWatermark: Watermark?
     private var lastNotifiedReadBoundary: ReadBoundary = .none
@@ -532,6 +533,7 @@ final class ConversationReadMarker {
         // admission floor scoped to this `taskID`.
         pendingWatermark = nil
         readFlushSequence &+= 1
+        let startedFlushSequence = readFlushSequence
         inFlightFlush = (taskID: taskID, watermark: watermark, accountRef: accountRef)
         defer {
             if inFlightFlush?.taskID == taskID {
@@ -561,7 +563,8 @@ final class ConversationReadMarker {
                 settleSuccessfulFlush(
                     watermark: watermark,
                     latestRow: latestRow,
-                    savedMarkerGenerationBeforeAwait: savedMarkerGenerationBeforeAwait
+                    savedMarkerGenerationBeforeAwait: savedMarkerGenerationBeforeAwait,
+                    flushSequence: startedFlushSequence
                 )
                 notifyReadBoundaryChangedIfNeeded()
                 await appState.notifications.reconcileDeliveredNotificationsAfterRead(
@@ -611,7 +614,8 @@ final class ConversationReadMarker {
     private func settleSuccessfulFlush(
         watermark: Watermark,
         latestRow: ChatListRowFfi?,
-        savedMarkerGenerationBeforeAwait: UInt64
+        savedMarkerGenerationBeforeAwait: UInt64,
+        flushSequence: UInt64
     ) {
         let settledKey = resolvedOrderKey(for: watermark)
         if !settledKey.isUnresolvedOptimistic {
@@ -622,7 +626,11 @@ final class ConversationReadMarker {
             )
         }
 
-        let markerUnchangedDuringAwait = unplacedSavedMarkerGeneration == savedMarkerGenerationBeforeAwait
+        let canUpdateUnplacedMarker = unplacedSavedMarkerGeneration == savedMarkerGenerationBeforeAwait
+            && flushSequence >= latestSettledFlushSequence
+        if flushSequence > latestSettledFlushSequence {
+            latestSettledFlushSequence = flushSequence
+        }
         if let reportedSavedID = latestRow?.lastReadMessageIdHex,
            !reportedSavedID.isEmpty,
            reportedSavedID != watermark.messageIdHex {
@@ -632,10 +640,10 @@ final class ConversationReadMarker {
                     current: refreshedFlushedWatermark(),
                     incoming: Watermark(messageIdHex: reportedSavedID, orderKey: reportedKey)
                 )
-                if markerUnchangedDuringAwait {
+                if canUpdateUnplacedMarker {
                     unplacedSavedMarker = nil
                 }
-            } else if markerUnchangedDuringAwait, flushedWatermark?.messageIdHex != reportedSavedID {
+            } else if canUpdateUnplacedMarker, flushedWatermark?.messageIdHex != reportedSavedID {
                 unplacedSavedMarker = UnplacedSavedMarker(
                     messageIdHex: reportedSavedID,
                     unreadCount: latestRow?.unreadCount,
@@ -643,7 +651,7 @@ final class ConversationReadMarker {
                     hasMoreAfter: unplacedSavedMarker?.hasMoreAfter ?? true
                 )
             }
-        } else if markerUnchangedDuringAwait {
+        } else if canUpdateUnplacedMarker {
             unplacedSavedMarker = nil
         }
 
@@ -766,7 +774,8 @@ final class ConversationReadMarker {
                 settleSuccessfulFlush(
                     watermark: watermark,
                     latestRow: latestRow,
-                    savedMarkerGenerationBeforeAwait: savedMarkerGenerationBeforeAwait
+                    savedMarkerGenerationBeforeAwait: savedMarkerGenerationBeforeAwait,
+                    flushSequence: startedFlushSequence
                 )
                 failedFlushAttempts = 0
                 if pendingWatermark == nil,

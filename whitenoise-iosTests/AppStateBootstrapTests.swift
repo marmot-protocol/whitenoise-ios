@@ -3760,25 +3760,32 @@ struct AppStateBootstrapTests {
 
     @Test func backgroundSuspensionFlushesPendingReadMarkerAndUpdatesBadgeBeforeClosingStorage() async throws {
         let appliedBadgeCounts = Mutex<[Int]>([])
-        let holdNextBadgeWrite = Mutex(false)
-        let badgeWriteEntered = TestLatch()
-        let releaseBadgeWrite = TestLatch()
-        defer { releaseBadgeWrite.signal() }
+        let holdZeroBadgeWrite = Mutex(false)
+        let zeroBadgeWriteEntered = TestLatch()
+        let releaseZeroBadgeWrite = TestLatch()
+        let badgeDrainSleeper = ControlledSleeper()
+        defer {
+            releaseZeroBadgeWrite.signal()
+            badgeDrainSleeper.releaseAll()
+        }
         let notifications = AppNotifications.test(
             requestAuthorizationHandler: { false },
             authorizationStatusProvider: { .denied },
             remoteNotificationRegistrar: {},
             applicationBadgeCountSetter: { count in
-                let shouldHold = holdNextBadgeWrite.withLock { armed -> Bool in
-                    guard armed else { return false }
+                let shouldHold = holdZeroBadgeWrite.withLock { armed -> Bool in
+                    guard armed, count == 0 else { return false }
                     armed = false
                     return true
                 }
                 if shouldHold {
-                    badgeWriteEntered.signal()
-                    await releaseBadgeWrite.hold()
+                    zeroBadgeWriteEntered.signal()
+                    await releaseZeroBadgeWrite.hold()
                 }
                 appliedBadgeCounts.withLock { $0.append(count) }
+            },
+            badgeDrainSleep: { duration in
+                try await badgeDrainSleeper.sleep(duration)
             }
         )
         let seeded = try await readyAppStateWithCreatedIdentities(notifications: notifications)
@@ -3786,8 +3793,8 @@ struct AppStateBootstrapTests {
         let liveClient = try #require(appState.client)
         let marmot = liveClient.marmot
         // Wait explicitly for the live attention stream's initial `0` snapshot to settle before
-        // seeding `3` or arming `holdNextBadgeWrite`, so the initial snapshot cannot race in
-        // and overwrite `[3]` or consume the held badge write early.
+        // seeding `3` or arming `holdZeroBadgeWrite`, so the initial snapshot cannot race in
+        // and overwrite `[3]` or consume the held `0` badge write early.
         try await eventually {
             appState.accountUnreadStore.summary(forAccountIdHex: seeded.accounts[0].accountIdHex) != nil
         }
@@ -3813,6 +3820,8 @@ struct AppStateBootstrapTests {
         ))
         await notifications.drainApplicationBadgeUpdates()
         #expect(appliedBadgeCounts.withLock { $0 } == [3])
+        try await eventually { badgeDrainSleeper.sleepingCount == 0 }
+        let drainEntriesBeforeSuspension = badgeDrainSleeper.requestedDelays.count
 
         let sleeper = ControlledSleeper()
         let messageId = String(repeating: "a", count: 64)
@@ -3855,24 +3864,34 @@ struct AppStateBootstrapTests {
         try await eventually { sleeper.sleepingCount == 1 }
         #expect(flushedIds.isEmpty)
 
-        // Hold the badge setter during suspension to verify:
-        // 1. SQLCipher closes while the badge setter is still held, and
-        // 2. `startRuntimeSuspension()` does not finish until the badge write drains.
-        holdNextBadgeWrite.withLock { $0 = true }
+        // Hold the `0` badge write during suspension to verify:
+        // 1. SQLCipher closes while the `0` badge write is still held, and
+        // 2. `startRuntimeSuspension()` enters `drainApplicationBadgeUpdates()`
+        //    after storage closes and stays pending until the `0` write completes.
+        holdZeroBadgeWrite.withLock { $0 = true }
         var suspensionCompleted = false
         let suspensionTask = Task { @MainActor in
             await appState.startRuntimeSuspension().value
             suspensionCompleted = true
         }
 
-        try await badgeWriteEntered.wait()
+        try await zeroBadgeWriteEntered.wait()
         try await eventually { marmot.storageIsClosed() }
+        try await eventually {
+            (badgeDrainSleeper.sleepingCount == 1
+                && badgeDrainSleeper.requestedDelays.count > drainEntriesBeforeSuspension)
+                || suspensionCompleted
+        }
+        #expect(badgeDrainSleeper.sleepingCount == 1)
+        #expect(badgeDrainSleeper.requestedDelays.count > drainEntriesBeforeSuspension)
         #expect(!suspensionCompleted)
+        #expect(marmot.storageIsClosed())
 
-        releaseBadgeWrite.signal()
+        releaseZeroBadgeWrite.signal()
         await suspensionTask.value
 
         #expect(suspensionCompleted)
+        #expect(badgeDrainSleeper.sleepingCount == 0)
         #expect(flushedIds == [messageId])
         #expect(storageWasOpenDuringFlush == true)
         #expect(marmot.storageIsClosed())
@@ -4407,11 +4426,17 @@ struct AppStateBootstrapTests {
         let appState = seeded.appState
         let account = seeded.accounts[0]
 
-        // Wait explicitly for the live attention stream's initial `0` snapshot to land and settle
-        // before seeding `2`, so the initial snapshot cannot race in and overwrite the seeded count.
+        // Wait explicitly for the live attention stream's initial `.ready` snapshot to land and
+        // settle before seeding `2`, so the initial snapshot cannot race in and overwrite it.
         try await eventually {
-            appState.accountUnreadStore.summary(forAccountIdHex: account.accountIdHex) != nil
+            guard let snapshot = appState.latestAccountAttention,
+                  let entry = snapshot.accounts.first(where: { $0.accountIdHex == account.accountIdHex }),
+                  case .ready = entry.state else {
+                return false
+            }
+            return true
         }
+        let initialGeneration = try #require(appState.latestAccountAttention?.subscriptionGeneration)
         await notifications.drainApplicationBadgeUpdates()
 
         // 1. Seed a higher attention snapshot (2), then drain attention as suspension does
@@ -4438,22 +4463,29 @@ struct AppStateBootstrapTests {
         #expect(appliedBadgeCounts.withLock { $0.last } == 0)
 
         // Foreground refresh before the new attention subscription emits must NOT replay
-        // the stale pre-suspension `2` snapshot or overwrite the `0` total.
-        let revisionBeforeAttentionRestart = appState.accountUnreadStore
-            .incrementalRevisionSnapshot()[account.accountIdHex] ?? 0
+        // the stale pre-suspension `2` snapshot or write `2` anywhere in the post-reset sequence.
+        appliedBadgeCounts.withLock { $0.removeAll() }
         await appState.refreshAccountUnreadSummaries(awaitBadgeWrite: true)
         await notifications.drainApplicationBadgeUpdates()
         #expect(appState.accountUnreadSummary(forAccountIdHex: account.accountIdHex)?.unreadCount == 0)
-        #expect(appliedBadgeCounts.withLock { $0.last } == 0)
+        let postSuspensionWrites = appliedBadgeCounts.withLock { $0 }
+        #expect(!postSuspensionWrites.contains(2))
+        #expect(postSuspensionWrites.allSatisfy { $0 == 0 })
 
-        // Wait explicitly for the restarted attention subscription's initial `0` snapshot to land
-        // (`applyAttention` always advances `incrementalRevision`, unlike `refreshed`) before
-        // seeding the pre-sign-out `2` snapshot so the initial `0` cannot overwrite it.
+        // Wait explicitly for a fresh `.ready` snapshot from the restarted attention subscription
+        // (ignoring stale replays and `.unavailable` entries) before seeding pre-sign-out `2`.
         try await eventually {
-            (appState.accountUnreadStore.incrementalRevisionSnapshot()[account.accountIdHex] ?? 0)
-                > revisionBeforeAttentionRestart
+            guard let snapshot = appState.latestAccountAttention,
+                  snapshot.subscriptionGeneration != "pre-suspend",
+                  snapshot.subscriptionGeneration != initialGeneration,
+                  let entry = snapshot.accounts.first(where: { $0.accountIdHex == account.accountIdHex }),
+                  case .ready = entry.state else {
+                return false
+            }
+            return true
         }
         await notifications.drainApplicationBadgeUpdates()
+        #expect(!appliedBadgeCounts.withLock { $0 }.contains(2))
 
         // 2. Same guard across sign-out and subsequent sign-in: stale attention snapshot
         //    cannot restore a pre-sign-out count when refreshing before the subscription emits.
@@ -4473,13 +4505,23 @@ struct AppStateBootstrapTests {
         await notifications.drainApplicationBadgeUpdates()
         #expect(appliedBadgeCounts.withLock { $0.last } == 2)
 
+        appliedBadgeCounts.withLock { $0.removeAll() }
         let signedOut = await appState.signOut()
         #expect(signedOut)
+        #expect(appState.activeAccountRef == nil)
         await appState.activateAccount(account.label)
+        #expect(appState.activeAccountRef == account.label)
+        #expect(appState.accounts.first(where: { $0.accountIdHex == account.accountIdHex })?.signedOut == false)
         await appState.refreshAccountUnreadSummaries(awaitBadgeWrite: true)
         await notifications.drainApplicationBadgeUpdates()
         #expect(appState.accountUnreadSummary(forAccountIdHex: account.accountIdHex)?.unreadCount != 2)
-        #expect(appliedBadgeCounts.withLock { $0.last } != 2)
+        try await eventually {
+            appState.accountUnreadSummary(forAccountIdHex: account.accountIdHex)?.unreadCount == 0
+        }
+        await notifications.drainApplicationBadgeUpdates()
+        let postSignOutWrites = appliedBadgeCounts.withLock { $0 }
+        #expect(!postSignOutWrites.contains(2))
+        #expect(postSignOutWrites.last == 0)
 
         await stopReadyRuntime(appState)
     }
@@ -4922,6 +4964,165 @@ struct AppStateBootstrapTests {
         #expect(appState.accountUnreadStore.badgeCount(forAccountIdHex: accountA.accountIdHex) == 2)
         #expect(appState.accountUnreadStore.applicationBadgeCount() == 2)
         #expect(badges.withLock { $0.last } == 2)
+        await stopReadyRuntime(appState)
+    }
+
+    @Test func concurrentSuspensionAndForegroundFlushesPreserveNewerOffWindowMarkerInBothOrders() async throws {
+        let seeded = try await readyAppStateWithCreatedIdentities()
+        let appState = seeded.appState
+        let account = seeded.accounts[0]
+        let leasedClient = try #require(appState.client)
+
+        let groupId = hex("b9")
+        let firstMessageId = hex("c1")
+        let secondMessageId = hex("c2")
+        let offWindowFromA = hex("e1")
+        let offWindowFromB = hex("e2")
+        let firstKey = TimelineHistoryOrderKey(
+            sourceMessageIdHex: firstMessageId, sourceEpoch: 1,
+            kind: MessageSemantics.kindChat, timelineAt: 900, messageIdHex: firstMessageId
+        )
+        let secondKey = TimelineHistoryOrderKey(
+            sourceMessageIdHex: secondMessageId, sourceEpoch: 1,
+            kind: MessageSemantics.kindChat, timelineAt: 910, messageIdHex: secondMessageId
+        )
+
+        func runOrder(finishNewerFirst: Bool) async throws -> String? {
+            let sleeper = ControlledSleeper()
+            let suspensionEntered = TestLatch()
+            let releaseSuspension = TestLatch()
+            let foregroundEntered = TestLatch()
+            let releaseForeground = TestLatch()
+            defer {
+                releaseSuspension.signal()
+                releaseForeground.signal()
+            }
+            let callIndex = Mutex(0)
+
+            let marker = ConversationReadMarker(
+                groupIdHex: groupId,
+                appState: appState,
+                orderKey: { id in
+                    switch id {
+                    case firstMessageId: firstKey
+                    case secondMessageId: secondKey
+                    default: nil
+                    }
+                },
+                onChatListRowUpdated: nil,
+                sleep: { try await sleeper.sleep($0) },
+                markReadWithClient: { _, _, _, _, ids in
+                    let idx = callIndex.withLock { n -> Int in
+                        n += 1
+                        return n
+                    }
+                    if idx == 1 {
+                        suspensionEntered.signal()
+                        await releaseSuspension.hold()
+                        let rowA = chatListRow(
+                            groupIdHex: groupId, title: "Chat", unreadCount: 2,
+                            lastReadMessageIdHex: offWindowFromA
+                        )
+                        return ids.map { TimelineReadMarkResult(messageIdHex: $0, row: rowA, succeeded: true) }
+                    }
+                    foregroundEntered.signal()
+                    await releaseForeground.hold()
+                    let rowB = chatListRow(
+                        groupIdHex: groupId, title: "Chat", unreadCount: 1,
+                        lastReadMessageIdHex: offWindowFromB
+                    )
+                    return ids.map { TimelineReadMarkResult(messageIdHex: $0, row: rowB, succeeded: true) }
+                }
+            )
+
+            // Start older suspension flush A, then newer foreground flush B while A is in flight.
+            marker.advanceWatermark(
+                to: message(id: firstMessageId, groupIdHex: groupId, sender: account.accountIdHex, plaintext: "m1", recordedAt: 900),
+                isDeleted: false
+            )
+            try await eventually { sleeper.sleepingCount == 1 }
+            let suspensionTask = Task { @MainActor in
+                await marker.flushPendingReadMarksForSuspension(using: leasedClient)
+            }
+            try await suspensionEntered.wait()
+
+            marker.advanceWatermark(
+                to: message(id: secondMessageId, groupIdHex: groupId, sender: account.accountIdHex, plaintext: "m2", recordedAt: 910),
+                isDeleted: false
+            )
+            try await eventually { sleeper.sleepingCount == 1 }
+            sleeper.releaseAll()
+            try await foregroundEntered.wait()
+
+            if finishNewerFirst {
+                // Newer foreground flush B finishes first and sets off-window marker B;
+                // older suspension flush A finishing afterward must NOT overwrite or clear it.
+                releaseForeground.signal()
+                try await eventually { marker.readBoundary.unplacedSavedMarker?.messageIdHex == offWindowFromB }
+                releaseSuspension.signal()
+                #expect(await suspensionTask.value)
+            } else {
+                // Older suspension flush A finishes first and sets off-window marker A;
+                // newer foreground flush B finishing afterward advances it to B.
+                releaseSuspension.signal()
+                #expect(await suspensionTask.value)
+                #expect(marker.readBoundary.unplacedSavedMarker?.messageIdHex == offWindowFromA)
+                releaseForeground.signal()
+                try await eventually { marker.readBoundary.unplacedSavedMarker?.messageIdHex == offWindowFromB }
+            }
+            return marker.readBoundary.unplacedSavedMarker?.messageIdHex
+        }
+
+        #expect(try await runOrder(finishNewerFirst: true) == offWindowFromB)
+        #expect(try await runOrder(finishNewerFirst: false) == offWindowFromB)
+        await stopReadyRuntime(appState)
+    }
+
+    @Test func stalledBadgeSetterInScheduledRefreshDoesNotBlockRuntimeSuspension() async throws {
+        let holdNextBadgeWrite = Mutex(false)
+        let badgeWriteEntered = TestLatch()
+        let releaseBadgeWrite = TestLatch()
+        defer { releaseBadgeWrite.signal() }
+        let notifications = AppNotifications.test(
+            applicationBadgeCountSetter: { _ in
+                let shouldHold = holdNextBadgeWrite.withLock { armed -> Bool in
+                    guard armed else { return false }
+                    armed = false
+                    return true
+                }
+                if shouldHold {
+                    badgeWriteEntered.signal()
+                    await releaseBadgeWrite.hold()
+                }
+            },
+            badgeDrainTimeout: .milliseconds(60),
+            badgeDrainSleep: { _ in }
+        )
+        let seeded = try await readyAppStateWithCreatedIdentities(notifications: notifications)
+        let appState = seeded.appState
+        let account = seeded.accounts[0]
+
+        try await eventually {
+            appState.accountUnreadStore.summary(forAccountIdHex: account.accountIdHex) != nil
+        }
+        await notifications.drainApplicationBadgeUpdates()
+
+        // Clear latestAccountAttention without cancelling attentionTask via a departing-profile exit,
+        // then stall the badge setter and fire `scheduleAccountUnreadSummaryRefresh()`.
+        await appState.leaveUnlinkedAccount(accountIdHex: hex("ff"))
+        await notifications.drainApplicationBadgeUpdates()
+
+        holdNextBadgeWrite.withLock { $0 = true }
+        appState.scheduleAccountUnreadSummaryRefresh()
+        try await badgeWriteEntered.wait()
+
+        // Runtime suspension must still close storage and complete within the bounded badge-drain timeout
+        // instead of hanging forever inside `drainUnreadSummaryRefresh()`.
+        await appState.startRuntimeSuspension().value
+        #expect(appState.runtimeSuspendedForBackground)
+        #expect(appState.client == nil)
+        releaseBadgeWrite.signal()
+        await notifications.drainApplicationBadgeUpdates()
         await stopReadyRuntime(appState)
     }
 
