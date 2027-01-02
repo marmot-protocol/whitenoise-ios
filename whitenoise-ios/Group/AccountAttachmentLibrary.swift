@@ -326,9 +326,9 @@ struct AccountAttachmentScope: Equatable {
     }
 }
 
-/// Screen store for the account-wide Media & Files browser. Owns serialized
-/// cursor pagination, bounded filtered-page hops, version/expiry invalidation,
-/// and strict account/runtime isolation.
+/// Screen store for the account-wide Media & Files browser. Delegates cursor
+/// pagination, bounded filtered-page hops, version/expiry invalidation, and
+/// account/runtime isolation to `AttachmentLibraryPagingModel`.
 @MainActor
 @Observable
 final class AccountAttachmentLibraryModel {
@@ -336,7 +336,13 @@ final class AccountAttachmentLibraryModel {
     // https://github.com/swiftlang/swift/issues/88036
     nonisolated deinit {}
 
-    private(set) var items: [AccountAttachmentItem] = []
+    private let paging: AttachmentLibraryPagingModel<
+        AccountAttachmentItem,
+        AccountAttachmentScope,
+        AccountAttachmentQueryFfi
+    >
+
+    var items: [AccountAttachmentItem] { paging.items }
     private(set) var filteredItems: [AccountAttachmentItem] = []
     private(set) var visualItems: [AccountAttachmentItem] = []
     private(set) var visualMonthSections: [SharedMediaLibraryPresentation.MonthSection] = []
@@ -365,34 +371,26 @@ final class AccountAttachmentLibraryModel {
     }
 
     private(set) var selectedGroupIdHex: String?
-    private(set) var isLoading = false
-    private(set) var loadError: String?
-    private(set) var hasNewAttachments = false
-    private(set) var scope: AccountAttachmentScope?
-    private(set) var nextExpiry: UInt64?
+    var isLoading: Bool { paging.isLoading }
+    var loadError: String? { paging.loadError }
+    var hasNewAttachments: Bool { paging.hasNewAttachments }
+    var scope: AccountAttachmentScope? { paging.scope }
+    var nextExpiry: UInt64? { paging.nextExpiry }
+    var didLoad: Bool { paging.didLoad }
+    var hasMore: Bool { paging.hasMore }
+    var waitingForFirstPage: Bool { paging.waitingForFirstPage }
 
-    private var baseline: AccountAttachmentHistoryClient.VersionBox?
-    private var cursor: AccountAttachmentHistoryClient.CursorBox?
-    private var canLoadMore = true
-    private(set) var didLoad = false
-    private var loadedQuery: AccountAttachmentQueryFfi?
-    private var inFlightQuery: AccountAttachmentQueryFfi?
-    private var pendingVersionRefreshNowSeconds: UInt64?
-    private var generation = 0
     private var filterOwnerAccount: String?
-    private let pageLimit: UInt32
-    private let maxFilteredPageHops: Int
 
     init(
         pageLimit: UInt32 = AccountAttachmentLibraryPresentation.defaultPageLimit,
         maxFilteredPageHops: Int = AccountAttachmentLibraryPresentation.maxFilteredPageHops
     ) {
-        self.pageLimit = pageLimit
-        self.maxFilteredPageHops = maxFilteredPageHops
+        paging = AttachmentLibraryPagingModel(
+            pageLimit: pageLimit,
+            maxFilteredPageHops: maxFilteredPageHops
+        )
     }
-
-    var hasMore: Bool { didLoad && canLoadMore }
-    var waitingForFirstPage: Bool { items.isEmpty && (isLoading || (!didLoad && loadError == nil)) }
 
     var currentQuery: AccountAttachmentQueryFfi {
         AccountAttachmentQueryFfi(
@@ -408,13 +406,8 @@ final class AccountAttachmentLibraryModel {
     }
 
     func reset() {
-        generation &+= 1
-        scope = nil
+        paging.reset { self.resetDerivedPresentation() }
         filterOwnerAccount = nil
-        inFlightQuery = nil
-        isLoading = false
-        loadError = nil
-        resetPages()
         selectedGroupIdHex = nil
         searchText = ""
         allowedGroupIds = nil
@@ -472,144 +465,36 @@ final class AccountAttachmentLibraryModel {
         force: Bool = false,
         nextPage: Bool = false
     ) async {
-        guard let newScope else {
-            if let ownerScope, scope == ownerScope {
-                if force || loadedQuery != currentQuery {
-                    generation &+= 1
-                    isLoading = false
-                    inFlightQuery = nil
-                    resetPages()
-                } else if isLoading {
-                    generation &+= 1
-                    isLoading = false
-                    inFlightQuery = nil
+        await paging.load(
+            scope: newScope,
+            ownerScope: ownerScope,
+            accountRef: \.account,
+            hasActiveAccount: hasActiveAccount,
+            query: { self.currentQuery },
+            errorMessage: L10n.string("Couldn't load media and files."),
+            sourceProvider: { Self.pageSource(from: try clientProvider()) },
+            force: force,
+            nextPage: nextPage,
+            onScopeLost: {
+                if !hasActiveAccount {
+                    self.clearFilters()
                 }
-                return
-            }
-            generation &+= 1
-            scope = nil
-            inFlightQuery = nil
-            resetPages()
-            if !hasActiveAccount {
-                filterOwnerAccount = nil
-                selectedGroupIdHex = nil
-                searchText = ""
-                allowedGroupIds = nil
-            }
-            loadError = hasActiveAccount ? nil : L10n.string("Couldn't load media and files.")
-            isLoading = hasActiveAccount
-            return
-        }
-
-        if scope != newScope {
-            let accountChanged = filterOwnerAccount != nil && filterOwnerAccount != newScope.account
-            generation &+= 1
-            scope = newScope
-            filterOwnerAccount = newScope.account
-            isLoading = false
-            inFlightQuery = nil
-            resetPages()
-            if accountChanged {
-                selectedGroupIdHex = nil
-                searchText = ""
-                allowedGroupIds = nil
-            }
-        }
-
-        let queryChanged = (loadedQuery != nil && loadedQuery != currentQuery)
-            || (inFlightQuery != nil && inFlightQuery != currentQuery)
-        guard !isLoading || force || queryChanged, force || nextPage || !didLoad || queryChanged else { return }
-        guard !nextPage || hasMore else { return }
-        if force || queryChanged {
-            generation &+= 1
-            inFlightQuery = nil
-            resetPages()
-        }
-
-        let requestGeneration = generation
-        let query = currentQuery
-        inFlightQuery = query
-        isLoading = true
-        loadError = nil
-        var ownsLoadState = true
-        defer {
-            if ownsLoadState, generation == requestGeneration {
-                isLoading = false
-                inFlightQuery = nil
-            }
-        }
-
-        do {
-            var hops = 0
-            while true {
-                let (entries, pageVersion, pageNextCursor, pageNextExpiry) = try await readNextPage(
-                    in: newScope,
-                    query: query,
-                    requestGeneration: requestGeneration,
-                    clientProvider: clientProvider
-                )
-                guard generation == requestGeneration, scope == newScope else { return }
-
-                let mapped = AccountAttachmentLibraryPresentation.items(from: entries)
-                var seenIDs = Set(items.map(\.id))
-                let uniqueNew = mapped.filter { seenIDs.insert($0.id).inserted }
-                items.append(contentsOf: uniqueNew)
-                baseline = baseline ?? pageVersion
-                cursor = pageNextCursor
-                canLoadMore = pageNextCursor != nil
-                nextExpiry = Self.earliestExpiry(nextExpiry, pageNextExpiry)
-                loadedQuery = query
-                didLoad = true
-                recomputeDerivedPresentation()
-
-                let newlyMatchedCount = uniqueNew.filter {
-                    AccountAttachmentLibraryPresentation.matches(
-                        $0,
-                        category: category,
-                        searchText: searchText,
-                        allowedGroupIds: allowedGroupIds
-                    )
-                }.count
-                let totalMatchedCount = filteredItems.count
-                let shouldContinueForFilter = nextPage
-                    ? AccountAttachmentLibraryPresentation.shouldReadPastFilteredPage(
-                        matchedCount: newlyMatchedCount,
-                        hasMore: canLoadMore
-                    )
-                    : AccountAttachmentLibraryPresentation.shouldReadPastFilteredPage(
-                        matchedCount: totalMatchedCount,
-                        hasMore: canLoadMore
-                    )
-
-                if shouldContinueForFilter, hops < maxFilteredPageHops {
-                    hops += 1
-                    continue
+            },
+            onScopeChanged: { updatedScope in
+                let accountChanged = self.filterOwnerAccount != nil && self.filterOwnerAccount != updatedScope.account
+                self.filterOwnerAccount = updatedScope.account
+                if accountChanged {
+                    self.selectedGroupIdHex = nil
+                    self.searchText = ""
+                    self.allowedGroupIds = nil
                 }
-                break
+            },
+            onPagesReset: { self.resetDerivedPresentation() },
+            onItemsChanged: { self.recomputeDerivedPresentation() },
+            shouldContinueAfterPage: { _, newlyAdded, _, isNextPage, hasMore in
+                self.shouldContinueAfterPage(newlyAdded: newlyAdded, isNextPage: isNextPage, hasMore: hasMore)
             }
-        } catch is CancellationError {
-            return
-        } catch {
-            guard generation == requestGeneration else { return }
-            loadError = L10n.string("Couldn't load media and files.")
-            return
-        }
-
-        guard generation == requestGeneration, scope == newScope else { return }
-        ownsLoadState = false
-        isLoading = false
-        inFlightQuery = nil
-        guard !Task.isCancelled else { return }
-        if let pendingNowSeconds = pendingVersionRefreshNowSeconds {
-            pendingVersionRefreshNowSeconds = nil
-            await refreshVersion(
-                scope: newScope,
-                ownerScope: ownerScope,
-                hasActiveAccount: hasActiveAccount,
-                clientProvider: clientProvider,
-                nowSeconds: pendingNowSeconds
-            )
-        }
+        )
     }
 
     func refreshVersion(
@@ -640,115 +525,69 @@ final class AccountAttachmentLibraryModel {
         clientProvider: @MainActor () throws -> AccountAttachmentHistoryClient,
         nowSeconds: UInt64 = UInt64(Date().timeIntervalSince1970)
     ) async {
-        if isLoading {
-            if let activeScope = scope, currentScope == activeScope {
-                pendingVersionRefreshNowSeconds = max(pendingVersionRefreshNowSeconds ?? nowSeconds, nowSeconds)
-            }
-            return
-        }
-        guard let previous = baseline,
-              let activeScope = scope,
-              currentScope == activeScope else { return }
-
-        if let expiry = nextExpiry, nowSeconds >= expiry {
-            await load(
-                scope: currentScope,
-                ownerScope: ownerScope,
-                hasActiveAccount: hasActiveAccount,
-                clientProvider: clientProvider,
-                force: true
-            )
-            return
-        }
-
-        let ticket = generation
-        do {
-            let client = try clientProvider()
-            let current = try await client.readVersion(activeScope.account)
-            _ = try clientProvider()
-            guard ticket == generation, scope == activeScope else { return }
-            switch client.compareVersion(current, previous) {
-            case .unchanged:
-                break
-            case .additions:
-                hasNewAttachments = true
-            case .restartRequired:
-                await load(
-                    scope: currentScope,
-                    ownerScope: ownerScope,
-                    hasActiveAccount: hasActiveAccount,
-                    clientProvider: clientProvider,
-                    force: true
-                )
-            }
-        } catch {
-            // Explicit pull-to-refresh or Retry surfaces read failures.
-        }
-    }
-
-    private func readNextPage(
-        in activeScope: AccountAttachmentScope,
-        query: AccountAttachmentQueryFfi,
-        requestGeneration: Int,
-        clientProvider: @MainActor () throws -> AccountAttachmentHistoryClient
-    ) async throws -> (
-        entries: [AccountAttachmentEntryFfi],
-        version: AccountAttachmentHistoryClient.VersionBox,
-        nextCursor: AccountAttachmentHistoryClient.CursorBox?,
-        nextExpiry: UInt64?
-    ) {
-        for attempt in 0...1 {
-            try Task.checkCancellation()
-            guard generation == requestGeneration, scope == activeScope, inFlightQuery == query else {
-                throw CancellationError()
-            }
-            let client = try clientProvider()
-            let result = try await client.readPage(
-                activeScope.account,
-                query,
-                pageLimit,
-                cursor
-            )
-            try Task.checkCancellation()
-            _ = try clientProvider()
-            guard generation == requestGeneration, scope == activeScope, inFlightQuery == query else {
-                throw CancellationError()
-            }
-
-            switch result {
-            case .page(let entries, let version, let nextCursor, let pageExpiry):
-                if let previous = baseline,
-                   client.compareVersion(version, previous) == .restartRequired {
-                    resetPages()
-                    guard attempt == 0 else { throw AttachmentReadError.stale }
-                    continue
+        await paging.refreshVersion(
+            scope: currentScope,
+            ownerScope: ownerScope,
+            accountRef: \.account,
+            hasActiveAccount: hasActiveAccount,
+            query: { self.currentQuery },
+            errorMessage: L10n.string("Couldn't load media and files."),
+            sourceProvider: { Self.pageSource(from: try clientProvider()) },
+            nowSeconds: nowSeconds,
+            onScopeLost: {
+                if !hasActiveAccount {
+                    self.clearFilters()
                 }
-                return (entries, version, nextCursor, pageExpiry)
-            case .restartRequired, .cursorMismatch:
-                resetPages()
-                guard attempt == 0 else { throw AttachmentReadError.stale }
-            case .invalidQuery, .invalidLimit:
-                throw AttachmentReadError.unavailable
+            },
+            onScopeChanged: { updatedScope in
+                let accountChanged = self.filterOwnerAccount != nil && self.filterOwnerAccount != updatedScope.account
+                self.filterOwnerAccount = updatedScope.account
+                if accountChanged {
+                    self.selectedGroupIdHex = nil
+                    self.searchText = ""
+                    self.allowedGroupIds = nil
+                }
+            },
+            onPagesReset: { self.resetDerivedPresentation() },
+            onItemsChanged: { self.recomputeDerivedPresentation() },
+            shouldContinueAfterPage: { _, newlyAdded, _, isNextPage, hasMore in
+                self.shouldContinueAfterPage(newlyAdded: newlyAdded, isNextPage: isNextPage, hasMore: hasMore)
             }
-        }
-        throw AttachmentReadError.stale
+        )
     }
 
-    private func resetPages() {
-        items = []
+    private func shouldContinueAfterPage(
+        newlyAdded: [AccountAttachmentItem],
+        isNextPage: Bool,
+        hasMore: Bool
+    ) -> Bool {
+        let newlyMatchedCount = newlyAdded.filter {
+            AccountAttachmentLibraryPresentation.matches(
+                $0,
+                category: category,
+                searchText: searchText,
+                allowedGroupIds: allowedGroupIds
+            )
+        }.count
+        return AccountAttachmentLibraryPresentation.shouldReadPastFilteredPage(
+            matchedCount: isNextPage ? newlyMatchedCount : filteredItems.count,
+            hasMore: hasMore
+        )
+    }
+
+    private func clearFilters() {
+        filterOwnerAccount = nil
+        selectedGroupIdHex = nil
+        searchText = ""
+        allowedGroupIds = nil
+    }
+
+    private func resetDerivedPresentation() {
         filteredItems = []
         visualItems = []
         visualMonthSections = []
         itemByID = [:]
         itemByAttachmentID = [:]
-        baseline = nil
-        cursor = nil
-        canLoadMore = true
-        nextExpiry = nil
-        hasNewAttachments = false
-        loadedQuery = nil
-        pendingVersionRefreshNowSeconds = nil
-        didLoad = false
     }
 
     private func recomputeDerivedPresentation() {
@@ -772,11 +611,40 @@ final class AccountAttachmentLibraryModel {
         itemByAttachmentID = byAttachmentID
     }
 
-    private static func earliestExpiry(_ lhs: UInt64?, _ rhs: UInt64?) -> UInt64? {
-        switch (lhs, rhs) {
-        case (nil, let right): return right
-        case (let left, nil): return left
-        case (let left?, let right?): return min(left, right)
-        }
+    private static func pageSource(
+        from client: AccountAttachmentHistoryClient
+    ) -> AttachmentLibraryPageSource<AccountAttachmentQueryFfi, AccountAttachmentItem> {
+        AttachmentLibraryPageSource(
+            readPage: { accountRef, query, limit, cursorBox in
+                let rawCursor = cursorBox.map { AccountAttachmentHistoryClient.CursorBox(raw: $0.raw) }
+                let result = try await client.readPage(accountRef, query, limit, rawCursor)
+                switch result {
+                case .page(let entries, let version, let nextCursor, let nextExpiry):
+                    let mapped = AccountAttachmentLibraryPresentation.items(from: entries)
+                    return .page(
+                        items: mapped,
+                        version: .init(raw: version.raw),
+                        nextCursor: nextCursor.map { .init(raw: $0.raw) },
+                        canLoadMore: nextCursor != nil,
+                        nextExpiry: nextExpiry
+                    )
+                case .restartRequired:
+                    return .restartRequired
+                case .cursorMismatch:
+                    return .cursorMismatch
+                case .invalidQuery:
+                    return .invalidQuery
+                case .invalidLimit:
+                    return .invalidLimit
+                }
+            },
+            readVersion: { accountRef in
+                let version = try await client.readVersion(accountRef)
+                return .init(raw: version.raw)
+            },
+            compareVersion: { current, previous in
+                client.compareVersion(.init(raw: current.raw), .init(raw: previous.raw))
+            }
+        )
     }
 }
