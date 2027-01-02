@@ -4064,6 +4064,17 @@ public protocol MarmotProtocol: AnyObject, Sendable {
     func cancelRecoveryWords(accountRef: String) async throws
 
     /**
+     * Cancel an active sibling chat recovery episode (`Probing`,
+     * `AwaitingGrantConfirmation`, `Granted`, or `AwaitingConfirmation`)
+     * without discarding the local chat copy. For a live `Granted` episode,
+     * marks the durable grant cancelled while retaining its private
+     * KeyPackages/signers so any late `recovery_welcome` still requires fresh
+     * explicit confirmation via `confirm_group_rejoin`. Returns the updated
+     * `GroupRecoveryStatusFfi`.
+     */
+    func cancelSiblingChatResync(accountRef: String, groupIdHex: String) async throws  -> GroupRecoveryStatusFfi
+
+    /**
      * Replace this account's selection; accepted open polls remain votable after reclassification.
      */
     func castPollVote(accountRef: String, groupIdHex: String, pollEventId: String, optionIds: [String]) async throws  -> SendSummaryFfi
@@ -4266,6 +4277,14 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * managed input copies.
      */
     func confirmRecoveryWords(accountRef: String, answers: [String]) async throws
+
+    /**
+     * Explicitly confirm a pending pre-grant sibling chat recovery offer
+     * (`SiblingChatRecoveryStateFfi::AwaitingGrantConfirmation`, including
+     * superseding an expired grant that retained the signer) and sign/send
+     * its `grant`. Returns the updated `GroupRecoveryStatusFfi`.
+     */
+    func confirmSiblingChatResync(accountRef: String, groupIdHex: String) async throws  -> GroupRecoveryStatusFfi
 
     func contentReports(accountRef: String, groupIdHex: String, messageId: String?, after: String?, limit: UInt32) throws  -> ContentReportPageFfi
 
@@ -6278,7 +6297,9 @@ public protocol MarmotProtocol: AnyObject, Sendable {
      * Set which messages in one chat should notify. An explicit `All` is kept,
      * so a later ReInit cannot bring back an earlier chat's mode. The mute is
      * left unchanged. MDK applies the mode when it builds notification
-     * updates, so an unmuted `DirectMentionsOnly` chat yields only direct mentions.
+     * updates, so an unmuted `DirectMentionsOnly` chat yields only direct
+     * mentions — plus a `RemovedFromGroup` notice (`is_mention = false`) when
+     * this account is removed from the group. A mute still silences it.
      */
     func setChatNotificationMode(accountRef: String, groupIdHex: String, mode: ChatNotificationModeFfi) throws  -> ChatNotificationSettingsFfi
 
@@ -8536,6 +8557,33 @@ open func cancelRecoveryWords(accountRef: String)async throws   {
 }
 
     /**
+     * Cancel an active sibling chat recovery episode (`Probing`,
+     * `AwaitingGrantConfirmation`, `Granted`, or `AwaitingConfirmation`)
+     * without discarding the local chat copy. For a live `Granted` episode,
+     * marks the durable grant cancelled while retaining its private
+     * KeyPackages/signers so any late `recovery_welcome` still requires fresh
+     * explicit confirmation via `confirm_group_rejoin`. Returns the updated
+     * `GroupRecoveryStatusFfi`.
+     */
+open func cancelSiblingChatResync(accountRef: String, groupIdHex: String)async throws  -> GroupRecoveryStatusFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_cancel_sibling_chat_resync(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(groupIdHex)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeGroupRecoveryStatusFfi_lift,
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
      * Replace this account's selection; accepted open polls remain votable after reclassification.
      */
 open func castPollVote(accountRef: String, groupIdHex: String, pollEventId: String, optionIds: [String])async throws  -> SendSummaryFfi  {
@@ -9116,6 +9164,30 @@ open func confirmRecoveryWords(accountRef: String, answers: [String])async throw
             freeFunc: ffi_marmot_uniffi_rust_future_free_void,
             cancelFunc: ffi_marmot_uniffi_rust_future_cancel_void,
             liftFunc: { $0 },
+            errorHandler: FfiConverterTypeMarmotKitError_lift
+        )
+}
+
+    /**
+     * Explicitly confirm a pending pre-grant sibling chat recovery offer
+     * (`SiblingChatRecoveryStateFfi::AwaitingGrantConfirmation`, including
+     * superseding an expired grant that retained the signer) and sign/send
+     * its `grant`. Returns the updated `GroupRecoveryStatusFfi`.
+     */
+open func confirmSiblingChatResync(accountRef: String, groupIdHex: String)async throws  -> GroupRecoveryStatusFfi  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_marmot_uniffi_fn_method_marmot_confirm_sibling_chat_resync(
+                    self.uniffiClonePointer(),
+                    FfiConverterString.lower(accountRef),FfiConverterString.lower(groupIdHex)
+                )
+            },
+            pollFunc: ffi_marmot_uniffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_marmot_uniffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_marmot_uniffi_rust_future_free_rust_buffer,
+            cancelFunc: ffi_marmot_uniffi_rust_future_cancel_rust_buffer,
+            liftFunc: FfiConverterTypeGroupRecoveryStatusFfi_lift,
             errorHandler: FfiConverterTypeMarmotKitError_lift
         )
 }
@@ -14865,7 +14937,9 @@ open func setChatMuted(accountRef: String, groupIdHex: String, mutedUntilMs: Int
      * Set which messages in one chat should notify. An explicit `All` is kept,
      * so a later ReInit cannot bring back an earlier chat's mode. The mute is
      * left unchanged. MDK applies the mode when it builds notification
-     * updates, so an unmuted `DirectMentionsOnly` chat yields only direct mentions.
+     * updates, so an unmuted `DirectMentionsOnly` chat yields only direct
+     * mentions — plus a `RemovedFromGroup` notice (`is_mention = false`) when
+     * this account is removed from the group. A mute still silences it.
      */
 open func setChatNotificationMode(accountRef: String, groupIdHex: String, mode: ChatNotificationModeFfi)throws  -> ChatNotificationSettingsFfi  {
     return try  FfiConverterTypeChatNotificationSettingsFfi_lift(try rustCallWithError(FfiConverterTypeMarmotKitError_lift) {
@@ -49981,13 +50055,17 @@ public struct SiblingChatRecoveryStatusFfi {
     public var startedAt: UInt64
     public var updatedAt: UInt64
     /**
-     * Own sent message ids definitively confirmed absent within the chosen
-     * coordinator's covered history floor (preserved locally; never auto-resent).
+     * Reserved for host upgrade compatibility (empty under `marmot#574`,
+     * where the superseded wire-level 64-ID message diff was removed;
+     * pre-existing local undelivered markers on disk remain preserved).
      */
     public var confirmedMissingOwnMessageIds: [String]
     /**
-     * Presentation-only flag indicating some local own messages exceeded the
-     * probe window or predated the coordinator's history floor.
+     * Presentation-only flag indicating this usable local copy has own sent
+     * messages on the probed epoch (sent before or after probing) whose
+     * delivery on the canonical branch is unverified, requiring user
+     * confirmation before replacing local state; never marks individual
+     * messages undelivered.
      */
     public var deliveryUnverified: Bool
     /**
@@ -50000,12 +50078,16 @@ public struct SiblingChatRecoveryStatusFfi {
     // declare one manually.
     public init(state: SiblingChatRecoveryStateFfi, trigger: SiblingChatRecoveryTriggerFfi, startedAt: UInt64, updatedAt: UInt64,
         /**
-         * Own sent message ids definitively confirmed absent within the chosen
-         * coordinator's covered history floor (preserved locally; never auto-resent).
+         * Reserved for host upgrade compatibility (empty under `marmot#574`,
+         * where the superseded wire-level 64-ID message diff was removed;
+         * pre-existing local undelivered markers on disk remain preserved).
          */confirmedMissingOwnMessageIds: [String],
         /**
-         * Presentation-only flag indicating some local own messages exceeded the
-         * probe window or predated the coordinator's history floor.
+         * Presentation-only flag indicating this usable local copy has own sent
+         * messages on the probed epoch (sent before or after probing) whose
+         * delivery on the canonical branch is unverified, requiring user
+         * confirmation before replacing local state; never marks individual
+         * messages undelivered.
          */deliveryUnverified: Bool,
         /**
          * True when no sibling has authority to heal this chat, directing the host
@@ -58942,7 +59024,9 @@ public enum ChatNotificationModeFfi {
      */
     case all
     /**
-     * Only messages that mention this account directly should notify.
+     * Only messages that mention this account directly should notify, plus
+     * a `RemovedFromGroup` notice (with `is_mention = false`) when this
+     * account is removed from the group. A mute still silences it.
      */
     case directMentionsOnly
 }
@@ -74848,6 +74932,11 @@ public enum SiblingChatRecoveryStateFfi {
 
     case probing
     case granted
+    /**
+     * A `recovery_welcome` arrived after `grant` issuance and requires fresh
+     * explicit user confirmation via `confirm_group_rejoin` or dismissal via
+     * `decline_group_rejoin`.
+     */
     case awaitingConfirmation
     case healed
     case alreadyConverged
@@ -74855,6 +74944,18 @@ public enum SiblingChatRecoveryStateFfi {
     case noHealthySibling
     case fallbackNip59
     case failed
+    /**
+     * A sibling offer requires explicit user confirmation before signing or
+     * sending a `grant` (confirm via `confirm_sibling_chat_resync` or cancel
+     * via `cancel_sibling_chat_resync`).
+     */
+    case awaitingGrantConfirmation
+    /**
+     * The requester explicitly cancelled the recovery episode (pre-grant, or
+     * post-grant while retaining private KeyPackages/signers so any late
+     * `recovery_welcome` still requires fresh confirmation).
+     */
+    case cancelled
 }
 
 
@@ -74889,6 +74990,10 @@ public struct FfiConverterTypeSiblingChatRecoveryStateFfi: FfiConverterRustBuffe
         case 8: return .fallbackNip59
 
         case 9: return .failed
+
+        case 10: return .awaitingGrantConfirmation
+
+        case 11: return .cancelled
 
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -74932,6 +75037,14 @@ public struct FfiConverterTypeSiblingChatRecoveryStateFfi: FfiConverterRustBuffe
 
         case .failed:
             writeInt(&buf, Int32(9))
+
+
+        case .awaitingGrantConfirmation:
+            writeInt(&buf, Int32(10))
+
+
+        case .cancelled:
+            writeInt(&buf, Int32(11))
 
         }
     }
@@ -82482,6 +82595,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_cancel_recovery_words() != 40945) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_cancel_sibling_chat_resync() != 60061) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_marmot_uniffi_checksum_method_marmot_cast_poll_vote() != 29948) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -82564,6 +82680,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_confirm_recovery_words() != 598) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_marmot_uniffi_checksum_method_marmot_confirm_sibling_chat_resync() != 46811) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_content_reports() != 24193) {
@@ -83364,7 +83483,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_marmot_uniffi_checksum_method_marmot_set_chat_muted() != 2907) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_marmot_uniffi_checksum_method_marmot_set_chat_notification_mode() != 59352) {
+    if (uniffi_marmot_uniffi_checksum_method_marmot_set_chat_notification_mode() != 5600) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_marmot_uniffi_checksum_method_marmot_set_chat_pinned() != 60031) {
