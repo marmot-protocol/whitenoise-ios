@@ -58,6 +58,7 @@ struct GroupDetailsView: View {
     @State private var blockReload = 0
     @State private var contactIdentity = ProfileAddressVerificationModel()
     @State private var confirmsSiblingRepair = false
+    @State private var confirmsSiblingGrant = false
     @State private var rejoinSelection: GroupRejoinSelection?
     @State private var recoveryRoute: RuntimeEventRouter.GroupRecoveryUpdate?
 
@@ -397,6 +398,28 @@ struct GroupDetailsView: View {
             Button(L10n.string("Cancel"), role: .cancel) {}
         } message: {
             Text(SiblingChatRecoveryPresentation.confirmationMessage)
+        }
+        .onChange(of: viewModel.recovery.status?.siblingRecovery?.state) { _, next in
+            if next != .awaitingGrantConfirmation { confirmsSiblingGrant = false }
+        }
+        .onChange(of: appState.activeAccountRef) { confirmsSiblingGrant = false }
+        .onChange(of: appState.runtimeGeneration) { confirmsSiblingGrant = false }
+        .alert(SiblingChatRecoveryPresentation.grantConfirmationTitle, isPresented: $confirmsSiblingGrant) {
+            Button(SiblingChatRecoveryPresentation.confirmActionTitle) {
+                Task {
+                    _ = await viewModel.recovery.confirmSiblingResync(
+                        using: appState,
+                        groupID: viewModel.group.groupIdHex
+                    )
+                }
+            }
+            Button(L10n.string("Cancel"), role: .cancel) {}
+        } message: {
+            Text(
+                SiblingChatRecoveryPresentation.grantConfirmationMessage(
+                    deliveryUnverified: viewModel.recovery.status?.siblingRecovery?.deliveryUnverified == true
+                )
+            )
         }
         .groupRejoinInvitationSheet(
             selection: $rejoinSelection,
@@ -1031,24 +1054,69 @@ struct GroupDetailsView: View {
     private var shouldShowSiblingRecoverySection: Bool {
         canOfferSiblingRepair
             || viewModel.recovery.status?.siblingRecovery != nil
-            || viewModel.recovery.isRequestingSiblingResync
+            || viewModel.recovery.isSiblingResyncBusy
             || viewModel.recovery.siblingResyncError != nil
     }
 
     @ViewBuilder
     private var siblingRecoverySection: some View {
         let siblingStatus = viewModel.recovery.status?.siblingRecovery
+        let siblingDisplay = siblingStatus.map(SiblingChatRecoveryPresentation.display(for:))
         let rejoinOffers = viewModel.recovery.status?.rejoinInvitations ?? []
         Section {
-            if siblingStatus != nil || viewModel.recovery.isRequestingSiblingResync || viewModel.recovery.siblingResyncError != nil {
+            if siblingStatus != nil || viewModel.recovery.isSiblingResyncBusy || viewModel.recovery.siblingResyncError != nil {
                 SiblingChatRecoveryStatusContent(
                     status: siblingStatus,
-                    isRequesting: viewModel.recovery.isRequestingSiblingResync,
-                    error: viewModel.recovery.siblingResyncError
+                    activeAction: viewModel.recovery.activeSiblingResyncAction,
+                    error: viewModel.recovery.siblingResyncError,
+                    errorAction: viewModel.recovery.siblingResyncErrorAction
                 )
                 .padding(.vertical, 2)
             }
-            if siblingStatus.map(SiblingChatRecoveryPresentation.display(for:))?.leadsToRejoinConfirmation == true {
+            if siblingDisplay?.leadsToGrantConfirmation == true {
+                Button {
+                    confirmsSiblingGrant = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Label(
+                            SiblingChatRecoveryPresentation.confirmActionTitle,
+                            systemImage: "checkmark.circle"
+                        )
+                        if viewModel.recovery.activeSiblingResyncAction == .confirming {
+                            Spacer(minLength: 8)
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(.rect)
+                }
+                .disabled(viewModel.recovery.isSiblingResyncBusy)
+                Button {
+                    Task {
+                        _ = await viewModel.recovery.cancelSiblingResync(
+                            using: appState,
+                            groupID: viewModel.group.groupIdHex
+                        )
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Label(
+                            SiblingChatRecoveryPresentation.cancelActionTitle,
+                            systemImage: "xmark.circle"
+                        )
+                        if viewModel.recovery.activeSiblingResyncAction == .cancelling {
+                            Spacer(minLength: 8)
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(.rect)
+                }
+                .disabled(viewModel.recovery.isSiblingResyncBusy)
+            }
+            if siblingDisplay?.leadsToRejoinConfirmation == true {
                 ForEach(rejoinOffers, id: \.welcomeIdHex) { offer in
                     Button {
                         rejoinSelection = GroupRejoinSelection.make(for: offer, using: appState)
@@ -1058,7 +1126,7 @@ struct GroupDetailsView: View {
                     .disabled(viewModel.recovery.isBusy)
                 }
             }
-            if canOfferSiblingRepair {
+            if canOfferSiblingRepair, siblingDisplay?.leadsToGrantConfirmation != true {
                 Button {
                     confirmsSiblingRepair = true
                 } label: {
@@ -1076,7 +1144,7 @@ struct GroupDetailsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(.rect)
                 }
-                .disabled(viewModel.recovery.isRequestingSiblingResync)
+                .disabled(viewModel.recovery.isSiblingResyncBusy)
             }
         } header: {
             Text("Recovery")

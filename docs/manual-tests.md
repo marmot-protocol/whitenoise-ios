@@ -507,8 +507,11 @@ microphone on a Mac without one.
       chat's Group/Chat Info on the affected device while keeping White Noise
       open on the healthy device, tap **Repair from Another Device**, and
       confirm. Progress updates live while staying on Info (and in the
-      conversation recovery banner), leads to **Review Rejoin Invitation** when
-      confirmation is required, and keeps existing message history.
+      conversation recovery banner). When MDK requires pre-grant consent
+      (`awaitingGrantConfirmation`), confirm with **Confirm Repair** (or cancel
+      with **Cancel Repair** / **Cancel** without changing local state); when
+      post-grant confirmation is required, finish via **Review Rejoin
+      Invitation**; existing message history stays on the device.
 - [ ] Block one group relay right after a group change, wait two minutes, then
       make another change. "Last group change not delivered" appears; Continue
       anyway publishes the change.

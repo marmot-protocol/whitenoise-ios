@@ -8,6 +8,8 @@ nonisolated struct GroupRecoveryCalls: Sendable {
     var setAsideChats: @MainActor (MarmotClient, _ accountRef: String) async throws -> [AppQuarantinedGroupFfi]
     var repair: @MainActor (MarmotClient, _ accountRef: String, _ groupIdHex: String) async throws -> Bool
     var requestSiblingResync: @MainActor (MarmotClient, _ accountRef: String, _ groupIdHex: String) async throws -> GroupRecoveryStatusFfi
+    var confirmSiblingResync: @MainActor (MarmotClient, _ accountRef: String, _ groupIdHex: String) async throws -> GroupRecoveryStatusFfi
+    var cancelSiblingResync: @MainActor (MarmotClient, _ accountRef: String, _ groupIdHex: String) async throws -> GroupRecoveryStatusFfi
 
     init(
         status: @escaping @MainActor (MarmotClient, _ accountRef: String, _ groupIdHex: String) async throws -> GroupRecoveryStatusFfi,
@@ -15,25 +17,41 @@ nonisolated struct GroupRecoveryCalls: Sendable {
         repair: @escaping @MainActor (MarmotClient, _ accountRef: String, _ groupIdHex: String) async throws -> Bool,
         requestSiblingResync: @escaping @MainActor (MarmotClient, _ accountRef: String, _ groupIdHex: String) async throws -> GroupRecoveryStatusFfi = {
             try await $0.requestSiblingChatResync(accountRef: $1, groupIdHex: $2)
+        },
+        confirmSiblingResync: @escaping @MainActor (MarmotClient, _ accountRef: String, _ groupIdHex: String) async throws -> GroupRecoveryStatusFfi = {
+            try await $0.confirmSiblingChatResync(accountRef: $1, groupIdHex: $2)
+        },
+        cancelSiblingResync: @escaping @MainActor (MarmotClient, _ accountRef: String, _ groupIdHex: String) async throws -> GroupRecoveryStatusFfi = {
+            try await $0.cancelSiblingChatResync(accountRef: $1, groupIdHex: $2)
         }
     ) {
         self.status = status
         self.setAsideChats = setAsideChats
         self.repair = repair
         self.requestSiblingResync = requestSiblingResync
+        self.confirmSiblingResync = confirmSiblingResync
+        self.cancelSiblingResync = cancelSiblingResync
     }
 
     static let live = GroupRecoveryCalls(
         status: { try await $0.groupRecoveryStatus(accountRef: $1, groupIdHex: $2) },
         setAsideChats: { try await $0.quarantinedGroups(accountRef: $1) },
         repair: { try await $0.retryHydrateQuarantinedGroup(accountRef: $1, groupIdHex: $2) },
-        requestSiblingResync: { try await $0.requestSiblingChatResync(accountRef: $1, groupIdHex: $2) }
+        requestSiblingResync: { try await $0.requestSiblingChatResync(accountRef: $1, groupIdHex: $2) },
+        confirmSiblingResync: { try await $0.confirmSiblingChatResync(accountRef: $1, groupIdHex: $2) },
+        cancelSiblingResync: { try await $0.cancelSiblingChatResync(accountRef: $1, groupIdHex: $2) }
     )
 }
 
 /// Maps MDK's sibling chat repair states and refusal codes to plain user copy
-/// in one place (marmot-protocol/mdk#5252 may add states or consent steps later).
+/// in one place.
 nonisolated enum SiblingChatRecoveryPresentation {
+    enum Action: Equatable, Sendable {
+        case requesting
+        case confirming
+        case cancelling
+    }
+
     enum Tone: Equatable, Sendable {
         case inProgress
         case success
@@ -46,6 +64,7 @@ nonisolated enum SiblingChatRecoveryPresentation {
         let message: String
         let missingOwnMessagesNote: String?
         let tone: Tone
+        let leadsToGrantConfirmation: Bool
         let leadsToRejoinConfirmation: Bool
 
         var isInProgress: Bool { tone == .inProgress }
@@ -68,17 +87,19 @@ nonisolated enum SiblingChatRecoveryPresentation {
     }
 
     /// Resolves what the recovery banner/section shows from live status, an
-    /// active request and a failed start. In-flight requests take precedence
-    /// over a prior terminal result, and missing-message warnings stay visible
+    /// active action and a failed action. In-flight actions take precedence
+    /// over a prior terminal result, and delivery warnings stay visible
     /// regardless of errors or retries.
     static func content(
         status: SiblingChatRecoveryStatusFfi?,
-        isRequesting: Bool,
-        error: String?
+        activeAction: Action? = nil,
+        error: String?,
+        errorAction: Action? = nil
     ) -> Content? {
         let display = status.map(Self.display(for:))
         let missingNote = display?.missingOwnMessagesNote
-        if isRequesting {
+        switch activeAction {
+        case .requesting:
             return Content(
                 title: L10n.string("Checking your other devices…"),
                 message: L10n.string("Asking your other linked devices for a working copy of this chat. Keep White Noise open on one where the chat works."),
@@ -86,10 +107,36 @@ nonisolated enum SiblingChatRecoveryPresentation {
                 isError: false,
                 tone: .inProgress
             )
+        case .confirming:
+            return Content(
+                title: L10n.string("Confirming chat repair…"),
+                message: L10n.string("Authorizing another linked device to send a working copy of this chat. Keep White Noise open while it finishes."),
+                missingOwnMessagesNote: missingNote,
+                isError: false,
+                tone: .inProgress
+            )
+        case .cancelling:
+            return Content(
+                title: L10n.string("Cancelling chat repair…"),
+                message: L10n.string("Keeping this device’s local copy of this chat."),
+                missingOwnMessagesNote: missingNote,
+                isError: false,
+                tone: .inProgress
+            )
+        case nil:
+            break
         }
         if let error {
+            let title: String = switch errorAction {
+            case .confirming:
+                L10n.string("Couldn’t confirm chat repair")
+            case .cancelling:
+                L10n.string("Couldn’t cancel chat repair")
+            case .requesting, nil:
+                L10n.string("Couldn’t start chat repair")
+            }
             return Content(
-                title: L10n.string("Couldn’t start chat repair"),
+                title: title,
                 message: error,
                 missingOwnMessagesNote: missingNote,
                 isError: true,
@@ -110,6 +157,16 @@ nonisolated enum SiblingChatRecoveryPresentation {
     static var confirmationTitle: String { L10n.string("Repair from Another Device?") }
     static var confirmationMessage: String {
         L10n.string("This asks your other linked devices for a working copy of this chat. Keep White Noise open on one where the chat works. Your message history stays on this device.")
+    }
+    static var confirmActionTitle: String { L10n.string("Confirm Repair") }
+    static var cancelActionTitle: String { L10n.string("Cancel Repair") }
+    static var grantConfirmationTitle: String { L10n.string("Confirm Chat Repair?") }
+
+    static func grantConfirmationMessage(deliveryUnverified: Bool) -> String {
+        if deliveryUnverified {
+            return L10n.string("Confirming lets another linked device replace this device’s chat state. Some messages you sent from this device couldn’t be verified on your other devices. Your saved message history stays on this device.")
+        }
+        return L10n.string("Confirming lets another linked device replace this device’s chat state. Your saved message history stays on this device.")
     }
 
     /// Offered only for ordinary chats (never device groups) and only when the
@@ -132,15 +189,20 @@ nonisolated enum SiblingChatRecoveryPresentation {
     }
 
     static func display(for status: SiblingChatRecoveryStatusFfi) -> Display {
-        let missingNote: String? = status.confirmedMissingOwnMessageIds.isEmpty
-            ? nil
-            : L10n.string("Some of your messages may not have reached others. They stay on this device and won’t be sent again.")
+        let missingNote: String? = if !status.confirmedMissingOwnMessageIds.isEmpty {
+            L10n.string("Some of your messages may not have reached others. They stay on this device and won’t be sent again.")
+        } else if status.deliveryUnverified && status.state != .cancelled {
+            L10n.string("Some messages you sent from this device couldn’t be verified on your other devices. They stay on this device and won’t be sent again.")
+        } else {
+            nil
+        }
         if status.state == .failed, status.requiresAdminResync {
             return Display(
                 title: L10n.string("Admin help needed"),
                 message: L10n.string("An admin needs to re-add this device to repair this chat."),
                 missingOwnMessagesNote: missingNote,
                 tone: .warning,
+                leadsToGrantConfirmation: false,
                 leadsToRejoinConfirmation: false
             )
         }
@@ -151,6 +213,7 @@ nonisolated enum SiblingChatRecoveryPresentation {
                 message: L10n.string("Asking your other linked devices for a working copy of this chat. Keep White Noise open on one where the chat works."),
                 missingOwnMessagesNote: missingNote,
                 tone: .inProgress,
+                leadsToGrantConfirmation: false,
                 leadsToRejoinConfirmation: false
             )
         case .awaitingGrantConfirmation:
@@ -159,6 +222,7 @@ nonisolated enum SiblingChatRecoveryPresentation {
                 message: L10n.string("Another linked device offered a working copy of this chat. Confirm before replacing this device’s chat state."),
                 missingOwnMessagesNote: missingNote,
                 tone: .warning,
+                leadsToGrantConfirmation: true,
                 leadsToRejoinConfirmation: false
             )
         case .granted:
@@ -167,6 +231,7 @@ nonisolated enum SiblingChatRecoveryPresentation {
                 message: L10n.string("Another linked device is sending a working copy of this chat. Keep White Noise open while it finishes."),
                 missingOwnMessagesNote: missingNote,
                 tone: .inProgress,
+                leadsToGrantConfirmation: false,
                 leadsToRejoinConfirmation: false
             )
         case .awaitingConfirmation:
@@ -175,6 +240,7 @@ nonisolated enum SiblingChatRecoveryPresentation {
                 message: L10n.string("Another linked device sent a working copy of this chat. Review the rejoin invitation to finish repairing it."),
                 missingOwnMessagesNote: missingNote,
                 tone: .warning,
+                leadsToGrantConfirmation: false,
                 leadsToRejoinConfirmation: true
             )
         case .healed:
@@ -183,6 +249,7 @@ nonisolated enum SiblingChatRecoveryPresentation {
                 message: L10n.string("This chat was repaired from another device. Your message history stays on this device."),
                 missingOwnMessagesNote: missingNote,
                 tone: .success,
+                leadsToGrantConfirmation: false,
                 leadsToRejoinConfirmation: false
             )
         case .alreadyConverged:
@@ -191,6 +258,7 @@ nonisolated enum SiblingChatRecoveryPresentation {
                 message: L10n.string("This device already matches your other linked devices."),
                 missingOwnMessagesNote: missingNote,
                 tone: .neutral,
+                leadsToGrantConfirmation: false,
                 leadsToRejoinConfirmation: false
             )
         case .requiresAdminResync:
@@ -199,6 +267,7 @@ nonisolated enum SiblingChatRecoveryPresentation {
                 message: L10n.string("An admin needs to re-add this device to repair this chat."),
                 missingOwnMessagesNote: missingNote,
                 tone: .warning,
+                leadsToGrantConfirmation: false,
                 leadsToRejoinConfirmation: false
             )
         case .noHealthySibling:
@@ -207,6 +276,7 @@ nonisolated enum SiblingChatRecoveryPresentation {
                 message: L10n.string("Open the chat on another linked device where it works and try again."),
                 missingOwnMessagesNote: missingNote,
                 tone: .warning,
+                leadsToGrantConfirmation: false,
                 leadsToRejoinConfirmation: false
             )
         case .fallbackNip59:
@@ -215,6 +285,7 @@ nonisolated enum SiblingChatRecoveryPresentation {
                 message: L10n.string("Asking your other linked devices for a working copy of this chat. Keep White Noise open on one where the chat works."),
                 missingOwnMessagesNote: missingNote,
                 tone: .inProgress,
+                leadsToGrantConfirmation: false,
                 leadsToRejoinConfirmation: false
             )
         case .cancelled:
@@ -223,6 +294,7 @@ nonisolated enum SiblingChatRecoveryPresentation {
                 message: L10n.string("Chat repair was cancelled. Your local copy of this chat wasn’t changed."),
                 missingOwnMessagesNote: missingNote,
                 tone: .neutral,
+                leadsToGrantConfirmation: false,
                 leadsToRejoinConfirmation: false
             )
         case .failed:
@@ -231,19 +303,25 @@ nonisolated enum SiblingChatRecoveryPresentation {
                 message: L10n.string("Couldn’t repair this chat from another device. Open the chat on another device where it works and try again."),
                 missingOwnMessagesNote: missingNote,
                 tone: .warning,
+                leadsToGrantConfirmation: false,
                 leadsToRejoinConfirmation: false
             )
         }
     }
 
-    static func errorMessage(for error: Error) -> String {
+    static func errorMessage(for error: Error, action: Action = .requesting) -> String {
         if let refusal = DeviceGroupRefusal(error: error) {
             return refusal.message
         }
-        return UserFacingError.message(
-            for: error,
-            fallbackMessage: L10n.string("Couldn’t start chat repair. Try again.")
-        )
+        let fallback: String = switch action {
+        case .confirming:
+            L10n.string("Couldn’t confirm chat repair. Try again.")
+        case .cancelling:
+            L10n.string("Couldn’t cancel chat repair. Try again.")
+        case .requesting:
+            L10n.string("Couldn’t start chat repair. Try again.")
+        }
+        return UserFacingError.message(for: error, fallbackMessage: fallback)
     }
 }
 
@@ -271,9 +349,12 @@ final class GroupRecoveryModel {
     private(set) var reinitSuccessorNotReceived = false
     private(set) var isDismissingReinitNotice = false
     private(set) var reinitDismissError: String?
-    /// Tracks an explicit "Repair from Another Device" request in flight.
-    private(set) var isRequestingSiblingResync = false
+    /// Tracks an explicit sibling chat repair action in flight.
+    private(set) var activeSiblingResyncAction: SiblingChatRecoveryPresentation.Action?
+    var isRequestingSiblingResync: Bool { activeSiblingResyncAction == .requesting }
+    var isSiblingResyncBusy: Bool { activeSiblingResyncAction != nil }
     private(set) var siblingResyncError: String?
+    private(set) var siblingResyncErrorAction: SiblingChatRecoveryPresentation.Action?
     private(set) var showedSiblingRepairThisSession = false
     private var generation = UUID()
     private var readTicket = UUID()
@@ -305,8 +386,9 @@ final class GroupRecoveryModel {
         reinitSuccessorNotReceived = false
         isDismissingReinitNotice = false
         reinitDismissError = nil
-        isRequestingSiblingResync = false
+        activeSiblingResyncAction = nil
         siblingResyncError = nil
+        siblingResyncErrorAction = nil
         showedSiblingRepairThisSession = false
     }
 
@@ -358,6 +440,7 @@ final class GroupRecoveryModel {
             errorMessage = nil
             if next.siblingRecovery != nil {
                 siblingResyncError = nil
+                siblingResyncErrorAction = nil
             }
         case .failure:
             // Keep an existing offer for inspection, but let MDK revalidate every decision.
@@ -366,42 +449,103 @@ final class GroupRecoveryModel {
     }
 
     /// Asks MDK to request a working copy of this chat from another linked device.
-    /// One request per tap; account switches, runtime restarts and late replies are dropped.
+    /// One action at a time; account switches, runtime restarts and late replies are dropped.
     @discardableResult
     func requestSiblingResync(using appState: AppState, groupID: String) async -> Bool {
-        guard !isRequestingSiblingResync, appState.canUseRuntimeForForegroundWork,
+        guard !isSiblingResyncBusy, appState.canUseRuntimeForForegroundWork,
               let account = appState.activeAccountRef else { return false }
         if accountRef != account || runtimeGeneration != appState.runtimeGeneration {
             invalidate()
             accountRef = account
             runtimeGeneration = appState.runtimeGeneration
         }
+        return await runSiblingResyncAction(
+            .requesting,
+            account: account,
+            groupID: groupID,
+            using: appState,
+            refreshOnFailure: false
+        ) { client, account, groupID in
+            try await self.calls.requestSiblingResync(client, account, groupID)
+        }
+    }
+
+    /// Confirms a pending pre-grant sibling chat repair offer (`awaitingGrantConfirmation`)
+    /// displayed for the active profile and runtime generation.
+    @discardableResult
+    func confirmSiblingResync(using appState: AppState, groupID: String) async -> Bool {
+        guard !isSiblingResyncBusy, matches(appState), let accountRef,
+              status?.groupIdHex == groupID,
+              status?.siblingRecovery?.state == .awaitingGrantConfirmation else { return false }
+        return await runSiblingResyncAction(
+            .confirming,
+            account: accountRef,
+            groupID: groupID,
+            using: appState,
+            refreshOnFailure: true
+        ) { client, account, groupID in
+            try await self.calls.confirmSiblingResync(client, account, groupID)
+        }
+    }
+
+    /// Cancels an active sibling chat repair episode without discarding the local chat copy.
+    @discardableResult
+    func cancelSiblingResync(using appState: AppState, groupID: String) async -> Bool {
+        guard !isSiblingResyncBusy, matches(appState), let accountRef,
+              status?.groupIdHex == groupID,
+              status?.siblingRecovery != nil else { return false }
+        return await runSiblingResyncAction(
+            .cancelling,
+            account: accountRef,
+            groupID: groupID,
+            using: appState,
+            refreshOnFailure: true
+        ) { client, account, groupID in
+            try await self.calls.cancelSiblingResync(client, account, groupID)
+        }
+    }
+
+    private func runSiblingResyncAction(
+        _ action: SiblingChatRecoveryPresentation.Action,
+        account: String,
+        groupID: String,
+        using appState: AppState,
+        refreshOnFailure: Bool,
+        operation: @MainActor (MarmotClient, String, String) async throws -> GroupRecoveryStatusFfi
+    ) async -> Bool {
         let context = generation
         let ticket = UUID()
-        isRequestingSiblingResync = true
+        activeSiblingResyncAction = action
         siblingResyncError = nil
+        siblingResyncErrorAction = nil
         readTicket = ticket
-        defer { if generation == context { isRequestingSiblingResync = false } }
+        defer { if generation == context { activeSiblingResyncAction = nil } }
         do {
             let lease = try appState.runtimeLifecycle.beginForegroundRuntimeMutation()
             defer { appState.runtimeLifecycle.endForegroundRuntimeMutation(lease) }
-            let next = try await calls.requestSiblingResync(lease.client, account, groupID)
+            let next = try await operation(lease.client, account, groupID)
             guard !Task.isCancelled, generation == context, matches(appState) else { return false }
             guard next.groupIdHex == groupID else { return false }
-            showedSiblingRepairThisSession = true
+            showedSiblingRepairThisSession = action != .cancelling
             if readTicket == ticket {
                 readTicket = UUID()
                 status = next
                 errorMessage = nil
                 return true
             }
-            // A refresh overlapped while this request was suspended; re-read
+            // A refresh overlapped while this action was suspended; re-read
             // authoritatively instead of letting the earlier response win.
             await refresh(using: appState, groupID: groupID)
             return !Task.isCancelled && generation == context && matches(appState)
         } catch {
             guard !Task.isCancelled, generation == context, matches(appState) else { return false }
-            siblingResyncError = SiblingChatRecoveryPresentation.errorMessage(for: error)
+            let message = SiblingChatRecoveryPresentation.errorMessage(for: error, action: action)
+            if refreshOnFailure {
+                await refresh(using: appState, groupID: groupID)
+                guard !Task.isCancelled, generation == context, matches(appState) else { return false }
+            }
+            siblingResyncError = message
+            siblingResyncErrorAction = action
             return false
         }
     }
@@ -539,7 +683,7 @@ final class GroupRecoveryModel {
 
     /// Whether the conversation's top recovery banner should render sibling repair state.
     var showsSiblingRecoveryBanner: Bool {
-        if isRequestingSiblingResync || siblingResyncError != nil { return true }
+        if isSiblingResyncBusy || siblingResyncError != nil { return true }
         guard let sibling = status?.siblingRecovery else { return false }
         return showedSiblingRepairThisSession
             || SiblingChatRecoveryPresentation.display(for: sibling).showsInConversationBanner
