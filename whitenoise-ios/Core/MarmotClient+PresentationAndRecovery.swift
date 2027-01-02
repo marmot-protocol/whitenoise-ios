@@ -52,6 +52,14 @@ extension MarmotClient {
         try await marmot.requestSiblingChatResync(accountRef: accountRef, groupIdHex: groupIdHex)
     }
 
+    func confirmSiblingChatResync(accountRef: String, groupIdHex: String) async throws -> GroupRecoveryStatusFfi {
+        try await marmot.confirmSiblingChatResync(accountRef: accountRef, groupIdHex: groupIdHex)
+    }
+
+    func cancelSiblingChatResync(accountRef: String, groupIdHex: String) async throws -> GroupRecoveryStatusFfi {
+        try await marmot.cancelSiblingChatResync(accountRef: accountRef, groupIdHex: groupIdHex)
+    }
+
     func confirmGroupRejoin(accountRef: String, offer: GroupRejoinInvitationFfi) async throws -> GroupRecoveryStatusFfi {
         try await marmot.confirmGroupRejoin(
             accountRef: accountRef, welcomeIdHex: offer.welcomeIdHex, localStateToken: offer.localStateToken

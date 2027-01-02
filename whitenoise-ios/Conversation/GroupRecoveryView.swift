@@ -134,8 +134,15 @@ struct GroupRecoveryView: View {
             if model.showsSiblingRecoveryBanner {
                 SiblingChatRecoveryBanner(
                     status: model.status?.siblingRecovery,
-                    isRequesting: model.isRequestingSiblingResync,
-                    error: model.siblingResyncError
+                    activeAction: model.activeSiblingResyncAction,
+                    error: model.siblingResyncError,
+                    errorAction: model.siblingResyncErrorAction,
+                    onConfirm: {
+                        Task { _ = await model.confirmSiblingResync(using: appState, groupID: groupID) }
+                    },
+                    onCancel: {
+                        Task { _ = await model.cancelSiblingResync(using: appState, groupID: groupID) }
+                    }
                 )
             }
             if let status = model.status {
@@ -192,14 +199,16 @@ struct GroupRecoveryView: View {
 /// Progress or result of repairing this chat from another linked device.
 struct SiblingChatRecoveryStatusContent: View {
     let status: SiblingChatRecoveryStatusFfi?
-    let isRequesting: Bool
+    let activeAction: SiblingChatRecoveryPresentation.Action?
     let error: String?
+    let errorAction: SiblingChatRecoveryPresentation.Action?
 
     var body: some View {
         if let content = SiblingChatRecoveryPresentation.content(
             status: status,
-            isRequesting: isRequesting,
-            error: error
+            activeAction: activeAction,
+            error: error,
+            errorAction: errorAction
         ) {
             HStack(alignment: .top, spacing: 10) {
                 leadingIcon(content: content)
@@ -241,7 +250,7 @@ struct SiblingChatRecoveryStatusContent: View {
                     .foregroundStyle(.green)
                     .accessibilityHidden(true)
             case .neutral:
-                Image(systemName: "checkmark.circle")
+                Image(systemName: status?.state == .cancelled ? "xmark.circle" : "checkmark.circle")
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
             case .warning:
@@ -259,15 +268,65 @@ struct SiblingChatRecoveryStatusContent: View {
 }
 
 struct SiblingChatRecoveryBanner: View {
+    @Environment(AppState.self) private var appState
     let status: SiblingChatRecoveryStatusFfi?
-    let isRequesting: Bool
+    let activeAction: SiblingChatRecoveryPresentation.Action?
     let error: String?
+    let errorAction: SiblingChatRecoveryPresentation.Action?
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+
+    @State private var showingGrantConfirmation = false
+
+    private var showsGrantActions: Bool {
+        status.map(SiblingChatRecoveryPresentation.display(for:))?.leadsToGrantConfirmation == true
+    }
+
+    private var isBusy: Bool { activeAction != nil }
 
     var body: some View {
-        SiblingChatRecoveryStatusContent(status: status, isRequesting: isRequesting, error: error)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12, style: .continuous))
+        VStack(alignment: .leading, spacing: 8) {
+            SiblingChatRecoveryStatusContent(
+                status: status,
+                activeAction: activeAction,
+                error: error,
+                errorAction: errorAction
+            )
+            if showsGrantActions {
+                HStack(spacing: 12) {
+                    Button(SiblingChatRecoveryPresentation.confirmActionTitle) {
+                        showingGrantConfirmation = true
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .disabled(isBusy)
+                    Button("Cancel", action: onCancel)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .disabled(isBusy)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12, style: .continuous))
+        .onChange(of: status?.state) { _, next in
+            if next != .awaitingGrantConfirmation { showingGrantConfirmation = false }
+        }
+        .onChange(of: appState.activeAccountRef) { showingGrantConfirmation = false }
+        .onChange(of: appState.runtimeGeneration) { showingGrantConfirmation = false }
+        .alert(
+            SiblingChatRecoveryPresentation.grantConfirmationTitle,
+            isPresented: $showingGrantConfirmation
+        ) {
+            Button(SiblingChatRecoveryPresentation.confirmActionTitle, action: onConfirm)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(
+                SiblingChatRecoveryPresentation.grantConfirmationMessage(
+                    deliveryUnverified: status?.deliveryUnverified == true
+                )
+            )
+        }
     }
 }
 

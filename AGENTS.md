@@ -252,9 +252,12 @@ MDK reports `.caughtUp` or `.notBehind` (aborting silently if cancelled, switche
 restarted during catch-up); otherwise ask the user, acknowledge only after consent, then retry
 once. Acknowledgements admit one attempt and are not persisted. Choosing Wait is not an error
 toast. Attach `groupChangeAdvisoryAlert` to whichever view is on top when the change runs.
-Chat/Group Info also offers confirmed on-request sibling chat repair (`requestSiblingChatResync`)
-through `GroupRecoveryModel` and `SiblingChatRecoveryPresentation`, refreshed on `GroupStateUpdated`
-(including via `RuntimeEventRouter.groupDetailsRecoveryRoute` while Chat/Group Info is open).
+Chat/Group Info also offers confirmed on-request sibling chat repair (`requestSiblingChatResync`),
+pre-grant confirmation and cancellation (`confirmSiblingChatResync`, `cancelSiblingChatResync`) when
+MDK reports `awaitingGrantConfirmation` (also surfaced in the conversation recovery banner, with a
+`deliveryUnverified` note when set), through `GroupRecoveryModel` and
+`SiblingChatRecoveryPresentation`, refreshed on `GroupStateUpdated` (including via
+`RuntimeEventRouter.groupDetailsRecoveryRoute` while Chat/Group Info is open).
 
 Creates and invites go ahead with the members MDK can reach and report every
 requested account in `memberOutcomes`. A missing `created` or invite
