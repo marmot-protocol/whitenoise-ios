@@ -1853,6 +1853,86 @@ struct NostrPublicEventHostedUITests {
         }
     }
 
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func copyReferenceCopiesVisibleLowercaseSpellingPastLinkTitleAndReferenceLinkDefinition() async throws {
+        let lowerNote = try #require(
+            NostrPublicEventReference.encodeNote(eventIdHex: NostrPublicEventTestFixtures.sampleEventIDHex)
+        )
+        let upperNote = lowerNote.uppercased()
+        let linkTitleMessage = """
+        [label](https://example.com "NOSTR:\(upperNote)")
+
+        nostr:\(lowerNote)
+        """
+        let referenceLinkMessage = """
+        [click][ref]
+
+        nostr:\(lowerNote)
+
+        [ref]: https://example.com/unique-dest
+
+        ```
+        NOSTR:\(upperNote)
+        ```
+        """
+
+        let (linkTitleDoc, linkTitleRefs, refLinkDoc, refLinkRefs): (
+            MarkdownDocumentFfi,
+            [NostrPublicEventReference],
+            MarkdownDocumentFfi,
+            [NostrPublicEventReference]
+        ) = try await withTestClient { client in
+            let doc1 = try await client.marmot.parseMarkdown(text: linkTitleMessage)
+            let refs1 = NostrPublicEventReference.extract(from: doc1, plaintext: linkTitleMessage)
+            let doc2 = try await client.marmot.parseMarkdown(text: referenceLinkMessage)
+            let refs2 = NostrPublicEventReference.extract(from: doc2, plaintext: referenceLinkMessage)
+            return (doc1, refs1, doc2, refs2)
+        }
+
+        // Verify MDK actually emitted the visible token as a `.nostrUri` entity in both documents.
+        func hasVisibleNostrUri(_ doc: MarkdownDocumentFfi) -> Bool {
+            doc.blocks.contains { block in
+                guard case .paragraph(let inlines) = block else { return false }
+                return inlines.contains { inline in
+                    if case .nostrUri(let entity) = inline { return entity.bech32 == lowerNote }
+                    return false
+                }
+            }
+        }
+        #expect(hasVisibleNostrUri(linkTitleDoc))
+        #expect(hasVisibleNostrUri(refLinkDoc))
+
+        let linkTitleRef = try #require(linkTitleRefs.first)
+        let refLinkRef = try #require(refLinkRefs.first)
+        #expect(linkTitleRefs.count == 1)
+        #expect(refLinkRefs.count == 1)
+        #expect(linkTitleRef.authoredReference == "nostr:\(lowerNote)")
+        #expect(refLinkRef.authoredReference == "nostr:\(lowerNote)")
+
+        let json = try NostrPublicEventTestFixtures.makeEventJSON(kind: 1, tags: [], content: "Hosted copy attribution body")
+        let card = NostrPublicEventCardModel.from(event: try #require(NostrPublicEvent.decode(from: json)))
+
+        for reference in [linkTitleRef, refLinkRef] {
+            let copied = Mutex<[String]>([])
+            let state = AppState.test()
+            let view = NostrEventPreviewCard(
+                reference: reference,
+                state: .loaded(card),
+                isFromMe: false,
+                authorDisplayName: { _ in "Alice" },
+                onOpen: { _ in },
+                onRetry: {},
+                onCopyReference: { ref in copied.withLock { $0.append(ref) } }
+            )
+            .padding()
+
+            try await withHostedWindow(NostrPublicEventTestFixtures.host(view, state: state)) { window in
+                try await press(L10n.string("Copy reference"), in: window)
+                #expect(copied.withLock { $0 } == ["nostr:\(lowerNote)"])
+            }
+        }
+    }
+
     @Test func groupModerationViewTapOpensNostrEventReader() async throws {
         let naddr = try NostrPublicEventTestFixtures.makeSampleNaddr()
         let reference = try #require(NostrPublicEventReference.parse(naddr))

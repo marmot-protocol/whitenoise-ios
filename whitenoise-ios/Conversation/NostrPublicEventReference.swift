@@ -119,7 +119,15 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
         limit: Int = maxCardsPerMessage
     ) -> [NostrPublicEventReference] {
         guard limit > 0 else { return [] }
-        var collector = ReferenceCollector(limit: limit, plaintext: plaintext)
+        var indentedCodeLines: Set<String> = []
+        if !document.blocks.isEmpty {
+            collectIndentedCodeLines(in: document.blocks, into: &indentedCodeLines)
+        }
+        var collector = ReferenceCollector(
+            limit: limit,
+            plaintext: plaintext,
+            indentedCodeLines: indentedCodeLines
+        )
         if document.blocks.isEmpty, let plaintext, !plaintext.isEmpty {
             collector.scanText(plaintext)
         } else {
@@ -291,6 +299,7 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
         private struct AuthoredFormKey: Hashable {
             let bech32: String
             let isValid: Bool
+            let hasNostrPrefix: Bool
         }
 
         private struct IndexedAuthoredMatch {
@@ -301,16 +310,17 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
 
         let limit: Int
         let plaintext: String?
+        private let indentedCodeLines: Set<String>
         private(set) var references: [NostrPublicEventReference] = []
         private var seenStableIDs: Set<String> = []
         private var remainingNodes = NostrPublicEventReference.maxScanNodes
-        private var sourceCursor: String.Index
+        private var lastConsumedUTF16Offset = 0
         private var authoredMatchesByKey: [AuthoredFormKey: [IndexedAuthoredMatch]]?
 
-        init(limit: Int, plaintext: String?) {
+        init(limit: Int, plaintext: String?, indentedCodeLines: Set<String>) {
             self.limit = limit
             self.plaintext = plaintext
-            self.sourceCursor = plaintext?.startIndex ?? "".startIndex
+            self.indentedCodeLines = indentedCodeLines
         }
 
         private var canContinue: Bool {
@@ -352,12 +362,7 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
                 case .details(let summary, _, let body, _):
                     walkInlines(summary, depth: depth + 1)
                     walkBlocks(body, depth: depth + 1)
-                case .codeBlock(_, let info, let content):
-                    advanceSourceCursor(past: info)
-                    advanceSourceCursor(past: content)
-                case .mathBlock(let content):
-                    advanceSourceCursor(past: content)
-                case .thematicBreak:
+                case .codeBlock, .mathBlock, .thematicBreak:
                     break
                 }
             }
@@ -374,73 +379,11 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
                     appendEntity(entity, defaultPrefix: "")
                 case .text(let content):
                     scanText(content)
-                    advanceSourceCursor(past: content)
                 case .emph(let children), .strong(let children), .strikethrough(let children):
                     walkInlines(children, depth: depth + 1)
-                case .code(let content), .math(let content):
-                    advanceSourceCursor(past: content)
-                case .link(let dest, _, let children, _, _):
-                    advanceSourceCursorThroughInlines(children, depth: depth + 1)
-                    advanceSourceCursor(past: dest)
-                case .image(let dest, _, let alt, _):
-                    advanceSourceCursorThroughInlines(alt, depth: depth + 1)
-                    advanceSourceCursor(past: dest)
-                case .autolink(let url, _, _, _):
-                    advanceSourceCursor(past: url)
-                case .softBreak, .hardBreak, .timestamp:
+                case .code, .math, .link, .image, .autolink, .softBreak, .hardBreak, .timestamp:
                     break
                 }
-            }
-        }
-
-        private mutating func advanceSourceCursorThroughInlines(_ inlines: [MarkdownInlineFfi], depth: Int) {
-            guard depth < MarkdownMessageBuilder.maxRenderDepth else { return }
-            for inline in inlines {
-                switch inline {
-                case .text(let content), .code(let content), .math(let content):
-                    advanceSourceCursor(past: content)
-                case .emph(let children), .strong(let children), .strikethrough(let children):
-                    advanceSourceCursorThroughInlines(children, depth: depth + 1)
-                case .link(let dest, _, let children, _, _):
-                    advanceSourceCursorThroughInlines(children, depth: depth + 1)
-                    advanceSourceCursor(past: dest)
-                case .image(let dest, _, let alt, _):
-                    advanceSourceCursorThroughInlines(alt, depth: depth + 1)
-                    advanceSourceCursor(past: dest)
-                case .autolink(let url, _, _, _):
-                    advanceSourceCursor(past: url)
-                case .nostrUri(let entity):
-                    advanceSourceCursor(pastCaseInsensitive: "nostr:\(entity.bech32)")
-                case .nostrMention(let entity):
-                    advanceSourceCursor(pastCaseInsensitive: entity.bech32)
-                case .softBreak, .hardBreak, .timestamp:
-                    break
-                }
-            }
-        }
-
-        private mutating func advanceSourceCursor(past snippet: String) {
-            guard let plaintext, !snippet.isEmpty, sourceCursor < plaintext.endIndex else { return }
-            if let range = plaintext.range(of: snippet, range: sourceCursor..<plaintext.endIndex) {
-                sourceCursor = range.upperBound
-                return
-            }
-            for line in snippet.split(whereSeparator: \.isNewline) where !line.isEmpty {
-                guard sourceCursor < plaintext.endIndex else { return }
-                if let range = plaintext.range(of: line, range: sourceCursor..<plaintext.endIndex) {
-                    sourceCursor = range.upperBound
-                }
-            }
-        }
-
-        private mutating func advanceSourceCursor(pastCaseInsensitive snippet: String) {
-            guard let plaintext, !snippet.isEmpty, sourceCursor < plaintext.endIndex else { return }
-            if let range = plaintext.range(
-                of: snippet,
-                options: .caseInsensitive,
-                range: sourceCursor..<plaintext.endIndex
-            ) {
-                sourceCursor = range.upperBound
             }
         }
 
@@ -449,7 +392,10 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
             let fallback = defaultPrefix + entity.bech32
             guard let entityParsed = NostrPublicEventReference.parse(fallback, allowInvalid: true) else { return }
             guard !seenStableIDs.contains(entityParsed.stableId) else { return }
-            if let recovered = originalAuthoredForm(matching: entityParsed) {
+            if let recovered = originalAuthoredForm(
+                matching: entityParsed,
+                hasNostrPrefix: !defaultPrefix.isEmpty
+            ) {
                 append(recovered)
             } else {
                 append(entityParsed)
@@ -495,32 +441,45 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
         }
 
         private mutating func originalAuthoredForm(
-            matching expected: NostrPublicEventReference
+            matching expected: NostrPublicEventReference,
+            hasNostrPrefix: Bool
         ) -> NostrPublicEventReference? {
             guard let plaintext, !plaintext.isEmpty else {
                 authoredMatchesByKey = [:]
                 return nil
             }
 
-            let key = AuthoredFormKey(bech32: expected.bech32, isValid: expected.isValid)
+            let key = AuthoredFormKey(
+                bech32: expected.bech32,
+                isValid: expected.isValid,
+                hasNostrPrefix: hasNostrPrefix
+            )
             let matchesByKey: [AuthoredFormKey: [IndexedAuthoredMatch]]
             if let cached = authoredMatchesByKey {
                 matchesByKey = cached
             } else {
-                // Scan the plaintext once per extraction into per-key location-sorted
-                // matches so duplicate or rejected mixed-case tokens never cause
-                // quadratic rescanning, while the monotonic `sourceCursor` skips
-                // fenced/inline code and other non-visible Markdown spans.
-                let nsText = plaintext as NSString
+                // Mask non-visible Markdown spans (fenced/indented code, math, HTML
+                // comments, autolinks, inline/reference links & images including
+                // titles, and link reference definitions anywhere in the document)
+                // once in linear time, then index visible matches by key and offset.
+                let visiblePlaintext = MarkdownVisibleSourceMask.mask(
+                    plaintext,
+                    indentedCodeLines: indentedCodeLines
+                )
+                let nsText = visiblePlaintext as NSString
                 let fullRange = NSRange(location: 0, length: nsText.length)
-                let explicitMatches = Self.explicitNostrRegex.matches(in: plaintext, range: fullRange)
+                let explicitMatches = Self.explicitNostrRegex.matches(in: visiblePlaintext, range: fullRange)
                 let explicitRanges = explicitMatches.map(\.range)
                 var index: [AuthoredFormKey: [IndexedAuthoredMatch]] = [:]
 
-                func record(_ range: NSRange) {
+                func record(_ range: NSRange, explicitPrefix: Bool) {
                     let candidate = nsText.substring(with: range)
                     guard let parsed = NostrPublicEventReference.parse(candidate, allowInvalid: true) else { return }
-                    let matchKey = AuthoredFormKey(bech32: parsed.bech32, isValid: parsed.isValid)
+                    let matchKey = AuthoredFormKey(
+                        bech32: parsed.bech32,
+                        isValid: parsed.isValid,
+                        hasNostrPrefix: explicitPrefix
+                    )
                     index[matchKey, default: []].append(
                         IndexedAuthoredMatch(
                             location: range.location,
@@ -531,11 +490,11 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
                 }
 
                 for match in explicitMatches {
-                    record(match.range)
+                    record(match.range, explicitPrefix: true)
                 }
 
                 var explicitCursor = 0
-                for match in Self.bareEventRegex.matches(in: plaintext, range: fullRange) {
+                for match in Self.bareEventRegex.matches(in: visiblePlaintext, range: fullRange) {
                     while explicitCursor < explicitRanges.count,
                           NSMaxRange(explicitRanges[explicitCursor]) <= match.range.location {
                         explicitCursor += 1
@@ -544,11 +503,11 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
                        NSIntersectionRange(explicitRanges[explicitCursor], match.range).length > 0 {
                         continue
                     }
-                    record(match.range)
+                    record(match.range, explicitPrefix: false)
                 }
 
-                for key in index.keys {
-                    index[key]?.sort { $0.location < $1.location }
+                for matchKey in index.keys {
+                    index[matchKey]?.sort { $0.location < $1.location }
                 }
 
                 authoredMatchesByKey = index
@@ -556,16 +515,12 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
             }
 
             guard let candidates = matchesByKey[key], !candidates.isEmpty else { return nil }
-            let cursorUTF16 = plaintext.utf16.distance(from: plaintext.startIndex, to: sourceCursor)
 
-            // Binary search for the first occurrence at or after `sourceCursor` so
-            // skipped examples in earlier code/math/link spans cannot supply the
-            // authored spelling of a later visible occurrence.
             var low = 0
             var high = candidates.count
             while low < high {
                 let mid = (low + high) / 2
-                if candidates[mid].location < cursorUTF16 {
+                if candidates[mid].location < lastConsumedUTF16Offset {
                     low = mid + 1
                 } else {
                     high = mid
@@ -574,10 +529,8 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
 
             guard low < candidates.count else { return nil }
             let matched = candidates[low]
-            if let endIndex = String.Index(utf16Offset: matched.endLocation, in: plaintext)
-                .samePosition(in: plaintext),
-               endIndex > sourceCursor {
-                sourceCursor = endIndex
+            if matched.endLocation > lastConsumedUTF16Offset {
+                lastConsumedUTF16Offset = matched.endLocation
             }
             return matched.reference
         }
@@ -587,6 +540,923 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
                   seenStableIDs.insert(reference.stableId).inserted
             else { return }
             references.append(reference)
+        }
+    }
+
+    private static func collectIndentedCodeLines(
+        in blocks: [MarkdownBlockFfi],
+        depth: Int = 0,
+        into lines: inout Set<String>
+    ) {
+        guard depth < MarkdownMessageBuilder.maxRenderDepth else { return }
+        for block in blocks {
+            switch block {
+            case .codeBlock(let kind, _, let content):
+                if kind == .indented {
+                    for line in content.split(whereSeparator: \.isNewline) {
+                        let trimmed = line.trimmingCharacters(in: .whitespaces)
+                        if !trimmed.isEmpty { lines.insert(trimmed) }
+                    }
+                }
+            case .blockQuote(let inner, _):
+                collectIndentedCodeLines(in: inner, depth: depth + 1, into: &lines)
+            case .listBlock(_, _, let items):
+                for item in items {
+                    collectIndentedCodeLines(in: item.blocks, depth: depth + 1, into: &lines)
+                }
+            case .details(_, _, let body, _):
+                collectIndentedCodeLines(in: body, depth: depth + 1, into: &lines)
+            case .paragraph, .heading, .table, .mathBlock, .thematicBreak:
+                break
+            }
+        }
+    }
+
+    /// Linear-time CommonMark/GFM visibility masker that blanks out non-visible
+    /// spans (fenced/indented code, math blocks/spans, HTML comments, autolinks,
+    /// link reference definitions, and inline/reference links & images including
+    /// destinations and titles) while preserving UTF-16 offsets of visible text.
+    private enum MarkdownVisibleSourceMask {
+        private static let space: UInt16 = 0x0020
+        private static let tab: UInt16 = 0x0009
+        private static let lineFeed: UInt16 = 0x000A
+        private static let carriageReturn: UInt16 = 0x000D
+        private static let bang: UInt16 = 0x0021
+        private static let doubleQuote: UInt16 = 0x0022
+        private static let dollar: UInt16 = 0x0024
+        private static let singleQuote: UInt16 = 0x0027
+        private static let openParen: UInt16 = 0x0028
+        private static let closeParen: UInt16 = 0x0029
+        private static let hyphen: UInt16 = 0x002D
+        private static let colon: UInt16 = 0x003A
+        private static let lessThan: UInt16 = 0x003C
+        private static let greaterThan: UInt16 = 0x003E
+        private static let atSign: UInt16 = 0x0040
+        private static let openBracket: UInt16 = 0x005B
+        private static let backslash: UInt16 = 0x005C
+        private static let closeBracket: UInt16 = 0x005D
+        private static let backtick: UInt16 = 0x0060
+        private static let tilde: UInt16 = 0x007E
+
+        static func mask(_ plaintext: String, indentedCodeLines: Set<String>) -> String {
+            var units = Array(plaintext.utf16)
+            let definedLabels = maskBlockConstructs(in: &units, indentedCodeLines: indentedCodeLines)
+            maskInlineConstructs(in: &units, definedReferenceLabels: definedLabels)
+            return String(utf16CodeUnits: units, count: units.count)
+        }
+
+        private static func blank(_ start: Int, _ end: Int, in units: inout [UInt16]) {
+            guard start < end else { return }
+            for index in start..<min(end, units.count) {
+                let unit = units[index]
+                if unit != lineFeed && unit != carriageReturn {
+                    units[index] = space
+                }
+            }
+        }
+
+        private struct LineRange {
+            let start: Int
+            let end: Int
+            let nextLineStart: Int
+        }
+
+        private static func splitLines(_ units: [UInt16]) -> [LineRange] {
+            var lines: [LineRange] = []
+            var start = 0
+            let count = units.count
+            while start < count {
+                var end = start
+                while end < count && units[end] != lineFeed && units[end] != carriageReturn {
+                    end += 1
+                }
+                var nextStart = end
+                if nextStart < count && units[nextStart] == carriageReturn {
+                    nextStart += 1
+                }
+                if nextStart < count && units[nextStart] == lineFeed {
+                    nextStart += 1
+                }
+                lines.append(LineRange(start: start, end: end, nextLineStart: nextStart))
+                start = nextStart
+            }
+            return lines
+        }
+
+        private static func maskBlockConstructs(
+            in units: inout [UInt16],
+            indentedCodeLines: Set<String>
+        ) -> Set<String> {
+            let lines = splitLines(units)
+            var definedLabels: Set<String> = []
+            var openFence: (char: UInt16, count: Int)?
+            var inMathBlock = false
+            var inHTMLComment = false
+            var previousLineWasParagraph = false
+
+            var lineIndex = 0
+            while lineIndex < lines.count {
+                let line = lines[lineIndex]
+                let contentStart = skipBlockQuotePrefixes(from: line.start, limit: line.end, in: units)
+                let firstNonSpace = skipHorizontalSpaces(from: contentStart, limit: line.end, in: units)
+                let isBlank = firstNonSpace == line.end
+
+                if let fence = openFence {
+                    if isClosingFence(char: fence.char, minCount: fence.count, from: contentStart, limit: line.end, in: units) {
+                        openFence = nil
+                    }
+                    blank(line.start, line.end, in: &units)
+                    previousLineWasParagraph = false
+                    lineIndex += 1
+                    continue
+                }
+
+                if inMathBlock {
+                    if lineEndsMathBlock(from: contentStart, limit: line.end, in: units) {
+                        inMathBlock = false
+                    }
+                    blank(line.start, line.end, in: &units)
+                    previousLineWasParagraph = false
+                    lineIndex += 1
+                    continue
+                }
+
+                if inHTMLComment {
+                    if let closeEnd = findHTMLCommentEnd(from: line.start, limit: line.end, in: units) {
+                        blank(line.start, closeEnd, in: &units)
+                        inHTMLComment = false
+                    } else {
+                        blank(line.start, line.end, in: &units)
+                    }
+                    previousLineWasParagraph = false
+                    lineIndex += 1
+                    continue
+                }
+
+                if isBlank {
+                    previousLineWasParagraph = false
+                    lineIndex += 1
+                    continue
+                }
+
+                if !previousLineWasParagraph,
+                   !indentedCodeLines.isEmpty,
+                   hasCodeIndent(from: contentStart, limit: line.end, in: units) {
+                    let trimmed = String(utf16CodeUnits: Array(units[firstNonSpace..<line.end]), count: line.end - firstNonSpace)
+                        .trimmingCharacters(in: .whitespaces)
+                    if indentedCodeLines.contains(trimmed) {
+                        blank(line.start, line.end, in: &units)
+                        lineIndex += 1
+                        continue
+                    }
+                }
+
+                let blockCheckStart = skipOptionalListMarker(from: contentStart, limit: line.end, in: units)
+
+                if let fence = parseOpeningFence(from: blockCheckStart, limit: line.end, in: units) {
+                    blank(line.start, line.end, in: &units)
+                    openFence = fence
+                    previousLineWasParagraph = false
+                    lineIndex += 1
+                    continue
+                }
+
+                if let mathResult = parseOpeningMathBlock(from: blockCheckStart, limit: line.end, in: units) {
+                    blank(line.start, mathResult.maskEnd, in: &units)
+                    inMathBlock = !mathResult.closedOnSameLine
+                    previousLineWasParagraph = false
+                    lineIndex += 1
+                    continue
+                }
+
+                if startsWithHTMLComment(from: contentStart, limit: line.end, in: units) {
+                    if let closeEnd = findHTMLCommentEnd(from: firstNonSpace + 4, limit: line.end, in: units) {
+                        blank(firstNonSpace, closeEnd, in: &units)
+                    } else {
+                        blank(line.start, line.end, in: &units)
+                        inHTMLComment = true
+                    }
+                    previousLineWasParagraph = false
+                    lineIndex += 1
+                    continue
+                }
+
+                if !previousLineWasParagraph,
+                   let def = parseLinkReferenceDefinition(from: contentStart, limit: line.end, in: units) {
+                    definedLabels.insert(def.normalizedLabel)
+                    blank(line.start, def.endOffset, in: &units)
+                    while lineIndex < lines.count && lines[lineIndex].nextLineStart <= def.endOffset {
+                        lineIndex += 1
+                    }
+                    if lineIndex < lines.count && lines[lineIndex].start < def.endOffset {
+                        lineIndex += 1
+                    }
+                    previousLineWasParagraph = false
+                    continue
+                }
+
+                previousLineWasParagraph = !isNonParagraphBlockStart(from: contentStart, limit: line.end, in: units)
+                lineIndex += 1
+            }
+
+            return definedLabels
+        }
+
+        private static func maskInlineConstructs(
+            in units: inout [UInt16],
+            definedReferenceLabels: Set<String>
+        ) {
+            let count = units.count
+            var index = 0
+            var unmatchedBacktickLengths: Set<Int> = []
+
+            while index < count {
+                let unit = units[index]
+
+                if unit == backslash {
+                    if index + 1 < count && isASCIIPunctuation(units[index + 1]) {
+                        index += 2
+                    } else {
+                        index += 1
+                    }
+                    continue
+                }
+
+                if unit == backtick {
+                    var runEnd = index
+                    while runEnd < count && units[runEnd] == backtick {
+                        runEnd += 1
+                    }
+                    let runLen = runEnd - index
+                    if !unmatchedBacktickLengths.contains(runLen) {
+                        if let closeEnd = findClosingBackticks(length: runLen, from: runEnd, in: units) {
+                            blank(index, closeEnd, in: &units)
+                            index = closeEnd
+                            continue
+                        }
+                        unmatchedBacktickLengths.insert(runLen)
+                    }
+                    index = runEnd
+                    continue
+                }
+
+                if unit == lessThan {
+                    if index + 3 < count,
+                       units[index + 1] == bang,
+                       units[index + 2] == hyphen,
+                       units[index + 3] == hyphen,
+                       let closeEnd = findHTMLCommentEnd(from: index + 4, limit: count, in: units) {
+                        blank(index, closeEnd, in: &units)
+                        index = closeEnd
+                        continue
+                    }
+                    if let autolinkEnd = parseAutolinkEnd(from: index, in: units) {
+                        blank(index, autolinkEnd, in: &units)
+                        index = autolinkEnd
+                        continue
+                    }
+                    index += 1
+                    continue
+                }
+
+                if unit == dollar {
+                    if let mathEnd = parseInlineMathEnd(from: index, in: units) {
+                        blank(index, mathEnd, in: &units)
+                        index = mathEnd
+                        continue
+                    }
+                    index += 1
+                    continue
+                }
+
+                if unit == openBracket || (unit == bang && index + 1 < count && units[index + 1] == openBracket) {
+                    let openIndex = unit == bang ? index + 1 : index
+                    if let closeBracket = findClosingBracket(from: openIndex, in: units) {
+                        if closeBracket + 1 < count && units[closeBracket + 1] == openParen,
+                           let closeParen = parseInlineLinkTailEnd(from: closeBracket + 1, in: units) {
+                            blank(index, closeParen, in: &units)
+                            index = closeParen
+                            continue
+                        }
+                        if closeBracket + 1 < count && units[closeBracket + 1] == openBracket,
+                           let ref = parseBracketLabel(from: closeBracket + 1, in: units) {
+                            let labelKey = ref.normalizedLabel.isEmpty
+                                ? normalizeLabel(openIndex + 1, closeBracket, in: units)
+                                : ref.normalizedLabel
+                            if !labelKey.isEmpty && definedReferenceLabels.contains(labelKey) {
+                                blank(index, ref.endOffset, in: &units)
+                                index = ref.endOffset
+                                continue
+                            }
+                        } else {
+                            let shortcutKey = normalizeLabel(openIndex + 1, closeBracket, in: units)
+                            if !shortcutKey.isEmpty && definedReferenceLabels.contains(shortcutKey) {
+                                blank(index, closeBracket + 1, in: &units)
+                                index = closeBracket + 1
+                                continue
+                            }
+                        }
+                    }
+                    index += 1
+                    continue
+                }
+
+                index += 1
+            }
+        }
+
+        // MARK: - Block helpers
+
+        private static func skipBlockQuotePrefixes(from start: Int, limit: Int, in units: [UInt16]) -> Int {
+            var index = start
+            while index < limit {
+                var probe = index
+                var spaces = 0
+                while probe < limit && units[probe] == space && spaces < 3 {
+                    probe += 1
+                    spaces += 1
+                }
+                guard probe < limit && units[probe] == greaterThan else { break }
+                probe += 1
+                if probe < limit && (units[probe] == space || units[probe] == tab) {
+                    probe += 1
+                }
+                index = probe
+            }
+            return index
+        }
+
+        private static func skipHorizontalSpaces(from start: Int, limit: Int, in units: [UInt16]) -> Int {
+            var index = start
+            while index < limit && (units[index] == space || units[index] == tab) {
+                index += 1
+            }
+            return index
+        }
+
+        private static func skipUpToThreeSpaces(from start: Int, limit: Int, in units: [UInt16]) -> Int? {
+            var index = start
+            var spaces = 0
+            while index < limit && units[index] == space {
+                spaces += 1
+                if spaces > 3 { return nil }
+                index += 1
+            }
+            if index < limit && units[index] == tab { return nil }
+            return index
+        }
+
+        private static func hasCodeIndent(from start: Int, limit: Int, in units: [UInt16]) -> Bool {
+            var index = start
+            var columns = 0
+            while index < limit && columns < 4 {
+                if units[index] == space {
+                    columns += 1
+                } else if units[index] == tab {
+                    columns += 4
+                } else {
+                    break
+                }
+                index += 1
+            }
+            return columns >= 4
+        }
+
+        private static func skipOptionalListMarker(from start: Int, limit: Int, in units: [UInt16]) -> Int {
+            guard var index = skipUpToThreeSpaces(from: start, limit: limit, in: units),
+                  index < limit else { return start }
+            let unit = units[index]
+            if unit == hyphen || unit == 0x002A /* '*' */ || unit == 0x002B /* '+' */ {
+                if index + 1 < limit && (units[index + 1] == space || units[index + 1] == tab) {
+                    return skipHorizontalSpaces(from: index + 1, limit: limit, in: units)
+                }
+            } else if unit >= 0x0030 && unit <= 0x0039 {
+                var digits = 0
+                while index < limit && units[index] >= 0x0030 && units[index] <= 0x0039 && digits < 9 {
+                    index += 1
+                    digits += 1
+                }
+                if index < limit && (units[index] == 0x002E /* '.' */ || units[index] == closeParen),
+                   index + 1 < limit && (units[index + 1] == space || units[index + 1] == tab) {
+                    return skipHorizontalSpaces(from: index + 1, limit: limit, in: units)
+                }
+            }
+            return start
+        }
+
+        private static func parseOpeningFence(
+            from start: Int,
+            limit: Int,
+            in units: [UInt16]
+        ) -> (char: UInt16, count: Int)? {
+            guard let first = skipUpToThreeSpaces(from: start, limit: limit, in: units),
+                  first < limit else { return nil }
+            let char = units[first]
+            guard char == backtick || char == tilde else { return nil }
+            var index = first
+            while index < limit && units[index] == char {
+                index += 1
+            }
+            let count = index - first
+            guard count >= 3 else { return nil }
+            if char == backtick {
+                for probe in index..<limit where units[probe] == backtick {
+                    return nil
+                }
+            }
+            return (char, count)
+        }
+
+        private static func isClosingFence(
+            char: UInt16,
+            minCount: Int,
+            from start: Int,
+            limit: Int,
+            in units: [UInt16]
+        ) -> Bool {
+            guard let first = skipUpToThreeSpaces(from: start, limit: limit, in: units),
+                  first < limit else { return false }
+            var index = first
+            while index < limit && units[index] == char {
+                index += 1
+            }
+            guard index - first >= minCount else { return false }
+            return skipHorizontalSpaces(from: index, limit: limit, in: units) == limit
+        }
+
+        private static func parseOpeningMathBlock(
+            from start: Int,
+            limit: Int,
+            in units: [UInt16]
+        ) -> (maskEnd: Int, closedOnSameLine: Bool)? {
+            guard let first = skipUpToThreeSpaces(from: start, limit: limit, in: units),
+                  first + 1 < limit,
+                  units[first] == dollar,
+                  units[first + 1] == dollar else { return nil }
+            var probe = first + 2
+            while probe + 1 < limit {
+                if units[probe] == backslash {
+                    probe += 2
+                    continue
+                }
+                if units[probe] == dollar && units[probe + 1] == dollar {
+                    return (probe + 2, true)
+                }
+                probe += 1
+            }
+            return (limit, false)
+        }
+
+        private static func lineEndsMathBlock(from start: Int, limit: Int, in units: [UInt16]) -> Bool {
+            var end = limit
+            while end > start && (units[end - 1] == space || units[end - 1] == tab) {
+                end -= 1
+            }
+            return end - start >= 2 && units[end - 1] == dollar && units[end - 2] == dollar
+        }
+
+        private static func startsWithHTMLComment(from start: Int, limit: Int, in units: [UInt16]) -> Bool {
+            guard let first = skipUpToThreeSpaces(from: start, limit: limit, in: units),
+                  first + 3 < limit else { return false }
+            return units[first] == lessThan
+                && units[first + 1] == bang
+                && units[first + 2] == hyphen
+                && units[first + 3] == hyphen
+        }
+
+        private static func findHTMLCommentEnd(from start: Int, limit: Int, in units: [UInt16]) -> Int? {
+            var index = start
+            while index + 2 < limit {
+                if units[index] == hyphen && units[index + 1] == hyphen && units[index + 2] == greaterThan {
+                    return index + 3
+                }
+                index += 1
+            }
+            return nil
+        }
+
+        private static func isNonParagraphBlockStart(from start: Int, limit: Int, in units: [UInt16]) -> Bool {
+            guard let first = skipUpToThreeSpaces(from: start, limit: limit, in: units),
+                  first < limit else { return false }
+            let unit = units[first]
+            if unit == 0x0023 /* '#' */ { return true }
+            if unit == hyphen || unit == 0x002A /* '*' */ || unit == 0x005F /* '_' */ {
+                var count = 0
+                var probe = first
+                while probe < limit {
+                    if units[probe] == unit {
+                        count += 1
+                    } else if units[probe] != space && units[probe] != tab {
+                        return false
+                    }
+                    probe += 1
+                }
+                return count >= 3
+            }
+            return false
+        }
+
+        private struct LinkRefDef {
+            let normalizedLabel: String
+            let endOffset: Int
+        }
+
+        private static func parseLinkReferenceDefinition(
+            from start: Int,
+            limit: Int,
+            in units: [UInt16]
+        ) -> LinkRefDef? {
+            guard let openIndex = skipUpToThreeSpaces(from: start, limit: limit, in: units),
+                  openIndex < limit,
+                  units[openIndex] == openBracket else { return nil }
+            guard let label = parseBracketLabel(from: openIndex, in: units),
+                  !label.normalizedLabel.isEmpty,
+                  label.endOffset < units.count,
+                  units[label.endOffset] == colon else { return nil }
+
+            let afterColon = skipOptionalSpacesAndSingleNewline(from: label.endOffset + 1, in: units)
+            guard let destEnd = parseLinkDestinationEnd(from: afterColon, allowEmpty: false, in: units) else {
+                return nil
+            }
+
+            let afterDestHorizontal = skipHorizontalSpaces(from: destEnd, limit: units.count, in: units)
+            let destLineEnd = endOfCurrentLine(from: afterDestHorizontal, in: units)
+            let hasOnlyDestOnLine = afterDestHorizontal == destLineEnd
+
+            let titleProbe = skipOptionalSpacesAndSingleNewline(from: destEnd, in: units)
+            if titleProbe > destEnd,
+               let titleEnd = parseLinkTitleEnd(from: titleProbe, in: units) {
+                let afterTitleHorizontal = skipHorizontalSpaces(from: titleEnd, limit: units.count, in: units)
+                let titleLineEnd = endOfCurrentLine(from: afterTitleHorizontal, in: units)
+                if afterTitleHorizontal == titleLineEnd {
+                    return LinkRefDef(normalizedLabel: label.normalizedLabel, endOffset: titleLineEnd)
+                }
+            }
+
+            guard hasOnlyDestOnLine else { return nil }
+            return LinkRefDef(normalizedLabel: label.normalizedLabel, endOffset: destLineEnd)
+        }
+
+        // MARK: - Inline helpers
+
+        private static func findClosingBackticks(length: Int, from start: Int, in units: [UInt16]) -> Int? {
+            let count = units.count
+            var index = start
+            while index < count {
+                if units[index] == backtick {
+                    var runEnd = index
+                    while runEnd < count && units[runEnd] == backtick {
+                        runEnd += 1
+                    }
+                    if runEnd - index == length {
+                        return runEnd
+                    }
+                    index = runEnd
+                } else {
+                    index += 1
+                }
+            }
+            return nil
+        }
+
+        private static func parseAutolinkEnd(from openIndex: Int, in units: [UInt16]) -> Int? {
+            let count = units.count
+            var index = openIndex + 1
+            guard index < count else { return nil }
+            var sawColon = false
+            var sawAt = false
+            var schemeLen = 0
+            while index < count {
+                let unit = units[index]
+                if unit == greaterThan {
+                    let bodyLen = index - (openIndex + 1)
+                    guard bodyLen >= 3, sawColon || sawAt else { return nil }
+                    return index + 1
+                }
+                if unit <= space || unit == lessThan {
+                    return nil
+                }
+                if !sawColon {
+                    if unit == colon {
+                        guard schemeLen >= 2 && schemeLen <= 32 else { return nil }
+                        sawColon = true
+                    } else if isSchemeChar(unit, isFirst: schemeLen == 0) {
+                        schemeLen += 1
+                    } else {
+                        schemeLen = -1
+                    }
+                }
+                if unit == atSign {
+                    sawAt = true
+                }
+                index += 1
+            }
+            return nil
+        }
+
+        private static func parseInlineMathEnd(from openIndex: Int, in units: [UInt16]) -> Int? {
+            let count = units.count
+            guard openIndex + 1 < count else { return nil }
+            let first = units[openIndex + 1]
+            guard first != dollar && first != space && first != tab && first != lineFeed && first != carriageReturn else {
+                return nil
+            }
+            var index = openIndex + 1
+            var prevWasNewline = false
+            while index < count {
+                let unit = units[index]
+                if unit == backslash {
+                    index += 2
+                    prevWasNewline = false
+                    continue
+                }
+                if unit == lineFeed || unit == carriageReturn {
+                    if prevWasNewline { return nil }
+                    if unit == carriageReturn && index + 1 < count && units[index + 1] == lineFeed {
+                        index += 1
+                    }
+                    prevWasNewline = true
+                    index += 1
+                    continue
+                }
+                if unit == dollar {
+                    let prev = units[index - 1]
+                    let nextIsDollar = index + 1 < count && units[index + 1] == dollar
+                    if !nextIsDollar && prev != space && prev != tab && prev != lineFeed && prev != carriageReturn {
+                        return index + 1
+                    }
+                    return nil
+                }
+                if unit != space && unit != tab {
+                    prevWasNewline = false
+                }
+                index += 1
+            }
+            return nil
+        }
+
+        private static func findClosingBracket(from openIndex: Int, in units: [UInt16]) -> Int? {
+            let count = units.count
+            var index = openIndex + 1
+            var depth = 1
+            var sawBlankLine = false
+            while index < count {
+                let unit = units[index]
+                if unit == backslash {
+                    index += 2
+                    sawBlankLine = false
+                    continue
+                }
+                if unit == backtick {
+                    var runEnd = index
+                    while runEnd < count && units[runEnd] == backtick {
+                        runEnd += 1
+                    }
+                    if let closeEnd = findClosingBackticks(length: runEnd - index, from: runEnd, in: units) {
+                        index = closeEnd
+                    } else {
+                        index = runEnd
+                    }
+                    sawBlankLine = false
+                    continue
+                }
+                if unit == lineFeed || unit == carriageReturn {
+                    if unit == carriageReturn && index + 1 < count && units[index + 1] == lineFeed {
+                        index += 1
+                    }
+                    if sawBlankLine { return nil }
+                    sawBlankLine = true
+                    index += 1
+                    continue
+                }
+                if unit != space && unit != tab && unit != greaterThan {
+                    sawBlankLine = false
+                }
+                if unit == openBracket {
+                    depth += 1
+                } else if unit == closeBracket {
+                    depth -= 1
+                    if depth == 0 { return index }
+                }
+                index += 1
+            }
+            return nil
+        }
+
+        private static func parseInlineLinkTailEnd(from openParenIndex: Int, in units: [UInt16]) -> Int? {
+            let count = units.count
+            var index = skipOptionalSpacesAndSingleNewline(from: openParenIndex + 1, in: units)
+            guard index < count else { return nil }
+            if units[index] == closeParen {
+                return index + 1
+            }
+            guard let destEnd = parseLinkDestinationEnd(from: index, allowEmpty: true, in: units) else {
+                return nil
+            }
+            index = skipOptionalSpacesAndSingleNewline(from: destEnd, in: units)
+            guard index < count else { return nil }
+            if units[index] == closeParen {
+                return index + 1
+            }
+            guard index > destEnd,
+                  let titleEnd = parseLinkTitleEnd(from: index, in: units) else {
+                return nil
+            }
+            index = skipOptionalSpacesAndSingleNewline(from: titleEnd, in: units)
+            guard index < count && units[index] == closeParen else { return nil }
+            return index + 1
+        }
+
+        private static func parseLinkDestinationEnd(
+            from start: Int,
+            allowEmpty: Bool,
+            in units: [UInt16]
+        ) -> Int? {
+            let count = units.count
+            guard start < count else { return allowEmpty ? start : nil }
+            if units[start] == lessThan {
+                var index = start + 1
+                while index < count {
+                    let unit = units[index]
+                    if unit == backslash {
+                        index += 2
+                        continue
+                    }
+                    if unit == greaterThan {
+                        return index + 1
+                    }
+                    if unit == lessThan || unit == lineFeed || unit == carriageReturn {
+                        return nil
+                    }
+                    index += 1
+                }
+                return nil
+            }
+
+            var index = start
+            var parenDepth = 0
+            while index < count {
+                let unit = units[index]
+                if unit == backslash {
+                    if index + 1 < count && isASCIIPunctuation(units[index + 1]) {
+                        index += 2
+                    } else {
+                        index += 1
+                    }
+                    continue
+                }
+                if unit <= space {
+                    break
+                }
+                if unit == openParen {
+                    parenDepth += 1
+                    if parenDepth > 32 { return nil }
+                } else if unit == closeParen {
+                    if parenDepth == 0 { break }
+                    parenDepth -= 1
+                }
+                index += 1
+            }
+            guard parenDepth == 0 else { return nil }
+            if index == start && !allowEmpty { return nil }
+            return index
+        }
+
+        private static func parseLinkTitleEnd(from start: Int, in units: [UInt16]) -> Int? {
+            let count = units.count
+            guard start < count else { return nil }
+            let openQuote = units[start]
+            let closeQuote: UInt16
+            switch openQuote {
+            case doubleQuote: closeQuote = doubleQuote
+            case singleQuote: closeQuote = singleQuote
+            case openParen: closeQuote = closeParen
+            default: return nil
+            }
+            var index = start + 1
+            var sawBlankLine = false
+            while index < count {
+                let unit = units[index]
+                if unit == backslash {
+                    index += 2
+                    sawBlankLine = false
+                    continue
+                }
+                if openQuote == openParen && unit == openParen {
+                    return nil
+                }
+                if unit == closeQuote {
+                    return index + 1
+                }
+                if unit == lineFeed || unit == carriageReturn {
+                    if unit == carriageReturn && index + 1 < count && units[index + 1] == lineFeed {
+                        index += 1
+                    }
+                    if sawBlankLine { return nil }
+                    sawBlankLine = true
+                    index += 1
+                    continue
+                }
+                if unit != space && unit != tab && unit != greaterThan {
+                    sawBlankLine = false
+                }
+                index += 1
+            }
+            return nil
+        }
+
+        private struct BracketLabel {
+            let normalizedLabel: String
+            let endOffset: Int
+        }
+
+        private static func parseBracketLabel(from openIndex: Int, in units: [UInt16]) -> BracketLabel? {
+            let count = units.count
+            guard openIndex < count && units[openIndex] == openBracket else { return nil }
+            var index = openIndex + 1
+            var charCount = 0
+            var sawBlankLine = false
+            while index < count && charCount <= 999 {
+                let unit = units[index]
+                if unit == backslash {
+                    index += 2
+                    charCount += 2
+                    sawBlankLine = false
+                    continue
+                }
+                if unit == openBracket {
+                    return nil
+                }
+                if unit == closeBracket {
+                    return BracketLabel(
+                        normalizedLabel: normalizeLabel(openIndex + 1, index, in: units),
+                        endOffset: index + 1
+                    )
+                }
+                if unit == lineFeed || unit == carriageReturn {
+                    if unit == carriageReturn && index + 1 < count && units[index + 1] == lineFeed {
+                        index += 1
+                    }
+                    if sawBlankLine { return nil }
+                    sawBlankLine = true
+                    index += 1
+                    charCount += 1
+                    continue
+                }
+                if unit != space && unit != tab && unit != greaterThan {
+                    sawBlankLine = false
+                }
+                index += 1
+                charCount += 1
+            }
+            return nil
+        }
+
+        private static func normalizeLabel(_ start: Int, _ end: Int, in units: [UInt16]) -> String {
+            guard start < end else { return "" }
+            let raw = String(utf16CodeUnits: Array(units[start..<end]), count: end - start)
+            let collapsed = raw
+                .split(whereSeparator: { $0.isWhitespace })
+                .joined(separator: " ")
+            return collapsed.lowercased()
+        }
+
+        private static func skipOptionalSpacesAndSingleNewline(from start: Int, in units: [UInt16]) -> Int {
+            let count = units.count
+            var index = skipHorizontalSpaces(from: start, limit: count, in: units)
+            if index < count && (units[index] == lineFeed || units[index] == carriageReturn) {
+                if units[index] == carriageReturn && index + 1 < count && units[index + 1] == lineFeed {
+                    index += 2
+                } else {
+                    index += 1
+                }
+                index = skipBlockQuotePrefixes(from: index, limit: count, in: units)
+                index = skipHorizontalSpaces(from: index, limit: count, in: units)
+            }
+            return index
+        }
+
+        private static func endOfCurrentLine(from start: Int, in units: [UInt16]) -> Int {
+            let count = units.count
+            var index = start
+            while index < count && units[index] != lineFeed && units[index] != carriageReturn {
+                index += 1
+            }
+            return index
+        }
+
+        private static func isASCIIPunctuation(_ unit: UInt16) -> Bool {
+            (unit >= 0x21 && unit <= 0x2F)
+                || (unit >= 0x3A && unit <= 0x40)
+                || (unit >= 0x5B && unit <= 0x60)
+                || (unit >= 0x7B && unit <= 0x7E)
+        }
+
+        private static func isSchemeChar(_ unit: UInt16, isFirst: Bool) -> Bool {
+            let isLetter = (unit >= 0x41 && unit <= 0x5A) || (unit >= 0x61 && unit <= 0x7A)
+            if isFirst { return isLetter }
+            let isDigit = unit >= 0x30 && unit <= 0x39
+            return isLetter || isDigit || unit == 0x2B /* '+' */ || unit == 0x2D /* '-' */ || unit == 0x2E /* '.' */
         }
     }
 }

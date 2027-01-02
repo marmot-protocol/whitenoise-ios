@@ -2161,4 +2161,121 @@ struct NostrPublicEventTests {
             #expect(extracted2[0].authoredReference == "NOSTR:\(upperNote)")
         }
     }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func realMarkdownParserRecoversVisibleSpellingPastLinkTitleAndReferenceLinkDefinitions() async throws {
+        let lowerNote = try #require(
+            NostrPublicEventReference.encodeNote(eventIdHex: NostrPublicEventTestFixtures.sampleEventIDHex)
+        )
+        let upperNote = lowerNote.uppercased()
+
+        func containsEmittedNostrEntity(_ blocks: [MarkdownBlockFfi], bech32: String) -> Bool {
+            func walkInlines(_ inlines: [MarkdownInlineFfi]) -> Bool {
+                for inline in inlines {
+                    switch inline {
+                    case .nostrUri(let entity), .nostrMention(let entity):
+                        if entity.bech32 == bech32 { return true }
+                    case .emph(let children), .strong(let children), .strikethrough(let children):
+                        if walkInlines(children) { return true }
+                    case .text, .code, .math, .link, .image, .autolink, .softBreak, .hardBreak, .timestamp:
+                        break
+                    }
+                }
+                return false
+            }
+            for block in blocks {
+                switch block {
+                case .paragraph(let inlines), .heading(_, let inlines):
+                    if walkInlines(inlines) { return true }
+                case .blockQuote(let inner, _):
+                    if containsEmittedNostrEntity(inner, bech32: bech32) { return true }
+                case .listBlock(_, _, let items):
+                    if items.contains(where: { containsEmittedNostrEntity($0.blocks, bech32: bech32) }) {
+                        return true
+                    }
+                case .details(let summary, _, let body, _):
+                    if walkInlines(summary) || containsEmittedNostrEntity(body, bech32: bech32) { return true }
+                case .table, .codeBlock, .mathBlock, .thematicBreak:
+                    break
+                }
+            }
+            return false
+        }
+
+        try await withTestClient { client in
+            // 1. Inline link whose title holds a valid uppercase URI above a visible lowercase URI.
+            let linkTitleThenVisible = """
+            [label](https://example.com "NOSTR:\(upperNote)")
+
+            nostr:\(lowerNote)
+            """
+            let doc1 = try await client.marmot.parseMarkdown(text: linkTitleThenVisible)
+            #expect(containsEmittedNostrEntity(doc1.blocks, bech32: lowerNote))
+            let extracted1 = NostrPublicEventReference.extract(from: doc1, plaintext: linkTitleThenVisible)
+            #expect(extracted1.count == 1)
+            #expect(extracted1[0].isValid)
+            #expect(extracted1[0].authoredReference == "nostr:\(lowerNote)")
+
+            // 2. Reference link above visible lowercase URI, definition below, and uppercase URI in fence below.
+            let refLinkAboveDefBelowAndFence = """
+            [click][ref]
+
+            nostr:\(lowerNote)
+
+            [ref]: https://example.com/unique-dest
+
+            ```
+            NOSTR:\(upperNote)
+            ```
+            """
+            let doc2 = try await client.marmot.parseMarkdown(text: refLinkAboveDefBelowAndFence)
+            #expect(containsEmittedNostrEntity(doc2.blocks, bech32: lowerNote))
+            let extracted2 = NostrPublicEventReference.extract(from: doc2, plaintext: refLinkAboveDefBelowAndFence)
+            #expect(extracted2.count == 1)
+            #expect(extracted2[0].isValid)
+            #expect(extracted2[0].authoredReference == "nostr:\(lowerNote)")
+
+            // 3. Unused reference link definition with uppercase URI in title above visible lowercase URI.
+            let refDefTitleAboveVisible = """
+            [unused]: https://example.com "NOSTR:\(upperNote)"
+
+            nostr:\(lowerNote)
+            """
+            let doc3 = try await client.marmot.parseMarkdown(text: refDefTitleAboveVisible)
+            #expect(containsEmittedNostrEntity(doc3.blocks, bech32: lowerNote))
+            let extracted3 = NostrPublicEventReference.extract(from: doc3, plaintext: refDefTitleAboveVisible)
+            #expect(extracted3.count == 1)
+            #expect(extracted3[0].isValid)
+            #expect(extracted3[0].authoredReference == "nostr:\(lowerNote)")
+
+            // 4. Image with uppercase URI in title above visible lowercase URI.
+            let imageTitleThenVisible = """
+            ![alt](https://example.com/image.png "NOSTR:\(upperNote)")
+
+            nostr:\(lowerNote)
+            """
+            let doc4 = try await client.marmot.parseMarkdown(text: imageTitleThenVisible)
+            #expect(containsEmittedNostrEntity(doc4.blocks, bech32: lowerNote))
+            let extracted4 = NostrPublicEventReference.extract(from: doc4, plaintext: imageTitleThenVisible)
+            #expect(extracted4.count == 1)
+            #expect(extracted4[0].isValid)
+            #expect(extracted4[0].authoredReference == "nostr:\(lowerNote)")
+
+            // 5. Literal square brackets around a visible lowercase URI (not a link) after an
+            //    uppercase fenced example must still emit `.nostrUri` and recover the lowercase spelling.
+            let literalBrackets = """
+            ```
+            NOSTR:\(upperNote)
+            ```
+
+            Check [ nostr:\(lowerNote) ]
+            """
+            let doc5 = try await client.marmot.parseMarkdown(text: literalBrackets)
+            #expect(containsEmittedNostrEntity(doc5.blocks, bech32: lowerNote))
+            let extracted5 = NostrPublicEventReference.extract(from: doc5, plaintext: literalBrackets)
+            #expect(extracted5.count == 1)
+            #expect(extracted5[0].isValid)
+            #expect(extracted5[0].authoredReference == "nostr:\(lowerNote)")
+        }
+    }
 }
