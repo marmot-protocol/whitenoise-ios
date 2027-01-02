@@ -1,9 +1,9 @@
 import SwiftUI
 import MarmotKit
 
-/// Screen store for the shared-media library: media records plus a bounded
-/// link scan over message history. Both loads run off the MainActor through
-/// the client wrappers.
+/// Screen store for the shared-media library: delegates attachment paging and
+/// version/expiry invalidation to `AttachmentLibraryPagingModel`, and owns the
+/// bounded link scan over message history.
 @MainActor
 @Observable
 final class SharedMediaLibraryViewModel {
@@ -19,7 +19,13 @@ final class SharedMediaLibraryViewModel {
         _ shouldContinue: @escaping @Sendable () async throws -> Bool
     ) async throws -> SharedMediaLibraryPresentation.LinkScanResult?
 
-    private(set) var items: [GroupSharedMediaItem] = []
+    private let paging: AttachmentLibraryPagingModel<
+        GroupSharedMediaItem,
+        AttachmentHistoryPager.Scope,
+        String
+    >
+
+    var items: [GroupSharedMediaItem] { paging.items }
     // Derived once per load: `body` re-runs on segment switches and gallery
     // presentation, and regrouping every item plus a fresh DateFormatter per
     // render is pure waste for a media-heavy group.
@@ -28,26 +34,27 @@ final class SharedMediaLibraryViewModel {
     private(set) var fileItems: [GroupSharedMediaItem] = []
     private(set) var visualMonthSections: [SharedMediaLibraryPresentation.MonthSection] = []
     private(set) var links: [SharedMediaLibraryPresentation.LinkItem] = []
-    private(set) var isLoading = false
+    var isLoading: Bool { paging.isLoading }
     private var linkRequest: UUID?
     var isLoadingLinks: Bool { linkRequest != nil }
     private(set) var linksTruncated = false
     private(set) var linksCursor: SharedMediaLibraryPresentation.LinkScanCursor?
     private(set) var scannedLinksMessageCount = 0
-    var loadError: String?
+    var loadError: String? {
+        get { paging.loadError }
+        set { paging.loadError = newValue }
+    }
     var linksError: String?
-    private var pager = AttachmentHistoryPager()
-    var hasMore: Bool { didLoad && pager.canLoadMore }
+    var hasMore: Bool { paging.hasMore }
     var hasMoreLinks: Bool { didLoadLinks && linksCursor != nil }
     var showsLoadMoreAttachments: Bool { hasMore && loadError == nil }
     var showsLoadMoreLinks: Bool { hasMoreLinks && linksError == nil }
     var showsDefinitiveEmptyLinks: Bool {
         didLoadLinks && links.isEmpty && !hasMoreLinks && !linksTruncated && linksError == nil
     }
-    private(set) var hasNewAttachments = false
-    private(set) var scope: AttachmentHistoryPager.Scope?
-    private var generation = 0
-    private var didLoad = false
+    var hasNewAttachments: Bool { paging.hasNewAttachments }
+    var scope: AttachmentHistoryPager.Scope? { paging.scope }
+    var nextExpiry: UInt64? { paging.nextExpiry }
     private var didLoadLinks = false
     private let linkScanner: LinkScanner
 
@@ -63,10 +70,14 @@ final class SharedMediaLibraryViewModel {
             )
         }
     ) {
+        self.paging = AttachmentLibraryPagingModel(
+            pageLimit: 100,
+            maxFilteredPageHops: GroupSharedMediaPresentation.maxFilteredPageHops
+        )
         self.linkScanner = linkScanner
     }
 
-    var waitingForFirstPage: Bool { items.isEmpty && (isLoading || (!didLoad && loadError == nil)) }
+    var waitingForFirstPage: Bool { paging.waitingForFirstPage }
     var waitingForFirstLinkScan: Bool { links.isEmpty && (isLoadingLinks || (!didLoadLinks && linksError == nil)) }
 
     /// Month titles and buckets bake in the calendar and locale at build
@@ -80,98 +91,149 @@ final class SharedMediaLibraryViewModel {
     static let linkScanPageLimit = SharedMediaLibraryPresentation.linkScanPageLimit
 
     func load(groupIdHex: String, using appState: AppState, force: Bool = false, nextPage: Bool = false) async {
-        guard let newScope = AttachmentHistoryPager.Scope(appState: appState, group: groupIdHex) else {
-            if let owner = AttachmentHistoryPager.Scope(ownerOf: appState, group: groupIdHex), scope == owner {
-                if isLoading {
-                    generation &+= 1
-                    isLoading = false
+        let readable = AttachmentHistoryPager.Scope(appState: appState, group: groupIdHex)
+        let owner = AttachmentHistoryPager.Scope(ownerOf: appState, group: groupIdHex)
+        await paging.load(
+            scope: readable,
+            ownerScope: owner,
+            accountRef: \.account,
+            hasActiveAccount: appState.activeAccountRef != nil,
+            query: { groupIdHex },
+            errorMessage: L10n.string("Couldn't load shared media."),
+            sourceProvider: {
+                guard let readable else { throw CancellationError() }
+                let client = try readable.currentClient(in: appState)
+                return Self.pageSource(client: client, groupIdHex: groupIdHex)
+            },
+            force: force,
+            nextPage: nextPage,
+            onScopeLost: {
+                self.resetLinks()
+                if appState.activeAccountRef == nil {
+                    self.linksError = L10n.string("Couldn't load links.")
                 }
-                return
+            },
+            onScopeChanged: { _ in
+                self.resetLinks()
+            },
+            onPagesReset: {
+                self.resetDerivedItems()
+            },
+            onItemsChanged: {
+                self.recomputeDerivedItems()
+            },
+            shouldContinueAfterPage: { pageItems, _, _, _, hasMore in
+                GroupSharedMediaPresentation.shouldReadPastFilteredPage(
+                    galleryEntryCount: pageItems.count,
+                    hasMore: hasMore
+                )
             }
-            generation += 1
-            scope = nil
-            resetPages()
-            loadError = nil
-            resetLinks()
-            if appState.activeAccountRef == nil {
-                loadError = L10n.string("Couldn't load shared media.")
-                linksError = L10n.string("Couldn't load links.")
-            }
-            isLoading = appState.activeAccountRef != nil
-            return
-        }
-
-        if scope != newScope {
-            generation += 1
-            scope = newScope
-            isLoading = false
-            resetPages()
-            resetLinks()
-        }
-        guard !isLoading || force, force || nextPage || !didLoad else { return }
-        guard !nextPage || hasMore else { return }
-        if force { generation += 1; resetPages() }
-        let requestGeneration = generation
-        isLoading = true
-        loadError = nil
-        defer { if generation == requestGeneration { isLoading = false } }
-        do {
-            var hops = 0
-            while true {
-                let (page, next) = try await pager.readNext(in: newScope, using: appState,
-                    isCurrent: { self.generation == requestGeneration }, onRestart: { self.resetPages() })
-                guard generation == requestGeneration, (try? newScope.currentClient(in: appState)) != nil else { return }
-                pager = next
-                if GroupSharedMediaPresentation.shouldReadPastFilteredPage(
-                    galleryEntryCount: GroupSharedMediaPresentation.galleryEntries(page.entries).count,
-                    hasMore: next.canLoadMore
-                ), hops < GroupSharedMediaPresentation.maxFilteredPageHops {
-                    hops += 1
-                    continue
-                }
-                var ids = Set(items.map(\.id))
-                items.append(contentsOf: GroupSharedMediaPresentation.items(entries: page.entries)
-                    .filter { ids.insert($0.id).inserted })
-                visualItems = GroupSharedMediaPresentation.visualItems(from: items)
-                voiceItems = SharedMediaLibraryPresentation.voiceItems(from: items)
-                fileItems = SharedMediaLibraryPresentation.fileItems(from: items)
-                rebuildMonthSections()
-                didLoad = true
-                break
-            }
-        } catch is CancellationError {
-            return
-        } catch {
-            guard generation == requestGeneration else { return }
-            loadError = L10n.string("Couldn't load shared media.")
-        }
+        )
     }
 
-    func refreshVersion(groupIdHex: String, using appState: AppState) async {
-        guard !isLoading, let previous = pager.baseline, let scope, scope.group == groupIdHex else { return }
-        let ticket = generation
-        do {
-            let current = try await scope.version(in: appState)
-            guard ticket == generation, self.scope == scope else { return }
-            switch current.changeSince(previous: previous) {
-            case .unchanged: break
-            case .restartRequired:
-                await load(groupIdHex: groupIdHex, using: appState, force: true)
-            case .additions:
-                hasNewAttachments = true
+    func refreshVersion(
+        groupIdHex: String,
+        using appState: AppState,
+        nowSeconds: UInt64 = UInt64(Date().timeIntervalSince1970)
+    ) async {
+        let readable = AttachmentHistoryPager.Scope(appState: appState, group: groupIdHex)
+        let owner = AttachmentHistoryPager.Scope(ownerOf: appState, group: groupIdHex)
+        await paging.refreshVersion(
+            scope: readable,
+            ownerScope: owner,
+            accountRef: \.account,
+            hasActiveAccount: appState.activeAccountRef != nil,
+            query: { groupIdHex },
+            errorMessage: L10n.string("Couldn't load shared media."),
+            sourceProvider: {
+                guard let readable else { throw CancellationError() }
+                let client = try readable.currentClient(in: appState)
+                return Self.pageSource(client: client, groupIdHex: groupIdHex)
+            },
+            nowSeconds: nowSeconds,
+            onScopeLost: {
+                self.resetLinks()
+                if appState.activeAccountRef == nil {
+                    self.linksError = L10n.string("Couldn't load links.")
+                }
+            },
+            onScopeChanged: { _ in
+                self.resetLinks()
+            },
+            onPagesReset: {
+                self.resetDerivedItems()
+            },
+            onItemsChanged: {
+                self.recomputeDerivedItems()
+            },
+            shouldContinueAfterPage: { pageItems, _, _, _, hasMore in
+                GroupSharedMediaPresentation.shouldReadPastFilteredPage(
+                    galleryEntryCount: pageItems.count,
+                    hasMore: hasMore
+                )
             }
-        } catch { /* The explicit refresh action surfaces read failures. */ }
+        )
     }
 
-    private func resetPages() {
-        pager = .init()
-        items = []
+    private func resetDerivedItems() {
         visualItems = []
         voiceItems = []
         fileItems = []
         visualMonthSections = []
-        hasNewAttachments = false
-        didLoad = false
+    }
+
+    private func recomputeDerivedItems() {
+        visualItems = GroupSharedMediaPresentation.visualItems(from: items)
+        voiceItems = SharedMediaLibraryPresentation.voiceItems(from: items)
+        fileItems = SharedMediaLibraryPresentation.fileItems(from: items)
+        rebuildMonthSections()
+    }
+
+    private static func pageSource(
+        client: MarmotClient,
+        groupIdHex: String
+    ) -> AttachmentLibraryPageSource<String, GroupSharedMediaItem> {
+        AttachmentLibraryPageSource(
+            readPage: { accountRef, group, limit, cursorBox in
+                let cursor = cursorBox?.raw as? AttachmentHistoryCursor
+                let result = try await client.marmot.attachmentHistoryPage(
+                    accountRef: accountRef,
+                    groupIdHex: group,
+                    limit: limit,
+                    cursor: cursor
+                )
+                switch result {
+                case .page(let page):
+                    return .page(
+                        items: GroupSharedMediaPresentation.items(entries: page.entries),
+                        version: .init(raw: page.version),
+                        nextCursor: page.nextCursor.map { .init(raw: $0) },
+                        canLoadMore: page.hasMore && page.nextCursor != nil,
+                        nextExpiry: nil
+                    )
+                case .restartRequired:
+                    return .restartRequired
+                case .cursorMismatch:
+                    return .cursorMismatch
+                case .invalidLimit:
+                    return .invalidLimit
+                }
+            },
+            readVersion: { accountRef in
+                let version = try await client.marmot.attachmentHistoryVersion(
+                    accountRef: accountRef,
+                    groupIdHex: groupIdHex
+                )
+                return .init(raw: version)
+            },
+            compareVersion: { current, previous in
+                guard let currentVersion = current.raw as? AttachmentHistoryVersion,
+                      let previousVersion = previous.raw as? AttachmentHistoryVersion else {
+                    return .restartRequired
+                }
+                return currentVersion.changeSince(previous: previousVersion)
+            }
+        )
     }
 
     private func resetLinks() {
@@ -200,18 +262,19 @@ final class SharedMediaLibraryViewModel {
                 linkRequest = nil
                 return
             }
-            scope = nil
+            let hasActiveAccount = appState.activeAccountRef != nil
+            paging.cancelAndResetScope(
+                hasActiveAccount: hasActiveAccount,
+                errorMessage: hasActiveAccount ? nil : L10n.string("Couldn't load shared media."),
+                onPagesReset: { self.resetDerivedItems() }
+            )
             resetLinks()
-            if appState.activeAccountRef == nil {
+            if !hasActiveAccount {
                 linksError = L10n.string("Couldn't load links.")
             }
             return
         }
-        if scope != currentScope {
-            generation += 1
-            scope = currentScope
-            isLoading = false
-            resetPages()
+        if paging.synchronizeScope(currentScope, onPagesReset: { self.resetDerivedItems() }) {
             resetLinks()
         }
         guard let scope else { return }
