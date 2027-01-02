@@ -1810,6 +1810,49 @@ struct NostrPublicEventHostedUITests {
         }
     }
 
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func copyReferenceCopiesVisibleLowercaseSpellingParsedByMarmotInsteadOfUppercaseFencedExample() async throws {
+        let lowerNote = try #require(
+            NostrPublicEventReference.encodeNote(eventIdHex: NostrPublicEventTestFixtures.sampleEventIDHex)
+        )
+        let upperNote = lowerNote.uppercased()
+        let messageText = """
+        ```
+        NOSTR:\(upperNote)
+        ```
+
+        Read nostr:\(lowerNote)
+        """
+
+        let extracted: [NostrPublicEventReference] = try await withTestClient { client in
+            let parsedDoc = try await client.marmot.parseMarkdown(text: messageText)
+            return NostrPublicEventReference.extract(from: parsedDoc, plaintext: messageText)
+        }
+        let reference = try #require(extracted.first)
+        #expect(extracted.count == 1)
+        #expect(reference.authoredReference == "nostr:\(lowerNote)")
+
+        let json = try NostrPublicEventTestFixtures.makeEventJSON(kind: 1, tags: [], content: "Visible spelling body")
+        let card = NostrPublicEventCardModel.from(event: try #require(NostrPublicEvent.decode(from: json)))
+        let copied = Mutex<[String]>([])
+        let state = AppState.test()
+        let view = NostrEventPreviewCard(
+            reference: reference,
+            state: .loaded(card),
+            isFromMe: false,
+            authorDisplayName: { _ in "Alice" },
+            onOpen: { _ in },
+            onRetry: {},
+            onCopyReference: { ref in copied.withLock { $0.append(ref) } }
+        )
+        .padding()
+
+        try await withHostedWindow(NostrPublicEventTestFixtures.host(view, state: state)) { window in
+            try await press(L10n.string("Copy reference"), in: window)
+            #expect(copied.withLock { $0 } == ["nostr:\(lowerNote)"])
+        }
+    }
+
     @Test func groupModerationViewTapOpensNostrEventReader() async throws {
         let naddr = try NostrPublicEventTestFixtures.makeSampleNaddr()
         let reference = try #require(NostrPublicEventReference.parse(naddr))

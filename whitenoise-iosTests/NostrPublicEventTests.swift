@@ -2120,4 +2120,45 @@ struct NostrPublicEventTests {
         #expect(!extracted[0].isValid)
         #expect(extracted[0].authoredReference == invalidOutside)
     }
+
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func realMarkdownParserRecoversVisibleReferenceSpellingInsteadOfFencedOrInlineCodeExample() async throws {
+        let lowerNote = try #require(
+            NostrPublicEventReference.encodeNote(eventIdHex: NostrPublicEventTestFixtures.sampleEventIDHex)
+        )
+        let upperNote = lowerNote.uppercased()
+
+        try await withTestClient { client in
+            // 1. Valid uppercase example in fenced + inline code before visible lowercase reference ->
+            //    must recover the visible lowercase spelling, never the skipped code spelling.
+            let upperExampleThenLowerVisible = """
+            ```
+            NOSTR:\(upperNote)
+            ```
+            `NOSTR:\(upperNote)`
+
+            Check nostr:\(lowerNote)
+            """
+            let doc1 = try await client.marmot.parseMarkdown(text: upperExampleThenLowerVisible)
+            let extracted1 = NostrPublicEventReference.extract(from: doc1, plaintext: upperExampleThenLowerVisible)
+            #expect(extracted1.count == 1)
+            #expect(extracted1[0].isValid)
+            #expect(extracted1[0].authoredReference == "nostr:\(lowerNote)")
+
+            // 2. Valid lowercase example in fenced code before visible uppercase reference ->
+            //    must recover the visible uppercase spelling.
+            let lowerExampleThenUpperVisible = """
+            ```
+            nostr:\(lowerNote)
+            ```
+
+            Check NOSTR:\(upperNote)
+            """
+            let doc2 = try await client.marmot.parseMarkdown(text: lowerExampleThenUpperVisible)
+            let extracted2 = NostrPublicEventReference.extract(from: doc2, plaintext: lowerExampleThenUpperVisible)
+            #expect(extracted2.count == 1)
+            #expect(extracted2[0].isValid)
+            #expect(extracted2[0].authoredReference == "NOSTR:\(upperNote)")
+        }
+    }
 }

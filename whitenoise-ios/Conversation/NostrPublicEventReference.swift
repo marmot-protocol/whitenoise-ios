@@ -293,16 +293,24 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
             let isValid: Bool
         }
 
+        private struct IndexedAuthoredMatch {
+            let location: Int
+            let endLocation: Int
+            let reference: NostrPublicEventReference
+        }
+
         let limit: Int
         let plaintext: String?
         private(set) var references: [NostrPublicEventReference] = []
         private var seenStableIDs: Set<String> = []
         private var remainingNodes = NostrPublicEventReference.maxScanNodes
-        private var authoredFormsByKey: [AuthoredFormKey: NostrPublicEventReference]?
+        private var sourceCursor: String.Index
+        private var authoredMatchesByKey: [AuthoredFormKey: [IndexedAuthoredMatch]]?
 
         init(limit: Int, plaintext: String?) {
             self.limit = limit
             self.plaintext = plaintext
+            self.sourceCursor = plaintext?.startIndex ?? "".startIndex
         }
 
         private var canContinue: Bool {
@@ -344,7 +352,12 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
                 case .details(let summary, _, let body, _):
                     walkInlines(summary, depth: depth + 1)
                     walkBlocks(body, depth: depth + 1)
-                case .codeBlock, .mathBlock, .thematicBreak:
+                case .codeBlock(_, let info, let content):
+                    advanceSourceCursor(past: info)
+                    advanceSourceCursor(past: content)
+                case .mathBlock(let content):
+                    advanceSourceCursor(past: content)
+                case .thematicBreak:
                     break
                 }
             }
@@ -361,11 +374,73 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
                     appendEntity(entity, defaultPrefix: "")
                 case .text(let content):
                     scanText(content)
+                    advanceSourceCursor(past: content)
                 case .emph(let children), .strong(let children), .strikethrough(let children):
                     walkInlines(children, depth: depth + 1)
-                case .link, .autolink, .image, .code, .math, .softBreak, .hardBreak, .timestamp:
+                case .code(let content), .math(let content):
+                    advanceSourceCursor(past: content)
+                case .link(let dest, _, let children, _, _):
+                    advanceSourceCursorThroughInlines(children, depth: depth + 1)
+                    advanceSourceCursor(past: dest)
+                case .image(let dest, _, let alt, _):
+                    advanceSourceCursorThroughInlines(alt, depth: depth + 1)
+                    advanceSourceCursor(past: dest)
+                case .autolink(let url, _, _, _):
+                    advanceSourceCursor(past: url)
+                case .softBreak, .hardBreak, .timestamp:
                     break
                 }
+            }
+        }
+
+        private mutating func advanceSourceCursorThroughInlines(_ inlines: [MarkdownInlineFfi], depth: Int) {
+            guard depth < MarkdownMessageBuilder.maxRenderDepth else { return }
+            for inline in inlines {
+                switch inline {
+                case .text(let content), .code(let content), .math(let content):
+                    advanceSourceCursor(past: content)
+                case .emph(let children), .strong(let children), .strikethrough(let children):
+                    advanceSourceCursorThroughInlines(children, depth: depth + 1)
+                case .link(let dest, _, let children, _, _):
+                    advanceSourceCursorThroughInlines(children, depth: depth + 1)
+                    advanceSourceCursor(past: dest)
+                case .image(let dest, _, let alt, _):
+                    advanceSourceCursorThroughInlines(alt, depth: depth + 1)
+                    advanceSourceCursor(past: dest)
+                case .autolink(let url, _, _, _):
+                    advanceSourceCursor(past: url)
+                case .nostrUri(let entity):
+                    advanceSourceCursor(pastCaseInsensitive: "nostr:\(entity.bech32)")
+                case .nostrMention(let entity):
+                    advanceSourceCursor(pastCaseInsensitive: entity.bech32)
+                case .softBreak, .hardBreak, .timestamp:
+                    break
+                }
+            }
+        }
+
+        private mutating func advanceSourceCursor(past snippet: String) {
+            guard let plaintext, !snippet.isEmpty, sourceCursor < plaintext.endIndex else { return }
+            if let range = plaintext.range(of: snippet, range: sourceCursor..<plaintext.endIndex) {
+                sourceCursor = range.upperBound
+                return
+            }
+            for line in snippet.split(whereSeparator: \.isNewline) where !line.isEmpty {
+                guard sourceCursor < plaintext.endIndex else { return }
+                if let range = plaintext.range(of: line, range: sourceCursor..<plaintext.endIndex) {
+                    sourceCursor = range.upperBound
+                }
+            }
+        }
+
+        private mutating func advanceSourceCursor(pastCaseInsensitive snippet: String) {
+            guard let plaintext, !snippet.isEmpty, sourceCursor < plaintext.endIndex else { return }
+            if let range = plaintext.range(
+                of: snippet,
+                options: .caseInsensitive,
+                range: sourceCursor..<plaintext.endIndex
+            ) {
+                sourceCursor = range.upperBound
             }
         }
 
@@ -422,55 +497,89 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
         private mutating func originalAuthoredForm(
             matching expected: NostrPublicEventReference
         ) -> NostrPublicEventReference? {
-            let key = AuthoredFormKey(bech32: expected.bech32, isValid: expected.isValid)
-            if let authoredFormsByKey {
-                return authoredFormsByKey[key]
-            }
-
             guard let plaintext, !plaintext.isEmpty else {
-                authoredFormsByKey = [:]
+                authoredMatchesByKey = [:]
                 return nil
             }
 
-            // Scan the plaintext once per extraction so duplicate or rejected
-            // mixed-case tokens never cause quadratic rescanning. Explicit
-            // `nostr:` forms take precedence over bare references to match
-            // authored URI preservation.
-            let nsText = plaintext as NSString
-            let fullRange = NSRange(location: 0, length: nsText.length)
-            let explicitMatches = Self.explicitNostrRegex.matches(in: plaintext, range: fullRange)
-            let explicitRanges = explicitMatches.map(\.range)
-            var index: [AuthoredFormKey: NostrPublicEventReference] = [:]
+            let key = AuthoredFormKey(bech32: expected.bech32, isValid: expected.isValid)
+            let matchesByKey: [AuthoredFormKey: [IndexedAuthoredMatch]]
+            if let cached = authoredMatchesByKey {
+                matchesByKey = cached
+            } else {
+                // Scan the plaintext once per extraction into per-key location-sorted
+                // matches so duplicate or rejected mixed-case tokens never cause
+                // quadratic rescanning, while the monotonic `sourceCursor` skips
+                // fenced/inline code and other non-visible Markdown spans.
+                let nsText = plaintext as NSString
+                let fullRange = NSRange(location: 0, length: nsText.length)
+                let explicitMatches = Self.explicitNostrRegex.matches(in: plaintext, range: fullRange)
+                let explicitRanges = explicitMatches.map(\.range)
+                var index: [AuthoredFormKey: [IndexedAuthoredMatch]] = [:]
 
-            for match in explicitMatches {
-                let candidate = nsText.substring(with: match.range)
-                guard let parsed = NostrPublicEventReference.parse(candidate, allowInvalid: true) else { continue }
-                let matchKey = AuthoredFormKey(bech32: parsed.bech32, isValid: parsed.isValid)
-                if index[matchKey] == nil {
-                    index[matchKey] = parsed
+                func record(_ range: NSRange) {
+                    let candidate = nsText.substring(with: range)
+                    guard let parsed = NostrPublicEventReference.parse(candidate, allowInvalid: true) else { return }
+                    let matchKey = AuthoredFormKey(bech32: parsed.bech32, isValid: parsed.isValid)
+                    index[matchKey, default: []].append(
+                        IndexedAuthoredMatch(
+                            location: range.location,
+                            endLocation: NSMaxRange(range),
+                            reference: parsed
+                        )
+                    )
+                }
+
+                for match in explicitMatches {
+                    record(match.range)
+                }
+
+                var explicitCursor = 0
+                for match in Self.bareEventRegex.matches(in: plaintext, range: fullRange) {
+                    while explicitCursor < explicitRanges.count,
+                          NSMaxRange(explicitRanges[explicitCursor]) <= match.range.location {
+                        explicitCursor += 1
+                    }
+                    if explicitCursor < explicitRanges.count,
+                       NSIntersectionRange(explicitRanges[explicitCursor], match.range).length > 0 {
+                        continue
+                    }
+                    record(match.range)
+                }
+
+                for key in index.keys {
+                    index[key]?.sort { $0.location < $1.location }
+                }
+
+                authoredMatchesByKey = index
+                matchesByKey = index
+            }
+
+            guard let candidates = matchesByKey[key], !candidates.isEmpty else { return nil }
+            let cursorUTF16 = plaintext.utf16.distance(from: plaintext.startIndex, to: sourceCursor)
+
+            // Binary search for the first occurrence at or after `sourceCursor` so
+            // skipped examples in earlier code/math/link spans cannot supply the
+            // authored spelling of a later visible occurrence.
+            var low = 0
+            var high = candidates.count
+            while low < high {
+                let mid = (low + high) / 2
+                if candidates[mid].location < cursorUTF16 {
+                    low = mid + 1
+                } else {
+                    high = mid
                 }
             }
 
-            var explicitCursor = 0
-            for match in Self.bareEventRegex.matches(in: plaintext, range: fullRange) {
-                while explicitCursor < explicitRanges.count,
-                      NSMaxRange(explicitRanges[explicitCursor]) <= match.range.location {
-                    explicitCursor += 1
-                }
-                if explicitCursor < explicitRanges.count,
-                   NSIntersectionRange(explicitRanges[explicitCursor], match.range).length > 0 {
-                    continue
-                }
-                let candidate = nsText.substring(with: match.range)
-                guard let parsed = NostrPublicEventReference.parse(candidate, allowInvalid: true) else { continue }
-                let matchKey = AuthoredFormKey(bech32: parsed.bech32, isValid: parsed.isValid)
-                if index[matchKey] == nil {
-                    index[matchKey] = parsed
-                }
+            guard low < candidates.count else { return nil }
+            let matched = candidates[low]
+            if let endIndex = String.Index(utf16Offset: matched.endLocation, in: plaintext)
+                .samePosition(in: plaintext),
+               endIndex > sourceCursor {
+                sourceCursor = endIndex
             }
-
-            authoredFormsByKey = index
-            return index[key]
+            return matched.reference
         }
 
         private mutating func append(_ reference: NostrPublicEventReference) {
