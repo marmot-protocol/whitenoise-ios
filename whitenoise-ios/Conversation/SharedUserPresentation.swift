@@ -237,6 +237,24 @@ struct SharedUserPickerSheet: View {
                         }
                     )
                 case .browse, .search:
+                    if case .resolved = query.resolution {
+                        RecipientResolutionSection(
+                            query: query,
+                            excludedAccountIds: [],
+                            isBusy: false,
+                            onRetry: { query.queryChanged(using: appState) },
+                            onSelect: { resolved in
+                                guard let npub = IdentityPresentation.canonicalNpub(accountIdHex: resolved.accountIdHex) else {
+                                    return
+                                }
+                                let name = SharedUserText.outgoingName(
+                                    publicProfileName: appState.knownProfileDisplayName(forAccountIdHex: resolved.accountIdHex),
+                                    searchProfile: nil
+                                )
+                                onSelect(name, npub)
+                            }
+                        )
+                    }
                     RecipientPeopleSection(
                         state: .resolve(
                             candidateCount: browseResults.count,

@@ -50,10 +50,17 @@ final class RecipientQueryModel {
     var isBlank: Bool { trimmedText.isEmpty }
 
     /// True when the query should skip the known-people browse and show the
-    /// resolver row instead.
+    /// resolver row instead. Bare-domain NIP-05 queries stay in search mode so
+    /// local name matches remain visible while the lookup runs or fails.
     var isIdentifierQuery: Bool {
-        if case .none = RecipientIdentifierQuery.classify(text) { return false }
-        return true
+        switch RecipientIdentifierQuery.classify(text) {
+        case .none:
+            return false
+        case .profileReference:
+            return true
+        case .nip05:
+            return text.contains("@")
+        }
     }
 
     func clear() {

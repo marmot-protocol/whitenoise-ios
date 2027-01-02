@@ -138,6 +138,34 @@ struct ProfileEditMetadataDraftTests {
         #expect(metadata.nip05 == "alice@example.com")
     }
 
+    @Test func normalizesBareDomainNip05ToRootAddress() throws {
+        let draft = ProfileEditMetadataDraft(
+            displayName: "Alice",
+            about: "",
+            picture: "",
+            nip05: " Example.COM. ",
+            preservedLud16: nil
+        )
+
+        #expect(draft.validationError == nil)
+        let metadata = try #require(draft.normalizedMetadata)
+        #expect(metadata.nip05 == "_@example.com")
+    }
+
+    @Test func rejectsInvalidBareDomainNip05Values() {
+        for invalid in ["alice", "localhost", "127.0.0.1", "example.com:8443", "https://example.com"] {
+            let draft = ProfileEditMetadataDraft(
+                displayName: "Alice",
+                about: "",
+                picture: "",
+                nip05: invalid,
+                preservedLud16: nil
+            )
+            #expect(draft.validationError == .nip05)
+            #expect(draft.normalizedMetadata == nil)
+        }
+    }
+
     @Test func blankVisibleNameClearsBothNostrNameFields() throws {
         let draft = ProfileEditMetadataDraft(
             displayName: "   ",

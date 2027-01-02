@@ -36,6 +36,18 @@ struct NewGroupPickerView: View {
                 isIdentifierQuery: query.isIdentifierQuery
             ) {
             case .browse, .search:
+                if case .resolved = model.groupQuery.resolution {
+                    RecipientResolutionSection(
+                        query: model.groupQuery,
+                        excludedAccountIds: model.excludedAccountIds(using: appState),
+                        isBusy: model.isBusy,
+                        selectedAccountIds: selectedAccountIds,
+                        onRetry: { model.groupQuery.queryChanged(using: appState) },
+                        onSelect: { resolved in
+                            Task { await model.selectResolved(resolved, using: appState) }
+                        }
+                    )
+                }
                 peopleSection
                 RecipientUserSearchStatus(
                     isSearching: model.groupUserSearch.isSearching,

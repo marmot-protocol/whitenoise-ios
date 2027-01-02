@@ -95,6 +95,22 @@ struct RecipientQueryModelTests {
         #expect(model.resolution == expected)
     }
 
+    @Test func aBareDomainStaysInSearchModeAndResolvesTheRootAddress() async {
+        let lookup = ControlledLookup()
+        lookup.answers["_@example.com"] = .resolved(accountIdHex: accountIdHex)
+        let model = model(lookup)
+        model.text = "Example.COM."
+
+        #expect(!model.isIdentifierQuery)
+        model.queryChanged(using: AppState.test())
+        #expect(model.resolution == .resolving)
+        await lookup.finishLookups()
+
+        #expect(lookup.started == ["_@example.com"])
+        #expect(model.resolution == .resolved(ResolvedRecipient(
+            accountIdHex: accountIdHex, memberRef: accountIdHex, queriedNip05: "_@example.com")))
+    }
+
     /// A NIP-05 match selects the resolved key, not the address, and keeps
     /// the address so the row can show whether the profile declares it.
     @Test func aNip05MatchResolvesToItsKeyAndRemembersTheAddress() async {

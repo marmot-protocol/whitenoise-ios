@@ -207,6 +207,24 @@ struct NewMessageScreen: View {
                     }
                 )
             case .search:
+                if case .resolved = model.messageQuery.resolution {
+                    RecipientResolutionSection(
+                        query: model.messageQuery,
+                        excludedAccountIds: model.excludedAccountIds(using: appState),
+                        isBusy: model.isBusy,
+                        creatingAccountIdHex: model.starter.creatingAccountIdHex,
+                        showsDisclosureIndicator: true,
+                        onRetry: { model.messageQuery.queryChanged(using: appState) },
+                        onSelect: { resolved in
+                            guard let npub = appState.npub(forAccountIdHex: resolved.accountIdHex) else { return }
+                            profilePreview = ProfilePreview(
+                                accountIdHex: resolved.accountIdHex,
+                                npub: npub,
+                                profile: appState.cachedProfile(forAccountIdHex: resolved.accountIdHex)
+                            )
+                        }
+                    )
+                }
                 peopleSection
                 RecipientUserSearchStatus(
                     isSearching: model.messageUserSearch.isSearching,
