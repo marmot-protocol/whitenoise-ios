@@ -5,6 +5,7 @@ import SwiftUI
 /// matching the Messages-app shape (no bottom tab bar).
 struct MainView: View {
     @Environment(AppState.self) private var appState
+    @State private var presentedCompromiseModal: DeviceLinkStore.CompromiseWarningModal?
 
     var body: some View {
         // ChatsListView owns its own NavigationStack so it can drive
@@ -32,6 +33,27 @@ struct MainView: View {
                     }
                 }
                 .appAppearance()
+            }
+            .sheet(item: Binding<DeviceLinkStore.CompromiseWarningModal?>(
+                get: {
+                    guard !appState.blocksAccountWork, appState.pendingProfile == nil else { return nil }
+                    return appState.deviceLinks.pendingCompromiseModal(for: appState)
+                },
+                set: { next in
+                    if next == nil, let dismissed = presentedCompromiseModal {
+                        appState.deviceLinks.markCompromiseModalSeen(
+                            accountIdHex: dismissed.accountIdHex,
+                            itemKeys: dismissed.itemKeys
+                        )
+                        presentedCompromiseModal = nil
+                    }
+                }
+            ), onDismiss: {
+                presentedCompromiseModal = nil
+            }) { modal in
+                CompromiseWarningSheet(modal: modal)
+                    .onAppear { presentedCompromiseModal = modal }
+                    .appAppearance()
             }
             .alert("Link Stopped", isPresented: Binding(
                 get: { appState.deviceLinks.showsLinkStoppedAlert },

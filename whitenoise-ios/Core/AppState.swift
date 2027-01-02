@@ -481,6 +481,12 @@ final class AppState {
     /// account whose registration sign-out just cleared (#320, residual of
     /// #7/#111). MainActor-owned; mutated only on the MainActor.
     private var isSigningOut = false
+    private var exitingAccountRef: String?
+    private var exitingAccountIdHex: String?
+    /// Monotonic counter bumped whenever an account sign-in, sign-out, wipe,
+    /// or unlink commits so an overlapping `refreshAccounts()` started before
+    /// that transition cannot overwrite the newer account list with stale rows.
+    @ObservationIgnored private var accountMembershipRevision: UInt64 = 0
     @ObservationIgnored private var accountExitWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     @ObservationIgnored private var isCreatingIdentity = false
     /// Account refs with an activation already running. Set before signed-out
@@ -556,7 +562,7 @@ final class AppState {
     /// Active account relay health projection (warnings, NIP-11, critical Chats banner).
     let relayHealth = RelayHealthStore()
     /// Linked devices and device linking for the active account.
-    let deviceLinks = DeviceLinkStore()
+    let deviceLinks: DeviceLinkStore
     let pendingInviteAvatarReveals = PendingInviteAvatarReveals()
     let avatarManualReveals = AvatarManualRevealStore()
     /// Profiles whose notifications must not appear any more: unlinked by
@@ -668,6 +674,7 @@ final class AppState {
         retentionSweeper: MessageRetentionSweeper? = nil,
         accountRefreshReads: AccountRefreshReads = .live,
         nativePushRestoreOperations: NativePushRestoreOperations = .live,
+        deviceLinkCalls: DeviceLinkCalls = DeviceLinkCalls(),
         groupLocalDeleter: @escaping GroupLocalDeleter = { client, accountRef, groupIdHex, onDeleted in
             try await client.deleteGroupLocal(
                 accountRef: accountRef,
@@ -719,6 +726,7 @@ final class AppState {
         self.diagnosticsConsent = DeviceDiagnosticsConsent()
         let preferenceDefaults = preferenceDefaults ?? .standard
         self.preferenceDefaults = preferenceDefaults
+        self.deviceLinks = DeviceLinkStore(calls: deviceLinkCalls, defaults: preferenceDefaults)
         self.developerMode = preferenceDefaults.bool(forKey: Self.developerModeKey)
         self.streamingDebugMode = preferenceDefaults.bool(forKey: Self.streamingDebugModeKey)
         self.startupDiagnosticsEnabled = StartupDiagnosticsPreference.isEnabled(preferenceDefaults)
@@ -984,7 +992,15 @@ final class AppState {
         if account.signedOut {
             do {
                 let activationClient = try currentMarmotClient()
-                _ = try await activationClient.signInAccount(accountRef: accountRef)
+                let signedInAccount = try await activationClient.signInAccount(accountRef: accountRef)
+                if client === activationClient, !blocksAccountWork {
+                    if let index = accountStore.accounts.firstIndex(where: { $0.label == accountRef }) {
+                        accountStore.accounts[index] = signedInAccount
+                    } else {
+                        accountStore.accounts.append(signedInAccount)
+                    }
+                    accountMembershipRevision &+= 1
+                }
                 try await refreshAccounts()
             } catch {
                 recordSwitch(error is CancellationError ? .cancelled : .failure)
@@ -1049,7 +1065,7 @@ final class AppState {
         // signed-out account (#320, residual of #7/#111). The `defer` clears
         // the flag on every exit path, including the early wipe failure return
         // below.
-        isSigningOut = true
+        beginAccountExit(accountRef: signingOut, accountIdHex: signingOutAccountIdHex)
         notifications.cancelForegroundBatches(accountRef: signingOut)
         defer { finishAccountExit() }
         guard let exitingClient = client else {
@@ -1130,7 +1146,14 @@ final class AppState {
         routesAway: Bool = true
     ) async -> [WipeFailureItem] {
         var localCleanupFailures: [WipeFailureItem] = []
-        if let removedAccountIdHex { toastState.discardQueued(forAccount: removedAccountIdHex) }
+        if let removedAccountIdHex {
+            toastState.discardQueued(forAccount: removedAccountIdHex)
+            deviceLinks.clearAccountAlertState(accountIdHex: removedAccountIdHex, notifications: notifications)
+            if let route = navigation.pendingDevicesRoute,
+               route.accountIdHex.caseInsensitiveCompare(removedAccountIdHex) == .orderedSame {
+                clearPendingDevicesRoute()
+            }
+        }
         pendingInviteAvatarReveals.clear(account: removedRef)
         avatarManualReveals.clear(account: removedRef)
         if let removedAccountIdHex {
@@ -1186,12 +1209,27 @@ final class AppState {
             }
         }
 
+        if destructive {
+            accountStore.accounts.removeAll { $0.label == removedRef }
+        } else if let index = accountStore.accounts.firstIndex(where: { $0.label == removedRef }) {
+            let existing = accountStore.accounts[index]
+            accountStore.accounts[index] = AccountSummaryFfi(
+                label: existing.label,
+                accountIdHex: existing.accountIdHex,
+                localSigning: existing.localSigning,
+                externalSigning: existing.externalSigning,
+                signedOut: true,
+                running: false,
+                unlinked: existing.unlinked
+            )
+        }
+        accountMembershipRevision &+= 1
+        accountUnreadStore.pruneToCurrentAccounts(accounts)
+        scheduleApplicationBadgeSynchronization()
+
         do {
             try await refreshAccounts()
         } catch {
-            if destructive {
-                accountStore.accounts.removeAll { $0.label == removedRef }
-            }
             accountUnreadStore.pruneToCurrentAccounts(accounts)
             scheduleApplicationBadgeSynchronization()
             localCleanupFailures.append(WipeFailureItem(
@@ -1269,6 +1307,7 @@ final class AppState {
             ChatMuteStore.clearAll(accountIdHex: accountIdHex, defaults: sharedDefaults)
             profileStore.clearContactNicknames(ownerAccountIdHex: accountIdHex)
             PostLinkChatsNoticeDismissal.clear(accountIdHex: accountIdHex, defaults: preferenceDefaults)
+            DeviceSecurityAlertLedger.clear(accountIdHex: accountIdHex, defaults: preferenceDefaults)
             MediaAutoDownloadStore.clear(accountIdHex: accountIdHex, defaults: preferenceDefaults)
             // The mark also withdraws a notification that is just being
             // scheduled. Adding the profile again lifts it and cancels a sweep
@@ -1359,11 +1398,15 @@ final class AppState {
         // Same #320 guard the normal sign-out uses: block any APNS-token-driven
         // push reschedule for the whole teardown; cleared before routing so a
         // reschedule for the *new* active account is not suppressed.
-        isSigningOut = true
+        beginAccountExit(accountRef: wipingRef, accountIdHex: wipingAccountIdHex)
         notifications.cancelForegroundBatches(accountRef: wipingRef)
         defer { finishAccountExit() }
         guard let exitingClient = client else { throw ForegroundRuntimeMutationError.runtimeUnavailable }
-        if requiringUnlinked { _ = try await requireUnlinked(wipingRef, using: exitingClient) }
+        if requiringUnlinked {
+            let unlinked = try await requireUnlinked(wipingRef, using: exitingClient)
+            exitingAccountRef = unlinked.label
+            exitingAccountIdHex = unlinked.accountIdHex
+        }
         await foregroundFollowups.cancelAndWait()
         try await wipeAccount(wipingRef, accountIdHex: wipingAccountIdHex, using: exitingClient, routesAway: true)
     }
@@ -1468,7 +1511,7 @@ final class AppState {
         }
         erasureState.begin()
         isErasingAppData = true
-        isSigningOut = true
+        beginAccountExit()
         // Detach the attachment bridge synchronously before the first `await` so
         // `NWPathMonitor` network changes cannot grant permissions mid-drain.
         let attachmentPolicyTail = attachmentPolicyBridge.detach(client: erasingClient)
@@ -1534,6 +1577,7 @@ final class AppState {
             pendingWipeReport = nil
             navigation.clearPendingProfile()
             navigation.clearPendingChat()
+            navigation.clearPendingDevicesRoute()
             accountUnreadStore.pruneToCurrentAccounts([])
             scheduleApplicationBadgeSynchronization()
             developerMode = false
@@ -1608,14 +1652,18 @@ final class AppState {
         accountRef: String,
         wasEnabled: Bool
     ) async {
-        guard wasEnabled else { return }
-        // A runtime that suspension is closing refuses the write; the intent
-        // then stays for the next live runtime's push sync.
-        if (try? await client.marmot.setNativePushEnabled(accountRef: accountRef, enabled: true)) != nil {
-            nativePushRestoreIntents.clear(accountRef)
+        if wasEnabled {
+            // A runtime that suspension is closing refuses the write; the intent
+            // then stays for the next live runtime's push sync.
+            if (try? await client.marmot.setNativePushEnabled(accountRef: accountRef, enabled: true)) != nil {
+                nativePushRestoreIntents.clear(accountRef)
+            }
         }
         finishAccountExit()
-        scheduleNativePushRegistrationIfEnabled()
+        if wasEnabled {
+            scheduleNativePushRegistrationIfEnabled()
+        }
+        deviceLinks.resyncSecurityNotificationsAfterFailedExit(accountRef: accountRef, using: self)
     }
 
     /// Turns native push back on for profiles an interrupted account exit or
@@ -1669,6 +1717,33 @@ final class AppState {
 
     var isAccountExitInProgress: Bool { isSigningOut }
 
+    /// Whether the given profile is currently exiting (or global app-data
+    /// erasure is in progress). Removing an inactive profile only marks that
+    /// profile as exiting so unrelated active profiles continue receiving
+    /// security alerts normally.
+    func isAccountExiting(accountIdHex: String?, accountRef: String?) -> Bool {
+        guard isSigningOut else { return false }
+        if isErasingAppData { return true }
+        let exitingID = exitingAccountIdHex.flatMap { $0.isEmpty ? nil : $0 }
+        let exitingRef = exitingAccountRef.flatMap { $0.isEmpty ? nil : $0 }
+        guard exitingID != nil || exitingRef != nil else { return true }
+        if let exitingID, let accountIdHex, !accountIdHex.isEmpty,
+           exitingID.caseInsensitiveCompare(accountIdHex) == .orderedSame {
+            return true
+        }
+        if let exitingRef, let accountRef, !accountRef.isEmpty, exitingRef == accountRef {
+            return true
+        }
+        return false
+    }
+
+    @MainActor
+    private func beginAccountExit(accountRef: String? = nil, accountIdHex: String? = nil) {
+        isSigningOut = true
+        exitingAccountRef = accountRef
+        exitingAccountIdHex = accountIdHex
+    }
+
     /// Background suspension terminal-closes the shared runtime before waiting
     /// here. Account exit retains its captured, now-spent client and finishes
     /// with a typed storage error instead of reopening or trapping on globals.
@@ -1685,6 +1760,8 @@ final class AppState {
     private func finishAccountExit() {
         guard isSigningOut else { return }
         isSigningOut = false
+        exitingAccountRef = nil
+        exitingAccountIdHex = nil
         let waiters = Array(accountExitWaiters.values)
         accountExitWaiters.removeAll()
         for waiter in waiters {
@@ -1920,13 +1997,18 @@ final class AppState {
         guard !isSigningOut else { throw ForegroundRuntimeMutationError.runtimeUnavailable }
         let lease = try runtimeLifecycle.beginForegroundRuntimeMutation()
         defer { runtimeLifecycle.endForegroundRuntimeMutation(lease) }
-        isSigningOut = true
+        beginAccountExit(
+            accountRef: account?.label ?? accountRef,
+            accountIdHex: account?.accountIdHex ?? accountRef
+        )
         notifications.cancelForegroundBatches(accountRef: account?.label ?? accountRef)
         defer {
             finishAccountExit()
             scheduleNativePushRegistrationIfEnabled()
         }
         let unlinked = try await requireUnlinked(account?.label ?? accountRef, using: lease.client)
+        exitingAccountRef = unlinked.label
+        exitingAccountIdHex = unlinked.accountIdHex
         // As for the active wipe: a sign-in's notification defaults must not
         // register push again after the wipe clears it.
         await foregroundFollowups.cancelAndWait()
@@ -1951,15 +2033,22 @@ final class AppState {
     @MainActor
     func leaveUnlinkedAccount(accountIdHex: String) async {
         guard !blocksAccountWork else { return }
+        // MDK already reported the unlink, so reflect it locally before bumping
+        // `accountMembershipRevision` and awaiting `refreshAccounts()`: a
+        // superseding unlink whose refresh fails must not leave this profile
+        // selectable when our refresh returns early through the revision guard.
+        if let index = accountStore.accounts.firstIndex(where: { $0.accountIdHex == accountIdHex }) {
+            accountStore.accounts[index].signedOut = true
+            accountStore.accounts[index].unlinked = true
+            accountStore.accounts[index].running = false
+        }
+        accountMembershipRevision &+= 1
+        accountUnreadStore.pruneToCurrentAccounts(accounts)
+        scheduleApplicationBadgeSynchronization()
         do {
             try await refreshAccounts()
         } catch {
-            // MDK reported the unlink, so leave even when the refresh failed:
-            // mark the row the way MDK lists it, so the chooser doesn't offer it.
-            if let index = accountStore.accounts.firstIndex(where: { $0.accountIdHex == accountIdHex }) {
-                accountStore.accounts[index].signedOut = true
-                accountStore.accounts[index].unlinked = true
-            }
+            // Local row and unread badge projection were already updated before awaiting the refresh.
         }
         guard let active = activeAccount, active.accountIdHex == accountIdHex else { return }
         activeAccountRef = nil
@@ -1975,6 +2064,7 @@ final class AppState {
     func refreshAccounts(refreshUnreadSummaries: Bool = true) async throws {
         let setupAtReadStart = pendingAccountSetup
         let attemptRevision = signInAttempts.revision
+        let membershipRevisionAtReadStart = accountMembershipRevision
         let client = try runtimeClient()
         let localAccounts = try await accountRefreshReads.listAccounts(client)
         conversationDraftStore.removeReplies(exceptOf: localAccounts.map(\.label))
@@ -2015,15 +2105,19 @@ final class AppState {
             if !Task.isCancelled,
                self.client === client,
                pendingAccountSetup === setupAtReadStart,
-               signInAttempts.revision == attemptRevision {
+               signInAttempts.revision == attemptRevision,
+               accountMembershipRevision == membershipRevisionAtReadStart {
                 sweepUnlinkedNotifications(in: localAccounts)
             }
             throw error
         }
         try Task.checkCancellation()
         guard self.client === client else { throw CancellationError() }
-        // An older account read must not discard a sign-in begun while it awaited storage.
-        guard pendingAccountSetup === setupAtReadStart, signInAttempts.revision == attemptRevision else { return }
+        // An older account read must not discard a sign-in, sign-out, wipe, or
+        // unlink committed while it awaited storage.
+        guard pendingAccountSetup === setupAtReadStart,
+              signInAttempts.revision == attemptRevision,
+              accountMembershipRevision == membershipRevisionAtReadStart else { return }
         // Stage the usable accounts; neither guess readiness nor synthesize missing checkpoints.
         readyAccounts.removeAll { isUnfinishedSignUpAccount($0.accountIdHex) }
         if accountStore.accounts != readyAccounts {
@@ -2351,7 +2445,7 @@ final class AppState {
         }
         let lease = try runtimeLifecycle.beginForegroundRuntimeMutation()
         defer { runtimeLifecycle.endForegroundRuntimeMutation(lease) }
-        isSigningOut = true
+        beginAccountExit(accountRef: account.label, accountIdHex: account.accountIdHex)
         defer {
             finishAccountExit()
             scheduleNativePushRegistrationIfEnabled()
@@ -2398,7 +2492,7 @@ final class AppState {
         guard !isSigningOut, activeAccountRef != account.label else {
             throw MarmotKitError.OnboardingActionUnavailable
         }
-        isSigningOut = true
+        beginAccountExit(accountRef: account.label, accountIdHex: account.accountIdHex)
         defer {
             finishAccountExit()
             scheduleNativePushRegistrationIfEnabled()
@@ -2587,6 +2681,25 @@ final class AppState {
         return false
     }
 
+    /// True when the targeted profile is currently signed in, not unlinked,
+    /// and not exiting (sign-out, wipe, removal, or app-data erasure).
+    func isAccountEligibleForDeviceSecurity(
+        accountIdHex: String,
+        accountRef: String
+    ) -> Bool {
+        guard !blocksAccountWork,
+              !isAccountUnlinked(accountIdHex: accountIdHex, accountRef: accountRef),
+              !isAccountExiting(accountIdHex: accountIdHex, accountRef: accountRef)
+        else {
+            return false
+        }
+        return accounts.contains { account in
+            account.accountIdHex.caseInsensitiveCompare(accountIdHex) == .orderedSame
+                && !account.signedOut
+                && !account.unlinked
+        }
+    }
+
     @discardableResult
     func markAccountUnlinkedAndSweepNotifications(
         accountIdHex: String,
@@ -2595,6 +2708,7 @@ final class AppState {
         guard !accountIdHex.isEmpty else { return nil }
         let (inserted, refs) = recordUnlinkedNotificationSuppression(accountIdHex: accountIdHex, accountRef: accountRef)
         guard inserted else { return nil }
+        deviceLinks.clearAccountAlertState(accountIdHex: accountIdHex, notifications: nil)
         unlinkedNotificationSweepTasks[accountIdHex]?.cancel()
         let sweepTask = Task { @MainActor [weak self, notifications] in
             await notifications.removeNotifications(

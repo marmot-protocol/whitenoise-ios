@@ -66,7 +66,7 @@ struct LinkedDeviceDetailView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("It’s removed from your devices and from every chat it can be removed from, and stops getting messages in those chats. A chat admin can remove it from any chat that still includes it. To use it again, sign in on it and link it anew.")
+            Text("It’s removed from your devices and from every chat it can be removed from, and stops getting messages in those chats. A chat admin can remove it from any chat that still includes it. If this device was lost or stolen, whoever has it may still have your key. To use it again, sign in on it and link it anew.")
         }
     }
 

@@ -6,6 +6,12 @@ struct AppProfileLink: Identifiable, Equatable {
     var id: String { npub }
 }
 
+struct PendingDevicesRoute: Identifiable, Equatable {
+    let id = UUID()
+    let accountIdHex: String
+    let accountRef: String
+}
+
 @Observable
 final class NavigationState {
     // Avoid the task-local isolated-deinit crash on iOS 26.2 and older.
@@ -13,6 +19,7 @@ final class NavigationState {
     nonisolated deinit {}
 
     private(set) var pendingProfile: AppProfileLink?
+    private(set) var pendingDevicesRoute: PendingDevicesRoute?
     private(set) var pendingChatPerformance: ConversationOpenPerformance?
     private(set) var pendingChatId: String?
     private(set) var pendingChatAccountRef: String?
@@ -81,12 +88,23 @@ final class NavigationState {
     }
 
     @MainActor
+    func presentDevices(accountIdHex: String, accountRef: String) {
+        pendingDevicesRoute = PendingDevicesRoute(accountIdHex: accountIdHex, accountRef: accountRef)
+    }
+
+    @MainActor
+    func clearPendingDevicesRoute() {
+        pendingDevicesRoute = nil
+    }
+
+    @MainActor
     func presentChat(
         groupIdHex: String,
         accountRef: String? = nil,
         messageIdHex: String? = nil,
         performance: ConversationOpenPerformance? = nil
     ) -> String? {
+        pendingDevicesRoute = nil
         pendingChatPerformance = performance
         let activatedAccountRef: String?
         if let accountRef, !accountRef.isEmpty {

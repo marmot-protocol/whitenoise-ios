@@ -50,6 +50,7 @@ extension AppState {
         readMediaRemovals: @escaping MessageRetentionSweeper.ReadMediaRemovals = MessageRetentionSweeper.liveMediaRemovals,
         accountRefreshReads: AccountRefreshReads = .live,
         nativePushRestoreOperations: NativePushRestoreOperations = .live,
+        deviceLinkCalls: DeviceLinkCalls = DeviceLinkCalls(),
         groupLocalDeleter: @escaping AppState.GroupLocalDeleter = { client, accountRef, groupIdHex, onDeleted in
             try await client.deleteGroupLocal(
                 accountRef: accountRef,
@@ -90,6 +91,7 @@ extension AppState {
                 sleep: retentionSweepSleep, cachesDirectory: mediaCachesDirectory, readMediaRemovals: readMediaRemovals),
             accountRefreshReads: accountRefreshReads,
             nativePushRestoreOperations: nativePushRestoreOperations,
+            deviceLinkCalls: deviceLinkCalls,
             groupLocalDeleter: groupLocalDeleter
         )
         objc_setAssociatedObject(state, &AppStateTestResources.key, resources, .OBJC_ASSOCIATION_RETAIN)
@@ -110,6 +112,7 @@ extension AppNotifications {
         applicationBadgeCountSetter: @escaping (Int) async throws -> Void = { _ in },
         pendingNotificationDescriptorsProvider: @escaping () async -> [DeliveredNotificationDescriptor] = { [] },
         deliveredNotificationDescriptorsProvider: @escaping () async -> [DeliveredNotificationDescriptor] = { [] },
+        localNotificationsEnabledProvider: ((String) async -> Bool)? = nil,
         pendingNotificationRequestsRemover: (@Sendable ([String]) -> Void)? = nil,
         deliveredNotificationIdentifiersRemover: (@Sendable ([String]) -> Void)? = nil,
         notificationCategoriesSetter: (@Sendable (Set<UNNotificationCategory>) -> Void)? = nil,
@@ -131,6 +134,7 @@ extension AppNotifications {
             applicationBadgeCountSetter: applicationBadgeCountSetter,
             pendingNotificationDescriptorsProvider: pendingNotificationDescriptorsProvider,
             deliveredNotificationDescriptorsProvider: deliveredNotificationDescriptorsProvider,
+            localNotificationsEnabledProvider: localNotificationsEnabledProvider,
             pendingNotificationRequestsRemover: pendingNotificationRequestsRemover,
             deliveredNotificationIdentifiersRemover: deliveredNotificationIdentifiersRemover,
             notificationCategoriesSetter: notificationCategoriesSetter,

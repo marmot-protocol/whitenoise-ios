@@ -96,6 +96,19 @@ enum ChatSplitSelection {
         return showSettings ? .settingsEmpty : .chatsEmpty
     }
 
+    /// Whether consuming a pending Devices route in compact stack layout must
+    /// unwind an active sibling destination, pushed chat, or obstructing sheet
+    /// before presenting `LinkedDevicesView`.
+    static func compactDevicesRouteNeedsUnwind(
+        hasObstructingSheet: Bool,
+        showSettings: Bool,
+        showRelays: Bool,
+        showMediaLibrary: Bool,
+        hasOpenChat: Bool
+    ) -> Bool {
+        hasObstructingSheet || showSettings || showRelays || showMediaLibrary || hasOpenChat
+    }
+
     /// The neighbouring chat for Option-Up/Down. From no selection, Down picks the first and Up the last.
     static func adjacentGroupId(to current: String?, in ids: [String], offset: Int) -> String? {
         guard !ids.isEmpty else { return nil }
@@ -193,9 +206,26 @@ struct SplitDetailNavigationStackReset<Token: Equatable>: UIViewControllerRepres
             }
 
             needsReset = false
-            if navigationController.viewControllers.count > 1 {
+            if let target = stackTargetViewController(in: navigationController) {
+                if navigationController.topViewController !== target {
+                    navigationController.popToViewController(target, animated: false)
+                }
+            } else if navigationController.viewControllers.count > 1 {
                 navigationController.popToRootViewController(animated: false)
             }
+        }
+
+        private func stackTargetViewController(
+            in navigationController: UINavigationController
+        ) -> UIViewController? {
+            var current: UIViewController? = self
+            while let parent = current?.parent, parent !== navigationController {
+                current = parent
+            }
+            guard let current, navigationController.viewControllers.contains(current) else {
+                return nil
+            }
+            return current
         }
 
         private func deferReset(after coordinator: any UIViewControllerTransitionCoordinator) {

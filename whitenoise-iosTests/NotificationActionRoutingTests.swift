@@ -2381,6 +2381,69 @@ struct NotificationActionCategoryTests {
         #expect(boundedLive.count == NotificationQuickReactionStore.maxLiveNotificationEmojis)
     }
 
+    @Test func notificationCategoriesPreserveDeviceSecurityAlongsideQuickReactions() async throws {
+        #expect(!NotificationActionCategory.isMessageCategory(NotificationActionCategory.deviceSecuritySignIn))
+        #expect(!NotificationActionCategory.isMessageCategory(NotificationActionCategory.deviceSecurityCompromise))
+        #expect(NotificationActionCategory.quickReactionEmoji(
+            fromCategoryIdentifier: NotificationActionCategory.deviceSecuritySignIn
+        ) == nil)
+        #expect(NotificationActionCategory.quickReactionEmoji(
+            fromCategoryIdentifier: NotificationActionCategory.deviceSecurityCompromise
+        ) == nil)
+
+        let suiteName = "NotificationCategoryCoexistence.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let latestCategories = Mutex<Set<UNNotificationCategory>>([])
+        let notifications = AppNotifications(
+            notificationCategoriesSetter: { categories in
+                latestCategories.withLock { $0 = categories }
+            },
+            activeNotificationCategoryIdentifiersProvider: {
+                [
+                    NotificationActionCategory.deviceSecuritySignIn,
+                    NotificationActionCategory.deviceSecurityCompromise,
+                    NotificationActionCategory.messageWithReaction(emoji: "🚀"),
+                ]
+            },
+            quickReactionDefaultsSuiteName: suiteName
+        )
+        let appState = AppState.test(notifications: notifications)
+        notifications.configure(appState: appState)
+        await notifications.drainNotificationCenterMutations()
+
+        appState.setQuickReactions(["🔥", "👍"])
+        await notifications.drainNotificationCenterMutations()
+
+        let registered = latestCategories.withLock { $0 }
+        let ids = Set(registered.map(\.identifier))
+        #expect(ids.contains(NotificationActionCategory.message))
+        #expect(ids.contains(NotificationActionCategory.messageWithReaction(emoji: "🔥")))
+        #expect(ids.contains(NotificationActionCategory.messageWithReaction(emoji: "🚀")))
+        #expect(ids.contains(NotificationActionCategory.deviceSecuritySignIn))
+        #expect(ids.contains(NotificationActionCategory.deviceSecurityCompromise))
+
+        let signInCategory = try #require(
+            registered.first { $0.identifier == NotificationActionCategory.deviceSecuritySignIn }
+        )
+        let compromiseCategory = try #require(
+            registered.first { $0.identifier == NotificationActionCategory.deviceSecurityCompromise }
+        )
+        #expect(signInCategory.actions.isEmpty)
+        #expect(compromiseCategory.actions.isEmpty)
+        #expect(signInCategory.hiddenPreviewsBodyPlaceholder == L10n.string("Sign-in to review"))
+        #expect(compromiseCategory.hiddenPreviewsBodyPlaceholder == L10n.string("Security check needed"))
+
+        // Post-erasure registration drops stale live quick-reaction categories
+        // while keeping both device-security categories registered.
+        notifications.registerNotificationCategories(includeLiveNotifications: false)
+        await notifications.drainNotificationCenterMutations()
+        let postErasureIDs = Set(latestCategories.withLock { $0.map(\.identifier) })
+        #expect(!postErasureIDs.contains(NotificationActionCategory.messageWithReaction(emoji: "🚀")))
+        #expect(postErasureIDs.contains(NotificationActionCategory.deviceSecuritySignIn))
+        #expect(postErasureIDs.contains(NotificationActionCategory.deviceSecurityCompromise))
+    }
 }
 
 private func actionTestUpdate(

@@ -249,6 +249,10 @@ struct ChatsListView: View {
                         }
                         .navigationDestination(isPresented: $showDevices) {
                             LinkedDevicesView()
+                                .background {
+                                    SplitDetailNavigationStackReset(token: settingsDetailResetGeneration)
+                                        .accessibilityHidden(true)
+                                }
                         }
                         .navigationDestination(isPresented: $showRelays) {
                             RelaysView()
@@ -297,6 +301,7 @@ struct ChatsListView: View {
         .onChange(of: showMediaLibrary) { _, isOpen in
             if !isOpen {
                 mediaLibrarySelectedTarget = nil
+                consumePendingDevicesRoute()
             }
         }
         .onChange(of: sizeClass) { _, _ in
@@ -310,6 +315,7 @@ struct ChatsListView: View {
                 showRelays = false
                 showShareInDetail = false
                 reconcilePendingChatNavigation(unwindCommitted: true)
+                consumePendingDevicesRoute()
             }
         }
         .onChange(of: showDevices) { _, isOpen in
@@ -320,6 +326,7 @@ struct ChatsListView: View {
         .onChange(of: showRelays) { _, isOpen in
             if !isOpen {
                 reconcilePendingChatNavigation(unwindCommitted: true)
+                consumePendingDevicesRoute()
             }
         }
         // The stored chat's row may arrive after the first bind; retry as rows change.
@@ -330,6 +337,7 @@ struct ChatsListView: View {
             secondarySheetVisible = false
             dismissAddProfileAfterSettingsRemoval = false
             reconcilePendingChatNavigation()
+            consumePendingDevicesRoute()
         }) {
             AddProfileSheet(onCompletion: completeAddedProfile)
         }
@@ -345,7 +353,13 @@ struct ChatsListView: View {
             if appState.pendingChatId != nil { consumePendingChat() }
         }
         // Cold path: a deep link that set pendingChatId before this appeared.
-        .task { consumePendingChat() }
+        .task {
+            consumePendingChat()
+            consumePendingDevicesRoute()
+        }
+        .onChange(of: appState.navigation.pendingDevicesRoute?.id) { _, _ in
+            if appState.navigation.pendingDevicesRoute != nil { consumePendingDevicesRoute() }
+        }
         // Account-keyed bindings live here, not in the sidebar column, so they
         // follow the active account while Settings replaces the list at regular width.
         .task(id: subscriptionScope) {
@@ -594,6 +608,7 @@ struct ChatsListView: View {
             .sheet(isPresented: $showNewChat, onDismiss: {
                 secondarySheetVisible = false
                 reconcilePendingChatNavigation()
+                consumePendingDevicesRoute()
             }) {
                 NewChatFlowView()
                     .onAppear { secondarySheetVisible = true }
@@ -602,6 +617,7 @@ struct ChatsListView: View {
             .sheet(isPresented: $showChatSyncInfo, onDismiss: {
                 secondarySheetVisible = false
                 reconcilePendingChatNavigation()
+                consumePendingDevicesRoute()
             }) {
                 let closedInfo = appState.deviceLinks.infoSheetClosedChats
                 LinkedDevicesChatSyncInfoSheet(
@@ -614,6 +630,7 @@ struct ChatsListView: View {
             .sheet(item: incomingFileShareBinding, onDismiss: {
                 secondarySheetVisible = false
                 reconcilePendingChatNavigation()
+                consumePendingDevicesRoute()
             }) { _ in
                 IncomingFileChatPicker(
                     readiness: "\(viewModel?.currentAccount ?? "")/\(appState.runtimeGeneration)/\(appState.canUseLiveRuntimeWork)",
@@ -654,6 +671,7 @@ struct ChatsListView: View {
                 if oldCount > 0 && count == 0 {
                     viewModel?.refreshDisplayProjections()
                     reconcilePendingChatNavigation(unwindCommitted: true)
+                    consumePendingDevicesRoute()
                 }
             }
             .onChange(of: path) { _, newPath in
@@ -1891,6 +1909,53 @@ struct ChatsListView: View {
             showShareInDetail = true
         case .devices:
             showShareInDetail = false
+            showDevices = true
+        }
+    }
+
+    private func consumePendingDevicesRoute() {
+        guard let route = appState.navigation.pendingDevicesRoute else { return }
+        guard appState.canConsumePendingDevicesRoute(route) else {
+            appState.clearPendingDevicesRoute()
+            return
+        }
+        exitSearch()
+        endSelectionMode()
+        let hasObstructingSheet = showNewChat || showAddProfile || showChatSyncInfo || secondarySheetVisible
+        showNewChat = false
+        showAddProfile = false
+        showChatSyncInfo = false
+
+        if ChatSplitSelection.layout(for: sizeClass) == .split {
+            guard !hasObstructingSheet else { return }
+            appState.clearPendingDevicesRoute()
+            showSettingsInDetail(.devices)
+            return
+        }
+
+        // Compact layout: wait for Settings, Relays, Media Library, pushed conversations,
+        // or obstructing sheets to finish unwinding before setting `showDevices`,
+        // because `.onChange(of: showSettings)` resets `showDevices = false` and sibling
+        // destinations on the same `NavigationStack` cannot present simultaneously.
+        let needsUnwind = ChatSplitSelection.compactDevicesRouteNeedsUnwind(
+            hasObstructingSheet: hasObstructingSheet,
+            showSettings: showSettings,
+            showRelays: showRelays,
+            showMediaLibrary: showMediaLibrary,
+            hasOpenChat: !path.isEmpty
+        )
+        if needsUnwind {
+            showSettings = false
+            showRelays = false
+            showMediaLibrary = false
+            path = []
+            return
+        }
+
+        appState.clearPendingDevicesRoute()
+        if showDevices {
+            settingsDetailResetGeneration += 1
+        } else {
             showDevices = true
         }
     }

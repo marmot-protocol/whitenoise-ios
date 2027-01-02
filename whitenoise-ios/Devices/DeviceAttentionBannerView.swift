@@ -56,6 +56,16 @@ struct DeviceAttentionBannerView: View {
             ) {
                 Button("Show") { store.present(.linkThisDevice) }
             }
+        case .unrecognizedSignIns(let count):
+            card(
+                systemImage: "laptopcomputer.and.iphone", tint: .secondary,
+                title: Text(verbatim: count == 1
+                    ? L10n.string("New sign-in to review")
+                    : L10n.plural("%lld new sign-ins to review", Int64(count))),
+                message: Text("A device you haven’t linked signed in to your account. Check whether it’s yours.")
+            ) {
+                Button("Review", action: onOpenDevices)
+            }
         case .syncingChats(let progress):
             card(
                 systemImage: "arrow.triangle.2.circlepath", tint: .accentColor,
