@@ -1224,6 +1224,8 @@ final class AppState {
             )
         }
         accountMembershipRevision &+= 1
+        accountUnreadStore.pruneToCurrentAccounts(accounts)
+        scheduleApplicationBadgeSynchronization()
 
         do {
             try await refreshAccounts()
@@ -2041,10 +2043,12 @@ final class AppState {
             accountStore.accounts[index].running = false
         }
         accountMembershipRevision &+= 1
+        accountUnreadStore.pruneToCurrentAccounts(accounts)
+        scheduleApplicationBadgeSynchronization()
         do {
             try await refreshAccounts()
         } catch {
-            // Local row was already updated before awaiting the refresh.
+            // Local row and unread badge projection were already updated before awaiting the refresh.
         }
         guard let active = activeAccount, active.accountIdHex == accountIdHex else { return }
         activeAccountRef = nil

@@ -3141,8 +3141,13 @@ extension DeviceLinkStoreTests {
             let releaseFirstRefresh = TestLatch()
             defer { releaseFirstRefresh.signal() }
             let refreshAttempt = Mutex(0)
+            let badges = Mutex<[Int]>([])
+            let notifications = AppNotifications.test(
+                applicationBadgeCountSetter: { count in badges.withLock { $0.append(count) } }
+            )
             let appState = AppState.test(
                 client: client,
+                notifications: notifications,
                 accountRefreshReads: AccountRefreshReads(
                     listAccounts: { liveClient in
                         let attempt = refreshAttempt.withLock { n -> Int in
@@ -3165,6 +3170,30 @@ extension DeviceLinkStoreTests {
             appState.setPhase(.ready)
             appState.accountStore.accounts = [primary, secondary]
             appState.activeAccountRef = primary.label
+            appState.applyAccountAttention(
+                AccountAttentionSnapshotFfi(
+                    subscriptionGeneration: "seed",
+                    sequence: 1,
+                    accounts: [
+                        AccountAttentionEntryFfi(
+                            accountIdHex: primary.accountIdHex,
+                            state: .ready(total: AccountAttentionTotalFfi(
+                                unreadCount: 3, unreadMentionCount: 0,
+                                unreadConversations: 1, attentionOnlyConversations: 0
+                            ))
+                        ),
+                        AccountAttentionEntryFfi(
+                            accountIdHex: secondary.accountIdHex,
+                            state: .ready(total: AccountAttentionTotalFfi(
+                                unreadCount: 4, unreadMentionCount: 0,
+                                unreadConversations: 1, attentionOnlyConversations: 0
+                            ))
+                        ),
+                    ]
+                )
+            )
+            await notifications.drainApplicationBadgeUpdates()
+            #expect(badges.withLock { $0.last } == 7)
 
             // 1. Start destructive wipe of primary; pause inside its post-wipe `refreshAccounts()`.
             let wipeTask = Task { @MainActor in
@@ -3172,18 +3201,24 @@ extension DeviceLinkStoreTests {
             }
             try await firstRefreshEntered.wait()
 
-            // Even while post-wipe refresh is paused, the wiped row is already removed locally.
+            // Even while post-wipe refresh is paused, the wiped row is removed locally and dropped from the badge.
             #expect(!appState.accounts.contains { $0.accountIdHex == primary.accountIdHex })
+            await notifications.drainApplicationBadgeUpdates()
+            #expect(badges.withLock { $0.last } == 4)
 
             // 2. While the wipe's refresh is paused, an overlapping `leaveUnlinkedAccount`
             //    advances the membership revision and its own refresh throws.
             await appState.leaveUnlinkedAccount(accountIdHex: secondary.accountIdHex)
+            await notifications.drainApplicationBadgeUpdates()
+            #expect(badges.withLock { $0.last } == 0)
 
             // 3. Release the wipe's superseded refresh: it exits via the revision guard, yet
-            //    primary remains absent and secondary remains signedOut+unlinked.
+            //    primary remains absent, secondary remains signedOut+unlinked, and badge stays 0.
             releaseFirstRefresh.signal()
             let wiped = await wipeTask.value
             #expect(wiped)
+            await notifications.drainApplicationBadgeUpdates()
+            #expect(badges.withLock { $0.last } == 0)
             #expect(!appState.accounts.contains { $0.accountIdHex == primary.accountIdHex })
             let secondaryRow = try #require(appState.accounts.first { $0.accountIdHex == secondary.accountIdHex })
             #expect(secondaryRow.signedOut)
@@ -3322,15 +3357,19 @@ extension DeviceLinkStoreTests {
             await notifications1.drainNotificationCenterMutations()
             #expect(!removed1.withLock { $0.contains(compromiseID) })
 
-            // Case 2: Active profile switches while `syncSignInNotifications` awaits -> must NOT post compromise for A.
+            // Case 2: Active profile switches while `syncSignInNotifications` awaits -> must NOT post or withdraw compromise for A,
+            // and must preserve A's ledger record intact.
             let signInEntered2 = TestLatch()
             let releaseSignIn2 = TestLatch()
             defer { releaseSignIn2.signal() }
             let holdNextSignIn2 = Mutex(false)
             let scheduled2 = Mutex<[String]>([])
+            let removed2 = Mutex<[String]>([])
             let notifications2 = AppNotifications.test(
                 authorizationStatusProvider: { .authorized },
                 localNotificationsEnabledProvider: { _ in true },
+                pendingNotificationRequestsRemover: { ids in removed2.withLock { $0.append(contentsOf: ids) } },
+                deliveredNotificationIdentifiersRemover: { ids in removed2.withLock { $0.append(contentsOf: ids) } },
                 notificationRequestScheduler: { request in
                     if request.identifier == signInID,
                        holdNextSignIn2.withLock({ armed -> Bool in
@@ -3360,20 +3399,133 @@ extension DeviceLinkStoreTests {
             state2.activeAccountRef = profileA.label
 
             await state2.deviceLinks.refresh(using: state2)
-            defaults2.removeObject(forKey: DeviceSecurityAlertLedger.storageKey)
+            var seededRecord = DeviceSecurityAlertLedger.record(for: profileA.accountIdHex, defaults: defaults2)
+            seededRecord.announcedSignInSlots = []
+            seededRecord.shownReviewCount = 0
+            DeviceSecurityAlertLedger.save(seededRecord, for: profileA.accountIdHex, defaults: defaults2)
+            let expectedWarningKey = CompromiseWarningPresentation.itemKey(warning)
+            #expect(seededRecord.announcedWarningKeys.contains(expectedWarningKey))
             scheduled2.withLock { $0.removeAll() }
+            removed2.withLock { $0.removeAll() }
 
             holdNextSignIn2.withLock { $0 = true }
-            state2.deviceLinks.resyncSecurityNotificationsAfterFailedExit(accountRef: profileA.label, using: state2)
+            let resyncTask2 = state2.deviceLinks.resyncSecurityNotificationsAfterFailedExit(
+                accountRef: profileA.label,
+                using: state2
+            )
             try await signInEntered2.wait()
 
             // Switch to profile B while profile A's sign-in resync is still awaiting.
             state2.activeAccountRef = profileB.label
             releaseSignIn2.signal()
-            try await eventually { scheduled2.withLock { $0.contains(signInID) } }
-            await Task.yield()
+            await resyncTask2?.value
             await notifications2.drainNotificationCenterMutations()
             #expect(!scheduled2.withLock { $0.contains(compromiseID) })
+            #expect(!removed2.withLock { $0.contains(compromiseID) })
+            let ledgerAfterSwitch = DeviceSecurityAlertLedger.record(for: profileA.accountIdHex, defaults: defaults2)
+            #expect(ledgerAfterSwitch.announcedWarningKeys.contains(expectedWarningKey))
+
+            // Case 3: A newer refresh clears `signIns` before the resync `MainActor` task begins executing ->
+            // resync reads live `self.signIns` instead of stale pre-task capture and does NOT post the resolved sign-in.
+            let refreshEntered3 = TestLatch()
+            let releaseRefresh3 = TestLatch()
+            defer { releaseRefresh3.signal() }
+            let holdNextRefresh3 = Mutex(false)
+            let scheduled3 = Mutex<[String]>([])
+            let notifications3 = AppNotifications.test(
+                authorizationStatusProvider: { .authorized },
+                localNotificationsEnabledProvider: { _ in true },
+                notificationRequestScheduler: { request in
+                    scheduled3.withLock { $0.append(request.identifier) }
+                }
+            )
+            let returnSignIns3 = Mutex(true)
+            var calls3 = calls1
+            calls3.signIns = { _, _ in
+                if holdNextRefresh3.withLock({ armed -> Bool in
+                    guard armed else { return false }
+                    armed = false
+                    return true
+                }) {
+                    refreshEntered3.signal()
+                    await releaseRefresh3.hold()
+                }
+                return returnSignIns3.withLock { $0 } ? [signIn] : []
+            }
+            calls3.compromiseWarning = { _, _ in [] }
+            let defaults3 = IsolatedAccountDefaults.make()
+            let state3 = AppState.test(
+                client: client,
+                notifications: notifications3,
+                preferenceDefaults: defaults3,
+                deviceLinkCalls: calls3
+            )
+            notifications3.configure(appState: state3)
+            state3.setAppSceneActive(true)
+            state3.setPhase(.ready)
+            state3.accountStore.accounts = [profileA, profileB]
+            state3.activeAccountRef = profileA.label
+            await state3.deviceLinks.refresh(using: state3)
+            defaults3.removeObject(forKey: DeviceSecurityAlertLedger.storageKey)
+            scheduled3.withLock { $0.removeAll() }
+
+            // Start a refresh that will clear `signIns` to `[]`, pause it in flight,
+            // then unblock it right before enqueuing `resyncSecurityNotificationsAfterFailedExit`
+            // while `state3.deviceLinks.signIns` still holds `[signIn]` synchronously.
+            returnSignIns3.withLock { $0 = false }
+            holdNextRefresh3.withLock { $0 = true }
+            let refreshTask3 = Task { @MainActor in
+                await state3.deviceLinks.refresh(using: state3)
+            }
+            try await refreshEntered3.wait()
+            #expect(state3.deviceLinks.signIns == [signIn])
+            releaseRefresh3.signal()
+            let resyncTask3 = state3.deviceLinks.resyncSecurityNotificationsAfterFailedExit(
+                accountRef: profileA.label,
+                using: state3
+            )
+            await refreshTask3.value
+            await resyncTask3?.value
+            await notifications3.drainNotificationCenterMutations()
+            #expect(!scheduled3.withLock { $0.contains(signInID) })
+
+            // Case 4: Active profile switched to B while profile A's failed sign-out was in flight ->
+            // `resyncSecurityNotificationsAfterFailedExit` recovers A's suppressed alerts via the other-profile path.
+            let scheduled4 = Mutex<[String]>([])
+            let notifications4 = AppNotifications.test(
+                authorizationStatusProvider: { .authorized },
+                localNotificationsEnabledProvider: { _ in true },
+                notificationRequestScheduler: { request in
+                    scheduled4.withLock { $0.append(request.identifier) }
+                }
+            )
+            var calls4 = calls1
+            calls4.signIns = { _, ref in ref == profileA.label ? [signIn] : [] }
+            calls4.compromiseWarning = { _, ref in ref == profileA.label ? [warning] : [] }
+            let defaults4 = IsolatedAccountDefaults.make()
+            let state4 = AppState.test(
+                client: client,
+                notifications: notifications4,
+                preferenceDefaults: defaults4,
+                deviceLinkCalls: calls4
+            )
+            notifications4.configure(appState: state4)
+            state4.setAppSceneActive(true)
+            state4.setPhase(.ready)
+            state4.accountStore.accounts = [profileA, profileB]
+            state4.activeAccountRef = profileB.label
+            await state4.deviceLinks.refresh(using: state4)
+            defaults4.removeObject(forKey: DeviceSecurityAlertLedger.storageKey)
+            scheduled4.withLock { $0.removeAll() }
+
+            let resyncTask4 = state4.deviceLinks.resyncSecurityNotificationsAfterFailedExit(
+                accountRef: profileA.label,
+                using: state4
+            )
+            await resyncTask4?.value
+            await notifications4.drainNotificationCenterMutations()
+            #expect(scheduled4.withLock { $0.contains(signInID) })
+            #expect(scheduled4.withLock { $0.contains(compromiseID) })
         }
     }
 }

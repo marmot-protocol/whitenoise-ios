@@ -1122,34 +1122,55 @@ final class DeviceLinkStore {
 
     // MARK: - Sign-in & Compromise Notifications
 
-    /// Re-runs active-account security notification sync after a failed sign-out
-    /// or wipe clears the account-exit guard, so any sign-in or compromise alert
-    /// observed during the aborted exit posts promptly without waiting for another
-    /// MDK event.
-    func resyncSecurityNotificationsAfterFailedExit(accountRef: String, using appState: AppState) {
-        guard let scope,
-              scope.accountRef == accountRef,
-              matches(appState),
-              appState.canUseLiveRuntime else { return }
-        let signIns = signIns
-        Task { @MainActor [weak self, weak appState] in
+    /// Re-runs security notification sync after a failed sign-out or wipe
+    /// clears the account-exit guard, so any sign-in or compromise alert
+    /// observed during the aborted exit posts promptly without waiting for
+    /// another MDK event. Handles both the still-active profile and a profile
+    /// that became non-active (e.g. a Devices notification switched active
+    /// profiles) while the aborted exit was in flight.
+    @discardableResult
+    func resyncSecurityNotificationsAfterFailedExit(
+        accountRef: String,
+        using appState: AppState
+    ) -> Task<Void, Never>? {
+        guard appState.canUseLiveRuntime else { return nil }
+        if let scope,
+           scope.accountRef == accountRef,
+           matches(appState) {
+            return Task { @MainActor [weak self, weak appState] in
+                guard let self, let appState,
+                      self.scope == scope,
+                      self.matches(appState)
+                else { return }
+                let currentSignIns = self.signIns
+                await self.syncSignInNotifications(
+                    accountIdHex: scope.accountIdHex,
+                    accountRef: scope.accountRef,
+                    signIns: currentSignIns,
+                    runtimeGeneration: scope.runtimeGeneration,
+                    using: appState
+                )
+                guard self.scope == scope, self.matches(appState) else { return }
+                let warning = self.compromiseWarning
+                await self.syncCompromiseNotifications(
+                    accountIdHex: scope.accountIdHex,
+                    accountRef: scope.accountRef,
+                    compromiseWarning: warning,
+                    runtimeGeneration: scope.runtimeGeneration,
+                    using: appState
+                )
+            }
+        }
+        guard let account = appState.accounts.first(where: {
+            ($0.label == accountRef || $0.accountIdHex == accountRef)
+                && !$0.signedOut
+                && !$0.unlinked
+        }) else { return nil }
+        let accountIdHex = account.accountIdHex
+        return Task { @MainActor [weak self, weak appState] in
             guard let self, let appState else { return }
-            await self.syncSignInNotifications(
-                accountIdHex: scope.accountIdHex,
-                accountRef: scope.accountRef,
-                signIns: signIns,
-                runtimeGeneration: scope.runtimeGeneration,
-                using: appState
-            )
-            guard self.scope == scope, self.matches(appState) else { return }
-            let warning = self.compromiseWarning
-            await self.syncCompromiseNotifications(
-                accountIdHex: scope.accountIdHex,
-                accountRef: scope.accountRef,
-                compromiseWarning: warning,
-                runtimeGeneration: scope.runtimeGeneration,
-                using: appState
-            )
+            await self.refreshOtherProfileSignIns(accountIdHex: accountIdHex, using: appState)
+            await self.refreshOtherProfileCompromise(accountIdHex: accountIdHex, using: appState)
         }
     }
 
@@ -1225,46 +1246,48 @@ final class DeviceLinkStore {
 
     private func refreshOtherProfileSignIns(accountIdHex: String, using appState: AppState) async {
         guard isAvailable,
-              let scope = self.scope,
+              appState.canUseLiveRuntime,
               let client = try? appState.currentMarmotClient(),
               let account = appState.accounts.first(where: {
                   $0.accountIdHex == accountIdHex && !$0.signedOut && !$0.unlinked
               }),
-              account.accountIdHex != scope.accountIdHex else { return }
+              account.accountIdHex != appState.activeAccount?.accountIdHex else { return }
+        let runtimeGeneration = appState.runtimeGeneration
         let ticket = UUID()
         otherProfileSignInTickets[accountIdHex] = ticket
         guard let next = try? await calls.signIns(client.marmot, account.label) else { return }
         guard appState.canUseLiveRuntime,
-              appState.runtimeGeneration == scope.runtimeGeneration,
+              appState.runtimeGeneration == runtimeGeneration,
               otherProfileSignInTickets[accountIdHex] == ticket else { return }
         await syncSignInNotifications(
             accountIdHex: account.accountIdHex,
             accountRef: account.label,
             signIns: next,
-            runtimeGeneration: scope.runtimeGeneration,
+            runtimeGeneration: runtimeGeneration,
             using: appState
         )
     }
 
     private func refreshOtherProfileCompromise(accountIdHex: String, using appState: AppState) async {
         guard isAvailable,
-              let scope = self.scope,
+              appState.canUseLiveRuntime,
               let client = try? appState.currentMarmotClient(),
               let account = appState.accounts.first(where: {
                   $0.accountIdHex == accountIdHex && !$0.signedOut && !$0.unlinked
               }),
-              account.accountIdHex != scope.accountIdHex else { return }
+              account.accountIdHex != appState.activeAccount?.accountIdHex else { return }
+        let runtimeGeneration = appState.runtimeGeneration
         let ticket = UUID()
         otherProfileCompromiseTickets[accountIdHex] = ticket
         guard let next = try? await calls.compromiseWarning(client.marmot, account.label) else { return }
         guard appState.canUseLiveRuntime,
-              appState.runtimeGeneration == scope.runtimeGeneration,
+              appState.runtimeGeneration == runtimeGeneration,
               otherProfileCompromiseTickets[accountIdHex] == ticket else { return }
         await syncCompromiseNotifications(
             accountIdHex: account.accountIdHex,
             accountRef: account.label,
             compromiseWarning: next,
-            runtimeGeneration: scope.runtimeGeneration,
+            runtimeGeneration: runtimeGeneration,
             using: appState
         )
     }
