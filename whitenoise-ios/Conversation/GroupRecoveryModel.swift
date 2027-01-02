@@ -153,6 +153,14 @@ nonisolated enum SiblingChatRecoveryPresentation {
                 tone: .inProgress,
                 leadsToRejoinConfirmation: false
             )
+        case .awaitingGrantConfirmation:
+            return Display(
+                title: L10n.string("Confirmation needed to repair"),
+                message: L10n.string("Another linked device offered a working copy of this chat. Confirm before replacing this device’s chat state."),
+                missingOwnMessagesNote: missingNote,
+                tone: .warning,
+                leadsToRejoinConfirmation: false
+            )
         case .granted:
             return Display(
                 title: L10n.string("Repairing from another device…"),
@@ -207,6 +215,14 @@ nonisolated enum SiblingChatRecoveryPresentation {
                 message: L10n.string("Asking your other linked devices for a working copy of this chat. Keep White Noise open on one where the chat works."),
                 missingOwnMessagesNote: missingNote,
                 tone: .inProgress,
+                leadsToRejoinConfirmation: false
+            )
+        case .cancelled:
+            return Display(
+                title: L10n.string("Chat repair cancelled"),
+                message: L10n.string("Chat repair was cancelled. Your local copy of this chat wasn’t changed."),
+                missingOwnMessagesNote: missingNote,
+                tone: .neutral,
                 leadsToRejoinConfirmation: false
             )
         case .failed:

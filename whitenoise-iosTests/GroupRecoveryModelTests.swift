@@ -71,8 +71,9 @@ struct GroupRecoveryModelTests {
 
     @Test func siblingRecoveryStatesMapToPlainWordingAndNeverPresentUnfinishedAsSuccess() {
         let allStates: [SiblingChatRecoveryStateFfi] = [
-            .probing, .granted, .awaitingConfirmation, .healed, .alreadyConverged,
-            .requiresAdminResync, .noHealthySibling, .fallbackNip59, .failed
+            .probing, .awaitingGrantConfirmation, .granted, .awaitingConfirmation, .healed,
+            .alreadyConverged, .requiresAdminResync, .noHealthySibling, .fallbackNip59,
+            .cancelled, .failed
         ]
         for state in allStates {
             let display = SiblingChatRecoveryPresentation.display(for: siblingStatus(state))
@@ -87,11 +88,21 @@ struct GroupRecoveryModelTests {
             }
         }
         #expect(SiblingChatRecoveryPresentation.display(for: siblingStatus(.probing)).isInProgress)
+        let awaitingGrant = SiblingChatRecoveryPresentation.display(for: siblingStatus(.awaitingGrantConfirmation))
+        #expect(awaitingGrant.tone == .warning)
+        #expect(!awaitingGrant.isInProgress)
+        #expect(!awaitingGrant.leadsToRejoinConfirmation)
+        #expect(awaitingGrant.showsInConversationBanner)
         #expect(SiblingChatRecoveryPresentation.display(for: siblingStatus(.granted)).isInProgress)
         #expect(SiblingChatRecoveryPresentation.display(for: siblingStatus(.fallbackNip59)).isInProgress)
         #expect(SiblingChatRecoveryPresentation.display(for: siblingStatus(.awaitingConfirmation)).leadsToRejoinConfirmation)
         #expect(SiblingChatRecoveryPresentation.display(for: siblingStatus(.healed)).tone == .success)
         #expect(SiblingChatRecoveryPresentation.display(for: siblingStatus(.alreadyConverged)).tone == .neutral)
+        let cancelled = SiblingChatRecoveryPresentation.display(for: siblingStatus(.cancelled))
+        #expect(cancelled.tone == .neutral)
+        #expect(!cancelled.isInProgress)
+        #expect(!cancelled.leadsToRejoinConfirmation)
+        #expect(!cancelled.showsInConversationBanner)
         #expect(SiblingChatRecoveryPresentation.display(for: siblingStatus(.requiresAdminResync)).message.localizedCaseInsensitiveContains("admin"))
         #expect(SiblingChatRecoveryPresentation.display(for: siblingStatus(.noHealthySibling)).message.localizedCaseInsensitiveContains("another"))
         #expect(SiblingChatRecoveryPresentation.display(for: siblingStatus(.failed, requiresAdminResync: true)).message.localizedCaseInsensitiveContains("admin"))
