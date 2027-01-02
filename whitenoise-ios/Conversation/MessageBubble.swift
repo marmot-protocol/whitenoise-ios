@@ -1350,7 +1350,10 @@ struct MessageBubble: View {
         } else if let remoteGiphyMedia, showsStandardBody {
             remoteGiphyMessageContent(remoteGiphyMedia)
         } else if !mediaItems.isEmpty, showsStandardBody {
-            mediaMessageContent(presentation: presentation)
+            mediaMessageContent(
+                presentation: presentation,
+                nostrEventReferences: nostrEventReferences
+            )
         } else if let standaloneEmoji = presentation.standaloneEmoji {
             if status == .failed {
                 standaloneEmojiContent(standaloneEmoji)
@@ -1427,7 +1430,10 @@ struct MessageBubble: View {
                         nostrEventReferences: nostrEventReferences
                     )
                 } else {
-                    mediaMessageContent(presentation: presentation)
+                    mediaMessageContent(
+                        presentation: presentation,
+                        nostrEventReferences: nostrEventReferences
+                    )
                 }
             }
             StickerMessageContent(sticker: sticker, isFromMe: isFromMe)
@@ -1575,10 +1581,9 @@ struct MessageBubble: View {
                         if !nostrEventReferences.isEmpty {
                             NostrEventPreviewCardsSection(
                                 references: nostrEventReferences,
-                                isFromMe: isFromMe
-                            ) { event in
-                                onOpenNostrEvent?(event)
-                            }
+                                isFromMe: isFromMe,
+                                onOpenEvent: onOpenNostrEvent
+                            )
                         }
                         messageBodyText(
                             hasReply: replyPreview != nil,
@@ -1696,8 +1701,12 @@ struct MessageBubble: View {
             && SharedContactPreview.isPureContactShareCaption(record.plaintext)
     }
 
-    private func mediaMessageContent(presentation: BodyPresentation) -> some View {
-        let compact = isStandaloneUnsupportedAttachment(hasVisibleBodyText: presentation.hasVisibleBodyText)
+    private func mediaMessageContent(
+        presentation: BodyPresentation,
+        nostrEventReferences: [NostrPublicEventReference] = []
+    ) -> some View {
+        let showsNostrCards = !nostrEventReferences.isEmpty && !hidesDuplicateContactCaption
+        let compact = !showsNostrCards && isStandaloneUnsupportedAttachment(hasVisibleBodyText: presentation.hasVisibleBodyText)
         let contentWidth = compact ? nil : MessageVisualMediaBubblePresentation.contentWidth(for: mediaItems, maxWidth: mediaGridWidth)
         return VStack(alignment: .leading, spacing: 6) {
             if let replyPreview {
@@ -1705,6 +1714,14 @@ struct MessageBubble: View {
             }
 
             mediaAttachments(isStandaloneUnsupportedAttachment: compact)
+
+            if showsNostrCards {
+                NostrEventPreviewCardsSection(
+                    references: nostrEventReferences,
+                    isFromMe: isFromMe,
+                    onOpenEvent: onOpenNostrEvent
+                )
+            }
 
             if presentation.hasVisibleBodyText, !hidesDuplicateContactCaption {
                 messageBodyText(

@@ -1216,9 +1216,11 @@ struct ConversationView: View {
             }
             .onChange(of: speechScope.route) {
                 longMessageTarget = nil
-                presentedNostrEvent = nil
                 speech.reset()
                 configureVoicePlayback()
+            }
+            .onChange(of: nostrReaderPresentationScope) {
+                presentedNostrEvent = nil
             }
             .onChange(of: currentVoicePlaybackScope, initial: true) { _, _ in
                 configureVoicePlayback()
@@ -4597,6 +4599,15 @@ struct ConversationView: View {
             .accessibilityElement(children: .contain)
             .accessibilityAction(.escape) { dismissActions(resumingComposerFocus: true) }
         }
+    }
+
+    private struct NostrReaderPresentationScope: Equatable {
+        let groupID: String
+        let account: String?
+    }
+
+    private var nostrReaderPresentationScope: NostrReaderPresentationScope {
+        .init(groupID: chat.groupIdHex, account: appState.activeAccountRef)
     }
 
     private var speechScope: ConversationSpeech.Scope {

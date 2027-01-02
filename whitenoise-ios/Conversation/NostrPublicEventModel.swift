@@ -279,13 +279,66 @@ nonisolated struct NostrPublicEventCardModel: Equatable, Hashable, Sendable {
         return urls
     }
 
-    private static let markdownImagePattern: NSRegularExpression = {
-        try! NSRegularExpression(pattern: #"!\[[^\]]*\]\([^)]+\)"#)
-    }()
+    private static let maxSummaryScanScalars = 16_384
+    private static let maxSummaryOutputScalars = maxSummaryLength * 4
 
+    /// Single-pass bounded stripper that removes `![alt](url)` image syntax
+    /// without regex backtracking or scanning unbounded event bodies on the
+    /// main actor.
     private static func stripMarkdownImageSyntax(_ raw: String) -> String {
-        let range = NSRange(raw.startIndex..., in: raw)
-        return markdownImagePattern.stringByReplacingMatches(in: raw, range: range, withTemplate: " ")
+        let scalars = raw.unicodeScalars
+        var output = String.UnicodeScalarView()
+        output.reserveCapacity(min(scalars.count, maxSummaryOutputScalars))
+
+        var index = scalars.startIndex
+        var visited = 0
+        var lookaheadBudget = maxSummaryScanScalars
+
+        while index < scalars.endIndex,
+              visited < maxSummaryScanScalars,
+              output.count < maxSummaryOutputScalars {
+            let scalar = scalars[index]
+            if scalar == "!" {
+                let nextIndex = scalars.index(after: index)
+                if nextIndex < scalars.endIndex, scalars[nextIndex] == "[" {
+                    var cursor = scalars.index(after: nextIndex)
+                    var matchedEnd: String.UnicodeScalarView.Index?
+                    while cursor < scalars.endIndex, lookaheadBudget > 0 {
+                        lookaheadBudget -= 1
+                        if scalars[cursor] == "]" {
+                            let afterBracket = scalars.index(after: cursor)
+                            if afterBracket < scalars.endIndex, scalars[afterBracket] == "(" {
+                                var parenCursor = scalars.index(after: afterBracket)
+                                var sawDestChar = false
+                                while parenCursor < scalars.endIndex, lookaheadBudget > 0 {
+                                    lookaheadBudget -= 1
+                                    if scalars[parenCursor] == ")" {
+                                        if sawDestChar {
+                                            matchedEnd = scalars.index(after: parenCursor)
+                                        }
+                                        break
+                                    }
+                                    sawDestChar = true
+                                    parenCursor = scalars.index(after: parenCursor)
+                                }
+                            }
+                            break
+                        }
+                        cursor = scalars.index(after: cursor)
+                    }
+                    if let matchedEnd {
+                        output.append(" ")
+                        index = matchedEnd
+                        visited += 1
+                        continue
+                    }
+                }
+            }
+            output.append(scalar)
+            index = scalars.index(after: index)
+            visited += 1
+        }
+        return String(output)
     }
 }
 
@@ -476,6 +529,10 @@ struct NostrEventReaderDocument: Equatable {
 
         private var remainingImageSlots: Int {
             max(0, NostrEventReaderDocument.maxReaderImages - images.count - reservedCoverSlots)
+        }
+
+        private var canUseReservedCoverSlot: Bool {
+            reservedCoverSlots > 0 && images.count < NostrEventReaderDocument.maxReaderImages
         }
 
         mutating func walkBlocks(
@@ -674,11 +731,13 @@ struct NostrEventReaderDocument: Equatable {
                 }
                 if case .paragraph(let inlines) = block {
                     var remaining = remainingImageSlots
+                    var coverSlotAvailable = canUseReservedCoverSlot
                     let segments = splitInlineSegments(
                         inlines,
                         outerLink: nil,
                         depth: 0,
-                        remainingImages: &remaining
+                        remainingImages: &remaining,
+                        coverSlotAvailable: &coverSlotAvailable
                     )
                     for segment in segments {
                         switch segment {
@@ -761,53 +820,59 @@ struct NostrEventReaderDocument: Equatable {
             func emitImageTableRow(_ cells: [MarkdownTableCellFfi], bold: Bool) {
                 let rowIndex = nextTableRowIndex
                 var builtCells: [NostrReaderTableCellItem] = []
+                var hasAnyContent = false
 
-                for (cellIndex, cell) in cells.enumerated() where !cell.inlines.isEmpty {
-                    var remaining = remainingImageSlots
-                    let segments = splitInlineSegments(
-                        cell.inlines,
-                        outerLink: nil,
-                        depth: 0,
-                        remainingImages: &remaining
-                    )
+                for (cellIndex, cell) in cells.enumerated() {
                     var cellSegments: [NostrReaderTableCellSegment] = []
-                    for (segIndex, segment) in segments.enumerated() {
-                        switch segment {
-                        case .inlines(let prose):
-                            let trimmed = trimEdgeBreaks(prose)
-                            guard !trimmed.isEmpty else { continue }
-                            let block: MarkdownBlockFfi = bold
-                                ? .paragraph(inlines: [.strong(children: trimmed)])
-                                : .paragraph(inlines: trimmed)
-                            if let displayBlocks = buildDisplayBlocks([block]), !displayBlocks.isEmpty {
-                                cellSegments.append(
-                                    .markdown(
-                                        id: "table-row-\(rowIndex)-cell-\(cellIndex)-md-\(segIndex)",
-                                        blocks: displayBlocks
+                    if !cell.inlines.isEmpty {
+                        var remaining = remainingImageSlots
+                        var coverSlotAvailable = canUseReservedCoverSlot
+                        let segments = splitInlineSegments(
+                            cell.inlines,
+                            outerLink: nil,
+                            depth: 0,
+                            remainingImages: &remaining,
+                            coverSlotAvailable: &coverSlotAvailable
+                        )
+                        for (segIndex, segment) in segments.enumerated() {
+                            switch segment {
+                            case .inlines(let prose):
+                                let trimmed = trimEdgeBreaks(prose)
+                                guard !trimmed.isEmpty else { continue }
+                                let block: MarkdownBlockFfi = bold
+                                    ? .paragraph(inlines: [.strong(children: trimmed)])
+                                    : .paragraph(inlines: trimmed)
+                                if let displayBlocks = buildDisplayBlocks([block]), !displayBlocks.isEmpty {
+                                    cellSegments.append(
+                                        .markdown(
+                                            id: "table-row-\(rowIndex)-cell-\(cellIndex)-md-\(segIndex)",
+                                            blocks: displayBlocks
+                                        )
                                     )
-                                )
-                            }
-                        case .image(let promoted):
-                            if let imageItem = registerImage(
-                                promoted,
-                                quoteDepth: quoteDepth,
-                                listIndentDepth: listIndentDepth
-                            ) {
-                                cellSegments.append(.image(imageItem))
+                                }
+                            case .image(let promoted):
+                                if let imageItem = registerImage(
+                                    promoted,
+                                    quoteDepth: quoteDepth,
+                                    listIndentDepth: listIndentDepth
+                                ) {
+                                    cellSegments.append(.image(imageItem))
+                                }
                             }
                         }
                     }
                     if !cellSegments.isEmpty {
-                        builtCells.append(
-                            NostrReaderTableCellItem(
-                                id: "table-row-\(rowIndex)-cell-\(cellIndex)",
-                                segments: cellSegments
-                            )
-                        )
+                        hasAnyContent = true
                     }
+                    builtCells.append(
+                        NostrReaderTableCellItem(
+                            id: "table-row-\(rowIndex)-cell-\(cellIndex)",
+                            segments: cellSegments
+                        )
+                    )
                 }
 
-                guard !builtCells.isEmpty else { return }
+                guard hasAnyContent else { return }
                 items.append(
                     .tableRow(
                         NostrReaderTableRowItem(
@@ -924,11 +989,13 @@ struct NostrEventReaderDocument: Equatable {
             makeBlock: ([MarkdownInlineFfi]) -> MarkdownBlockFfi
         ) {
             var remaining = remainingImageSlots
+            var coverSlotAvailable = canUseReservedCoverSlot
             let segments = splitInlineSegments(
                 inlines,
                 outerLink: nil,
                 depth: 0,
-                remainingImages: &remaining
+                remainingImages: &remaining,
+                coverSlotAvailable: &coverSlotAvailable
             )
             for segment in segments {
                 switch segment {
@@ -1000,9 +1067,11 @@ struct NostrEventReaderDocument: Equatable {
             _ inlines: [MarkdownInlineFfi],
             outerLink: URL?,
             depth: Int,
-            remainingImages: inout Int
+            remainingImages: inout Int,
+            coverSlotAvailable: inout Bool
         ) -> [InlineSegment] {
-            guard depth < MarkdownMessageBuilder.maxRenderDepth, remainingImages > 0 else {
+            guard depth < MarkdownMessageBuilder.maxRenderDepth,
+                  remainingImages > 0 || coverSlotAvailable else {
                 return [.inlines(inlines)]
             }
             var segments: [InlineSegment] = []
@@ -1015,22 +1084,36 @@ struct NostrEventReaderDocument: Equatable {
             }
 
             for inline in inlines {
-                if remainingImages > 0,
-                   let promoted = directPromotableImage(from: inline, outerLink: outerLink) {
-                    remainingImages -= 1
-                    flushBuffer()
-                    segments.append(.image(promoted))
-                    continue
+                if let promoted = directPromotableImage(from: inline, outerLink: outerLink) {
+                    if coverSlotAvailable,
+                       coverImageURL?.absoluteString == promoted.url.absoluteString {
+                        coverSlotAvailable = false
+                        flushBuffer()
+                        segments.append(.image(promoted))
+                        continue
+                    }
+                    if remainingImages > 0 {
+                        remainingImages -= 1
+                        flushBuffer()
+                        segments.append(.image(promoted))
+                        continue
+                    }
                 }
 
                 switch inline {
                 case .emph(let children)
-                    where remainingImages > 0 && containsPromotableImage(in: children, depth: depth + 1):
+                    where containsPromotableImage(
+                        in: children,
+                        depth: depth + 1,
+                        remainingRegularSlots: remainingImages,
+                        coverSlotAvailable: coverSlotAvailable
+                    ):
                     for child in splitInlineSegments(
                         children,
                         outerLink: outerLink,
                         depth: depth + 1,
-                        remainingImages: &remainingImages
+                        remainingImages: &remainingImages,
+                        coverSlotAvailable: &coverSlotAvailable
                     ) {
                         switch child {
                         case .inlines(let sub): buffer.append(.emph(children: sub))
@@ -1041,12 +1124,18 @@ struct NostrEventReaderDocument: Equatable {
                     }
 
                 case .strong(let children)
-                    where remainingImages > 0 && containsPromotableImage(in: children, depth: depth + 1):
+                    where containsPromotableImage(
+                        in: children,
+                        depth: depth + 1,
+                        remainingRegularSlots: remainingImages,
+                        coverSlotAvailable: coverSlotAvailable
+                    ):
                     for child in splitInlineSegments(
                         children,
                         outerLink: outerLink,
                         depth: depth + 1,
-                        remainingImages: &remainingImages
+                        remainingImages: &remainingImages,
+                        coverSlotAvailable: &coverSlotAvailable
                     ) {
                         switch child {
                         case .inlines(let sub): buffer.append(.strong(children: sub))
@@ -1057,12 +1146,18 @@ struct NostrEventReaderDocument: Equatable {
                     }
 
                 case .strikethrough(let children)
-                    where remainingImages > 0 && containsPromotableImage(in: children, depth: depth + 1):
+                    where containsPromotableImage(
+                        in: children,
+                        depth: depth + 1,
+                        remainingRegularSlots: remainingImages,
+                        coverSlotAvailable: coverSlotAvailable
+                    ):
                     for child in splitInlineSegments(
                         children,
                         outerLink: outerLink,
                         depth: depth + 1,
-                        remainingImages: &remainingImages
+                        remainingImages: &remainingImages,
+                        coverSlotAvailable: &coverSlotAvailable
                     ) {
                         switch child {
                         case .inlines(let sub): buffer.append(.strikethrough(children: sub))
@@ -1073,7 +1168,12 @@ struct NostrEventReaderDocument: Equatable {
                     }
 
                 case .link(let dest, let title, let children, let classification, let verdict)
-                    where remainingImages > 0 && containsPromotableImage(in: children, depth: depth + 1):
+                    where containsPromotableImage(
+                        in: children,
+                        depth: depth + 1,
+                        remainingRegularSlots: remainingImages,
+                        coverSlotAvailable: coverSlotAvailable
+                    ):
                     let linkURL = outerLink ?? MarkdownMessageBuilder.allowedLinkURL(
                         verdict: verdict,
                         fallbackDest: dest,
@@ -1083,7 +1183,8 @@ struct NostrEventReaderDocument: Equatable {
                         children,
                         outerLink: linkURL,
                         depth: depth + 1,
-                        remainingImages: &remainingImages
+                        remainingImages: &remainingImages,
+                        coverSlotAvailable: &coverSlotAvailable
                     ) {
                         switch child {
                         case .inlines(let sub):
@@ -1133,7 +1234,8 @@ struct NostrEventReaderDocument: Equatable {
         }
 
         private func containsPromotableImage(inBlocks blocks: [MarkdownBlockFfi], depth: Int) -> Bool {
-            guard remainingImageSlots > 0, depth < MarkdownMessageBuilder.maxRenderDepth else { return false }
+            guard remainingImageSlots > 0 || canUseReservedCoverSlot,
+                  depth < MarkdownMessageBuilder.maxRenderDepth else { return false }
             for block in blocks {
                 switch block {
                 case .paragraph(let inlines), .heading(_, let inlines):
@@ -1161,16 +1263,44 @@ struct NostrEventReaderDocument: Equatable {
             return false
         }
 
-        private func containsPromotableImage(in inlines: [MarkdownInlineFfi], depth: Int) -> Bool {
-            guard remainingImageSlots > 0, depth < MarkdownMessageBuilder.maxRenderDepth else { return false }
+        private func containsPromotableImage(
+            in inlines: [MarkdownInlineFfi],
+            depth: Int
+        ) -> Bool {
+            containsPromotableImage(
+                in: inlines,
+                depth: depth,
+                remainingRegularSlots: remainingImageSlots,
+                coverSlotAvailable: canUseReservedCoverSlot
+            )
+        }
+
+        private func containsPromotableImage(
+            in inlines: [MarkdownInlineFfi],
+            depth: Int,
+            remainingRegularSlots: Int,
+            coverSlotAvailable: Bool
+        ) -> Bool {
+            guard remainingRegularSlots > 0 || coverSlotAvailable,
+                  depth < MarkdownMessageBuilder.maxRenderDepth else { return false }
             for inline in inlines {
-                if directPromotableImage(from: inline, outerLink: nil) != nil {
-                    return true
+                if let promoted = directPromotableImage(from: inline, outerLink: nil) {
+                    if remainingRegularSlots > 0
+                        || (coverSlotAvailable && coverImageURL?.absoluteString == promoted.url.absoluteString) {
+                        return true
+                    }
                 }
                 switch inline {
                 case .emph(let children), .strong(let children), .strikethrough(let children),
                      .link(_, _, let children, _, _):
-                    if containsPromotableImage(in: children, depth: depth + 1) { return true }
+                    if containsPromotableImage(
+                        in: children,
+                        depth: depth + 1,
+                        remainingRegularSlots: remainingRegularSlots,
+                        coverSlotAvailable: coverSlotAvailable
+                    ) {
+                        return true
+                    }
                 default:
                     break
                 }

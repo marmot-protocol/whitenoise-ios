@@ -482,7 +482,8 @@ struct NostrPublicEventTests {
         #expect(store.state(for: reference, accountScope: "account-b") == .loading)
     }
 
-    @Test func wipingInactiveProfilePreservesActiveProfileLoadedAndInFlightCards() async throws {
+    @Test(.marmotRuntimeConcurrencyLimit)
+    func wipingInactiveProfilePreservesActiveProfileLoadedAndInFlightCards() async throws {
         let activeLoadedHex = String(repeating: "a", count: 64)
         let activeInFlightHex = String(repeating: "b", count: 64)
         let inactiveHex = String(repeating: "c", count: 64)
@@ -507,113 +508,136 @@ struct NostrPublicEventTests {
         let activeRemoteRelease = TestLatch()
         let inactiveRemoteEntered = TestLatch()
         let inactiveRemoteRelease = TestLatch()
+        defer {
+            activeRemoteRelease.signal()
+            inactiveRemoteRelease.signal()
+        }
 
-        let store = NostrPublicEventStore(
-            readCached: { accountRef, refs in
-                refs.map { ref in
-                    if accountRef == "alice", ref == activeLoadedRef.authoredReference {
-                        return PublicEventPreviewFfi(reference: ref, state: .present, eventJson: activeLoadedJSON, fetchedAt: 100)
+        try await withTestClient { client in
+            try await client.startRuntime()
+            let accountA = try await client.marmot.createIdentityWithProfile(
+                defaultRelays: MarmotClient.unreachableTestRelays,
+                bootstrapRelays: MarmotClient.unreachableTestRelays
+            ).account
+            let accountBSnapshot = try await client.marmot.beginOnboarding(
+                nsec: TestKeys.randomNsec(),
+                options: AccountSetupOptions.importOptions(runtimeRelays: MarmotClient.unreachableTestRelays)
+            )
+            let accountB = try #require(
+                try await client.listAccounts().first { $0.accountIdHex == accountBSnapshot.accountIdHex }
+            )
+            #expect(accountA.accountIdHex != accountB.accountIdHex)
+            #expect(accountA.label != accountB.label)
+
+            let activeLabel = accountA.label
+            let store = NostrPublicEventStore(
+                readCached: { accountRef, refs in
+                    refs.map { ref in
+                        if accountRef == activeLabel, ref == activeLoadedRef.authoredReference {
+                            return PublicEventPreviewFfi(reference: ref, state: .present, eventJson: activeLoadedJSON, fetchedAt: 100)
+                        }
+                        return PublicEventPreviewFfi(reference: ref, state: .missing, eventJson: nil, fetchedAt: nil)
                     }
-                    return PublicEventPreviewFfi(reference: ref, state: .missing, eventJson: nil, fetchedAt: nil)
+                },
+                resolveRemote: { accountRef, ref in
+                    if accountRef == activeLabel {
+                        activeRemoteEntered.signal()
+                        try await activeRemoteRelease.wait()
+                        return PublicEventPreviewFfi(reference: ref, state: .present, eventJson: activeInFlightJSON, fetchedAt: 200)
+                    }
+                    inactiveRemoteEntered.signal()
+                    try await inactiveRemoteRelease.wait()
+                    return PublicEventPreviewFfi(reference: ref, state: .present, eventJson: inactiveJSON, fetchedAt: 200)
                 }
-            },
-            resolveRemote: { accountRef, ref in
-                if accountRef == "alice" {
-                    activeRemoteEntered.signal()
-                    try await activeRemoteRelease.wait()
-                    return PublicEventPreviewFfi(reference: ref, state: .present, eventJson: activeInFlightJSON, fetchedAt: 200)
+            )
+
+            let inactiveIdHex = accountB.accountIdHex
+            let reads = AccountRefreshReads(
+                listAccounts: { client in
+                    try await client.listAccounts().map { summary in
+                        guard summary.accountIdHex == inactiveIdHex else { return summary }
+                        return AccountSummaryFfi(
+                            label: summary.label,
+                            accountIdHex: summary.accountIdHex,
+                            localSigning: summary.localSigning,
+                            externalSigning: summary.externalSigning,
+                            signedOut: true,
+                            running: false,
+                            unlinked: true
+                        )
+                    }
+                },
+                onboardingSnapshot: { _, _ in nil }
+            )
+
+            let state = AppState.test(
+                client: client,
+                nostrPublicEventStore: store,
+                accountRefreshReads: reads
+            )
+            state.setAppSceneActive(true)
+            state.setPhase(.ready)
+            try await state.refreshAccounts(refreshUnreadSummaries: false)
+            state.activeAccountRef = accountA.label
+
+            let activeImageURL = try #require(URL(string: "https://cdn.example.com/active.png"))
+            let inactiveImageURL = try #require(URL(string: "https://cdn.example.com/inactive.png"))
+            let image = try #require(UIImage(data: NostrPublicEventTestFixtures.validPNGData))
+            state.nostrReaderImageCache.store(image, for: activeImageURL, accountScope: accountA.accountIdHex)
+            state.nostrReaderImageCache.store(image, for: inactiveImageURL, accountScope: accountB.accountIdHex)
+
+            // Start active profile A (1 cached + 1 in-flight) and inactive profile B (1 in-flight).
+            state.nostrPublicEventStore.resolveIfNeeded(
+                references: [activeLoadedRef, activeInFlightRef],
+                accountRef: accountA.label,
+                accountScope: accountA.accountIdHex,
+                runtimeGeneration: state.runtimeGeneration,
+                client: client
+            )
+            state.nostrPublicEventStore.resolveIfNeeded(
+                references: [inactiveRef],
+                accountRef: accountB.label,
+                accountScope: accountB.accountIdHex,
+                runtimeGeneration: state.runtimeGeneration,
+                client: client
+            )
+            try await eventually {
+                if case .loaded(let model) = state.nostrPublicEventStore.state(for: activeLoadedRef, accountScope: accountA.accountIdHex) {
+                    return model.summary == "Active already loaded"
                 }
-                inactiveRemoteEntered.signal()
-                try await inactiveRemoteRelease.wait()
-                return PublicEventPreviewFfi(reference: ref, state: .present, eventJson: inactiveJSON, fetchedAt: 200)
+                return false
             }
-        )
+            try await activeRemoteEntered.wait()
+            try await inactiveRemoteEntered.wait()
 
-        let accountA = AccountSummaryFfi(
-            label: "alice",
-            accountIdHex: String(repeating: "a", count: 64),
-            localSigning: true,
-            externalSigning: false,
-            signedOut: false,
-            running: true,
-            unlinked: false
-        )
-        let accountB = AccountSummaryFfi(
-            label: "bob",
-            accountIdHex: String(repeating: "b", count: 64),
-            localSigning: true,
-            externalSigning: false,
-            signedOut: false,
-            running: true,
-            unlinked: false
-        )
+            // Exercise the real inactive-profile wipe path (`removeUnlinkedAccount` -> `wipeAccount(..., routesAway: false)`).
+            try await state.removeUnlinkedAccount(accountRef: accountB.accountIdHex)
 
-        let state = AppState.test(nostrPublicEventStore: store)
-        state.accountStore.accounts = [accountA, accountB]
-        state.activeAccountRef = accountA.label
-
-        let activeImageURL = try #require(URL(string: "https://cdn.example.com/active.png"))
-        let inactiveImageURL = try #require(URL(string: "https://cdn.example.com/inactive.png"))
-        let image = try #require(UIImage(data: NostrPublicEventTestFixtures.validPNGData))
-        NostrReaderImageCache.shared.clearAll()
-        defer { NostrReaderImageCache.shared.clearAll() }
-        NostrReaderImageCache.shared.store(image, for: activeImageURL, accountScope: accountA.accountIdHex)
-        NostrReaderImageCache.shared.store(image, for: inactiveImageURL, accountScope: accountB.accountIdHex)
-
-        // Start active profile A (1 cached + 1 in-flight) and inactive profile B (1 in-flight).
-        state.nostrPublicEventStore.resolveIfNeeded(
-            references: [activeLoadedRef, activeInFlightRef],
-            accountRef: accountA.label,
-            accountScope: accountA.accountIdHex,
-            runtimeGeneration: state.runtimeGeneration,
-            client: nil
-        )
-        state.nostrPublicEventStore.resolveIfNeeded(
-            references: [inactiveRef],
-            accountRef: accountB.label,
-            accountScope: accountB.accountIdHex,
-            runtimeGeneration: state.runtimeGeneration,
-            client: nil
-        )
-        try await eventually {
+            // Inactive profile B was actually wiped; active profile A stays active with loaded card and cached image intact.
+            #expect(!state.accounts.contains { $0.accountIdHex == accountB.accountIdHex })
+            #expect(state.activeAccountRef == accountA.label)
             if case .loaded(let model) = state.nostrPublicEventStore.state(for: activeLoadedRef, accountScope: accountA.accountIdHex) {
-                return model.summary == "Active already loaded"
+                #expect(model.summary == "Active already loaded")
+            } else {
+                Issue.record("Wiping inactive profile must not clear active profile's loaded card")
             }
-            return false
-        }
-        try await activeRemoteEntered.wait()
-        try await inactiveRemoteEntered.wait()
+            #expect(state.nostrReaderImageCache.image(for: activeImageURL, accountScope: accountA.accountIdHex) != nil)
+            #expect(state.nostrReaderImageCache.image(for: inactiveImageURL, accountScope: accountB.accountIdHex) == nil)
 
-        // Destructively wipe inactive profile B through AppState while A stays active (routesAway: false).
-        state.clearNostrPublicEventCaches(
-            forRemovedProfile: accountB.label,
-            accountIdHex: accountB.accountIdHex,
-            routesAway: false
-        )
+            // Release both in-flight tasks: A's in-flight lookup completes cleanly, while B's late completion is dropped.
+            activeRemoteRelease.signal()
+            inactiveRemoteRelease.signal()
+            try await NostrPublicEventTestFixtures.drainWithTimeout {
+                await state.nostrPublicEventStore.drainInFlightTasks()
+            }
 
-        // Active profile A stays active with its loaded card and cached image intact; B's cache is wiped.
-        #expect(state.activeAccountRef == accountA.label)
-        if case .loaded(let model) = state.nostrPublicEventStore.state(for: activeLoadedRef, accountScope: accountA.accountIdHex) {
-            #expect(model.summary == "Active already loaded")
-        } else {
-            Issue.record("Wiping inactive profile must not clear active profile's loaded card")
+            if case .loaded(let settledA) = state.nostrPublicEventStore.state(for: activeInFlightRef, accountScope: accountA.accountIdHex) {
+                #expect(settledA.summary == "Active in flight")
+            } else {
+                Issue.record("Wiping inactive profile must not cancel or drop active profile's in-flight lookup")
+            }
+            #expect(state.nostrPublicEventStore.state(for: inactiveRef, accountScope: accountB.accountIdHex) == .loading)
         }
-        #expect(NostrReaderImageCache.shared.image(for: activeImageURL, accountScope: accountA.accountIdHex) != nil)
-        #expect(NostrReaderImageCache.shared.image(for: inactiveImageURL, accountScope: accountB.accountIdHex) == nil)
-
-        // Release both in-flight tasks: A's in-flight lookup completes cleanly, while B's late completion is dropped.
-        activeRemoteRelease.signal()
-        inactiveRemoteRelease.signal()
-        try await NostrPublicEventTestFixtures.drainWithTimeout {
-            await state.nostrPublicEventStore.drainInFlightTasks()
-        }
-
-        if case .loaded(let settledA) = state.nostrPublicEventStore.state(for: activeInFlightRef, accountScope: accountA.accountIdHex) {
-            #expect(settledA.summary == "Active in flight")
-        } else {
-            Issue.record("Wiping inactive profile must not cancel or drop active profile's in-flight lookup")
-        }
-        #expect(state.nostrPublicEventStore.state(for: inactiveRef, accountScope: accountB.accountIdHex) == .loading)
     }
 
     @Test func readerImageSessionRequiresConsentDeduplicatesCachesPerAccountAndCancelsOnInvalidate() async throws {
@@ -1288,7 +1312,7 @@ struct NostrPublicEventTests {
 
         let imageURL = try #require(URL(string: "https://cdn.example.com/account-a-img.png"))
         let uiImage = try #require(UIImage(data: NostrPublicEventTestFixtures.validPNGData))
-        NostrReaderImageCache.shared.store(uiImage, for: imageURL, accountScope: accountA.accountIdHex)
+        state.nostrReaderImageCache.store(uiImage, for: imageURL, accountScope: accountA.accountIdHex)
 
         // Populate AppState's actual NostrPublicEventStore with both a loaded entry and an in-flight lookup.
         state.nostrPublicEventStore.resolveIfNeeded(
@@ -1308,7 +1332,7 @@ struct NostrPublicEventTests {
 
         // Trigger a direct AccountStore.requestProfileSelection().
         #expect(!state.nostrPublicEventStore.states.isEmpty)
-        #expect(NostrReaderImageCache.shared.image(for: imageURL, accountScope: accountA.accountIdHex) != nil)
+        #expect(state.nostrReaderImageCache.image(for: imageURL, accountScope: accountA.accountIdHex) != nil)
         state.accountStore.requestProfileSelection()
         remoteRelease.signal()
         try await NostrPublicEventTestFixtures.drainWithTimeout {
@@ -1316,7 +1340,7 @@ struct NostrPublicEventTests {
         }
 
         #expect(state.activeAccountRef == nil)
-        #expect(NostrReaderImageCache.shared.image(for: imageURL, accountScope: accountA.accountIdHex) == nil)
+        #expect(state.nostrReaderImageCache.image(for: imageURL, accountScope: accountA.accountIdHex) == nil)
         #expect(state.nostrPublicEventStore.states.isEmpty)
     }
 
@@ -1702,5 +1726,156 @@ struct NostrPublicEventTests {
             #expect(linkLabel.contains("report.example.com/2026"))
             #expect(linkLabel != "Open link, report.example.com/2026")
         }
+    }
+
+    @Test func inlineCoverImageUsesReservedSlotAfter31BodyImages() throws {
+        let coverURL = "https://cdn.example.com/inline-cover.png"
+        let json = try NostrPublicEventTestFixtures.makeEventJSON(
+            kind: 30_023,
+            tags: [["d", "cover-at-32"], ["title", "Cover At 32"], ["image", coverURL]],
+            content: "Body with 31 images before inline cover"
+        )
+        let card = NostrPublicEventCardModel.from(event: try #require(NostrPublicEvent.decode(from: json)))
+
+        var blocks: [MarkdownBlockFfi] = (1...31).map { idx in
+            .paragraph(inlines: [
+                .image(
+                    dest: "https://cdn.example.com/body-\(idx).png",
+                    title: nil,
+                    alt: [.text(content: "Body \(idx)")],
+                    classification: .web
+                ),
+            ])
+        }
+        blocks.append(
+            .paragraph(inlines: [
+                .text(content: "Before inline cover"),
+                .softBreak,
+                .image(
+                    dest: coverURL,
+                    title: nil,
+                    alt: [.text(content: "Inline Cover")],
+                    classification: .web
+                ),
+            ])
+        )
+        blocks.append(
+            .paragraph(inlines: [
+                .image(
+                    dest: "https://cdn.example.com/overflow-33.png",
+                    title: nil,
+                    alt: [.text(content: "Overflow 33")],
+                    classification: .web
+                ),
+            ])
+        )
+
+        let built = NostrEventReaderDocument.build(
+            for: card,
+            document: MarkdownDocumentFfi(blocks: blocks, truncated: false, blankLinesBefore: Data())
+        )
+
+        #expect(built.imageItems.count == NostrEventReaderDocument.maxReaderImages)
+        // Cover stays at its authored 32nd inline position instead of being prepended to index 0.
+        #expect(built.imageItems.first?.url.absoluteString == "https://cdn.example.com/body-1.png")
+        #expect(built.imageItems.last?.url.absoluteString == coverURL)
+        #expect(built.imageItems.last?.altText == "Inline Cover")
+        #expect(!built.imageItems.contains { $0.url.absoluteString == "https://cdn.example.com/overflow-33.png" })
+    }
+
+    @Test func imageTableRowPreservesEmptyCellsAndColumnPositions() throws {
+        let json = try NostrPublicEventTestFixtures.makeEventJSON(
+            kind: 30_023,
+            tags: [["d", "empty-table-cells"], ["title", "Sparse Table"]],
+            content: "Table"
+        )
+        let card = NostrPublicEventCardModel.from(event: try #require(NostrPublicEvent.decode(from: json)))
+        let doc = MarkdownDocumentFfi(
+            blocks: [
+                .table(
+                    alignments: [.none, .none, .none],
+                    header: [
+                        MarkdownTableCellFfi(inlines: [.text(content: "Col A")]),
+                        MarkdownTableCellFfi(inlines: [.text(content: "Col B")]),
+                        MarkdownTableCellFfi(inlines: [.text(content: "Col C")]),
+                    ],
+                    rows: [
+                        [
+                            MarkdownTableCellFfi(inlines: []),
+                            MarkdownTableCellFfi(inlines: [
+                                .image(
+                                    dest: "https://cdn.example.com/col-b.png",
+                                    title: nil,
+                                    alt: [.text(content: "Col B Image")],
+                                    classification: .web
+                                ),
+                            ]),
+                            MarkdownTableCellFfi(inlines: [.text(content: "Col C Value")]),
+                        ],
+                    ]
+                ),
+            ],
+            truncated: false,
+            blankLinesBefore: Data()
+        )
+
+        let built = NostrEventReaderDocument.build(for: card, document: doc)
+        let tableRows = built.items.compactMap { item -> NostrReaderTableRowItem? in
+            if case .tableRow(let row) = item { return row }
+            return nil
+        }
+        let row = try #require(tableRows.first)
+        #expect(row.cells.count == 3)
+        #expect(row.cells[0].segments.isEmpty)
+        #expect(row.cells[1].segments.count == 1)
+        if case .image(let img) = row.cells[1].segments[0] {
+            #expect(img.altText == "Col B Image")
+        } else {
+            Issue.record("Expected column 1 to keep the image cell")
+        }
+        #expect(row.cells[2].segments.count == 1)
+    }
+
+    @Test func summaryExtractionRemainsBoundedOnMalformedMarkdownInput() throws {
+        let validJSON = try NostrPublicEventTestFixtures.makeEventJSON(
+            kind: 30_023,
+            tags: [["d", "clean-summary"], ["title", "Clean"]],
+            content: "![Hero](https://cdn.example.com/hero.png) First readable paragraph."
+        )
+        let validCard = NostrPublicEventCardModel.from(event: try #require(NostrPublicEvent.decode(from: validJSON)))
+        #expect(validCard.summary == "First readable paragraph.")
+
+        let malformedBody = String(repeating: "![unclosed ", count: 10_000) + "Final text"
+        let malformedJSON = try NostrPublicEventTestFixtures.makeEventJSON(
+            kind: 30_023,
+            tags: [["d", "malformed-summary"], ["title", "Malformed"]],
+            content: malformedBody
+        )
+        let malformedCard = NostrPublicEventCardModel.from(event: try #require(NostrPublicEvent.decode(from: malformedJSON)))
+        let summary = try #require(malformedCard.summary)
+        #expect(!summary.isEmpty)
+        #expect(summary.count <= NostrPublicEventCardModel.maxSummaryLength)
+    }
+
+    @Test func mixedCaseReferenceInCodeBlockDoesNotInvalidateValidReferenceOutside() throws {
+        let validNote = try #require(
+            NostrPublicEventReference.encodeNote(eventIdHex: NostrPublicEventTestFixtures.sampleEventIDHex)
+        )
+        let mixedCaseNote = "Note" + validNote.dropFirst(4)
+        let plaintext = "```\nnostr:\(mixedCaseNote)\n```\n\nCheck nostr:\(validNote)"
+        let entity = MarkdownNostrEntityFfi(hrp: .note, bech32: validNote)
+        let doc = MarkdownDocumentFfi(
+            blocks: [
+                .codeBlock(kind: .fenced, info: "", content: "nostr:\(mixedCaseNote)"),
+                .paragraph(inlines: [.text(content: "Check "), .nostrUri(entity: entity)]),
+            ],
+            truncated: false,
+            blankLinesBefore: Data()
+        )
+
+        let extracted = NostrPublicEventReference.extract(from: doc, plaintext: plaintext)
+        #expect(extracted.count == 1)
+        #expect(extracted[0].isValid)
+        #expect(extracted[0].authoredReference == "nostr:\(validNote)")
     }
 }

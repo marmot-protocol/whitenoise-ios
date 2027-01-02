@@ -265,6 +265,10 @@ struct NostrEventReaderView: View {
             guard !showsInitialParseLoading else { return }
             rebuildReaderDocument()
         }
+        .onChange(of: appState.profileRefreshGeneration) { _, _ in
+            guard !showsInitialParseLoading else { return }
+            rebuildReaderDocument()
+        }
         .onChange(of: card) { _, _ in
             parsedDocument = nil
             hasCompletedParseAttempt = false
@@ -282,7 +286,7 @@ struct NostrEventReaderView: View {
             else { return }
             closeReader()
         }
-        .task(id: "\(card.eventIdHex)|\(card.readerBody.hashValue)|\(parsedDocument == nil ? appState.runtimeGeneration : 0)") {
+        .task(id: "\(card.eventIdHex)|\(card.readerBody.hashValue)|\(parsedDocument == nil ? appState.runtimeGeneration : 0)|\(appState.isCurrentClientStarted)") {
             await parseBodyIfNeeded()
         }
         .sheet(item: $pendingExternalLink) { link in
@@ -313,24 +317,30 @@ struct NostrEventReaderView: View {
     }
 
     private func closeReader() {
-        activeTimestampScheduler.cancel()
+        syncRelativeTimestampSchedule(relativeSeconds: [], isVisible: false)
         activeImageSession.invalidate()
         dismiss()
     }
 
     private func syncRelativeTimestampSchedule(relativeSeconds: [Int64], isVisible: Bool) {
         let scheduler = activeTimestampScheduler
+        guard isVisible, !relativeSeconds.isEmpty else {
+            scheduler.setRowVisible("reader", isVisible: false)
+            scheduler.setActive(false)
+            scheduler.cancel()
+            scheduler.relativeUnixSeconds = { _ in [] }
+            scheduler.refreshRows = { _ in }
+            return
+        }
         scheduler.relativeUnixSeconds = { rowID in
             rowID == "reader" ? relativeSeconds : []
         }
         scheduler.refreshRows = { _ in
             relativeTimestampTick &+= 1
         }
-        scheduler.setRowVisible("reader", isVisible: isVisible && !relativeSeconds.isEmpty)
-        scheduler.setActive(isVisible && scenePhase == .active && !relativeSeconds.isEmpty)
-        if isVisible && !relativeSeconds.isEmpty {
-            scheduler.reschedule()
-        }
+        scheduler.setRowVisible("reader", isVisible: true)
+        scheduler.setActive(scenePhase == .active)
+        scheduler.reschedule()
     }
 
     private var readerHeader: some View {
@@ -380,7 +390,7 @@ struct NostrEventReaderView: View {
     private func remoteImagesConsentBanner(
         session: NostrReaderImageSession
     ) -> some View {
-        HStack(alignment: .center, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(L10n.string("Remote images hidden"))
                     .font(.subheadline.weight(.semibold))
@@ -395,7 +405,7 @@ struct NostrEventReaderView: View {
                 title: "Load images",
                 systemImage: "photo.on.rectangle",
                 emphasis: .primary,
-                size: .compact
+                size: .standard
             ) {
                 session.grantConsent()
             }
@@ -470,36 +480,43 @@ struct NostrEventReaderView: View {
                             Divider()
                         }
                         VStack(alignment: .leading, spacing: 8) {
-                            ForEach(cell.segments) { segment in
-                                switch segment {
-                                case .markdown(_, let blocks):
-                                    MarkdownMessageView(
-                                        blocks: blocks,
-                                        spacing: 8,
-                                        containsTimestamps: containsTimestamps
-                                    )
-                                    .foregroundStyle(.primary)
-                                    .environment(\.messageTextIsOutgoing, false)
-                                    .environment(\.copyMessageLink, MessageLinkCopyAction(presenting: appState))
-                                    .environment(\.openURL, OpenURLAction { url in
-                                        handleReaderLink(url, verdicts: linkVerdicts)
-                                    })
-                                case .image(let imageItem):
-                                    NostrReaderImageSlotView(
-                                        item: imageItem,
-                                        session: session,
-                                        showsInlineConsentButton: showsInlineConsentButton,
-                                        onOpenFullscreen: { loadedImage in
-                                            fullscreenImage = NostrFullscreenImageItem(
-                                                id: imageItem.id,
-                                                image: loadedImage,
-                                                altText: imageItem.altText
-                                            )
-                                        },
-                                        onOpenLink: imageItem.linkURL.map { linkURL in
-                                            { _ = handleReaderLink(linkURL, verdicts: linkVerdicts) }
-                                        }
-                                    )
+                            if cell.segments.isEmpty {
+                                Text(verbatim: "—")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.tertiary)
+                            } else {
+                                ForEach(cell.segments) { segment in
+                                    switch segment {
+                                    case .markdown(_, let blocks):
+                                        MarkdownMessageView(
+                                            blocks: blocks,
+                                            spacing: 8,
+                                            containsTimestamps: containsTimestamps
+                                        )
+                                        .foregroundStyle(.primary)
+                                        .environment(\.messageTextIsOutgoing, false)
+                                        .environment(\.copyMessageLink, MessageLinkCopyAction(presenting: appState))
+                                        .environment(\.openURL, OpenURLAction { url in
+                                            handleReaderLink(url, verdicts: linkVerdicts)
+                                        })
+                                    case .image(let imageItem):
+                                        NostrReaderImageSlotView(
+                                            item: imageItem,
+                                            session: session,
+                                            showsInlineConsentButton: showsInlineConsentButton,
+                                            requiresScrollVisibility: true,
+                                            onOpenFullscreen: { loadedImage in
+                                                fullscreenImage = NostrFullscreenImageItem(
+                                                    id: imageItem.id,
+                                                    image: loadedImage,
+                                                    altText: imageItem.altText
+                                                )
+                                            },
+                                            onOpenLink: imageItem.linkURL.map { linkURL in
+                                                { _ = handleReaderLink(linkURL, verdicts: linkVerdicts) }
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -586,9 +603,9 @@ struct NostrEventReaderView: View {
             return
         }
         guard let client = appState.client else {
-            hasCompletedParseAttempt = true
+            // Keep loading state while the runtime is reconnecting so we never
+            // flash raw Markdown before MDK can parse the body.
             isParsingMarkdown = false
-            rebuildReaderDocument()
             return
         }
         isParsingMarkdown = true
@@ -671,8 +688,11 @@ struct NostrReaderImageSlotView: View {
     let item: NostrReaderImageItem
     let session: NostrReaderImageSession
     var showsInlineConsentButton: Bool = true
+    var requiresScrollVisibility: Bool = false
     let onOpenFullscreen: (UIImage) -> Void
     var onOpenLink: (() -> Void)?
+
+    @State private var isVisibleInScrollView = false
 
     nonisolated static func retryAccessibilityLabel(for altText: String?) -> String {
         guard let altText, !altText.isEmpty else { return L10n.string("Retry") }
@@ -709,8 +729,13 @@ struct NostrReaderImageSlotView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: session.loadTaskID(for: item)) {
-            guard session.hasConsented else { return }
+        .onScrollVisibilityChange(threshold: 0.01) { visible in
+            if visible {
+                isVisibleInScrollView = true
+            }
+        }
+        .task(id: "\(session.loadTaskID(for: item))|\(!requiresScrollVisibility || isVisibleInScrollView)") {
+            guard session.hasConsented, !requiresScrollVisibility || isVisibleInScrollView else { return }
             session.loadIfNeeded(item)
         }
     }
@@ -755,7 +780,7 @@ struct NostrReaderImageSlotView: View {
                     title: "View image",
                     systemImage: "photo",
                     emphasis: .secondary,
-                    size: .compact
+                    size: .standard
                 ) {
                     session.grantConsent()
                 }
@@ -867,7 +892,7 @@ struct NostrReaderImageSlotView: View {
                 title: "Retry",
                 systemImage: "arrow.clockwise",
                 emphasis: .secondary,
-                size: .compact
+                size: .standard
             ) {
                 session.retry(item)
             }

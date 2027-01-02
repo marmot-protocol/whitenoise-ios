@@ -345,6 +345,7 @@ struct GroupModerationView: View {
     @State private var expandedEntryIDs: Set<String> = []
     @State private var projectionRoute: RuntimeEventRouter.GroupRecoveryUpdate?
     @State private var deleteTarget: GroupModerationModel.Entry?
+    @State private var presentedNostrEvent: NostrPresentedEvent?
     @State private var operation: Task<Void, Never>?
     @State private var voicePlayback: ConversationVoicePlaybackCoordinator
 
@@ -418,6 +419,7 @@ struct GroupModerationView: View {
                                     identityName: conversation.windowDisplayName,
                                     avatarConversation: conversation,
                                     onLoadMedia: documentLoader(for: entry),
+                                    onOpenNostrEvent: { presentedNostrEvent = $0 },
                                     isBodyExpanded: expandedEntryIDs.contains(entry.id),
                                     onExpandBody: { expandedEntryIDs.insert(entry.id) }
                                 )
@@ -483,6 +485,20 @@ struct GroupModerationView: View {
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("This removes the message for members using compatible clients. Older clients may retain it. Dismissing a report does not delete the message.")
+        }
+        .onChange(of: appState.activeAccountRef) { _, _ in
+            presentedNostrEvent = nil
+        }
+        .onChange(of: conversation.group.groupIdHex) { _, _ in
+            presentedNostrEvent = nil
+        }
+        .sheet(item: $presentedNostrEvent) { event in
+            NostrEventReaderView(
+                reference: event.reference,
+                card: event.card,
+                accountScope: event.accountScope
+            )
+            .appAppearance()
         }
         .onDisappear {
             voicePlayback.stop()

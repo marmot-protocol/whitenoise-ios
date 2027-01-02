@@ -472,6 +472,7 @@ final class AppState {
     /// Tracks profile reads by account and publishes a generation for bulk consumers.
     @ObservationIgnored let profileStore = ProfileStore()
     @ObservationIgnored let nostrPublicEventStore: NostrPublicEventStore
+    @ObservationIgnored let nostrReaderImageCache: NostrReaderImageCache
     @ObservationIgnored private var recentDirectChatPeers = RecentDirectChatPeerStore()
     @ObservationIgnored private var recentCreatedChatRows = RecentCreatedChatRowStore()
     /// True only while `signOut()` is tearing down the departing account. Set
@@ -640,6 +641,7 @@ final class AppState {
         notifications: AppNotifications,
         attachmentPolicyBridge: AttachmentPolicyBridge? = nil,
         nostrPublicEventStore: NostrPublicEventStore? = nil,
+        nostrReaderImageCache: NostrReaderImageCache = .shared,
         conversationDraftStore: ConversationDraftStore? = nil,
         signUpDraftStore: SignUpDraftStore? = nil,
         accountDefaults: UserDefaults = .standard,
@@ -702,6 +704,7 @@ final class AppState {
         )
         self.accountStore = AccountStore(defaults: accountDefaults)
         self.nostrPublicEventStore = nostrPublicEventStore ?? NostrPublicEventStore()
+        self.nostrReaderImageCache = nostrReaderImageCache
         self.notifications = notifications
         self.signUpDraftStore = signUpDraftStore ?? SignUpDraftStore()
         self.conversationDraftStore = conversationDraftStore ?? ConversationDraftStore()
@@ -734,7 +737,7 @@ final class AppState {
             guard let self else { return }
             self.stickerAssets.clear()
             self.nostrPublicEventStore.clearAll()
-            NostrReaderImageCache.shared.clearAll()
+            self.nostrReaderImageCache.clearAll()
         }
         self.runtimeLifecycle.configure(appState: self)
         self.conversationDraftStore.configure(persistence: self)
@@ -1138,14 +1141,14 @@ final class AppState {
     ) {
         if routesAway {
             nostrPublicEventStore.clearAll()
-            NostrReaderImageCache.shared.clearAll()
+            nostrReaderImageCache.clearAll()
         } else {
             if let removedAccountIdHex, !removedAccountIdHex.isEmpty {
                 nostrPublicEventStore.cancelAndClear(forAccountScope: removedAccountIdHex)
-                NostrReaderImageCache.shared.clear(forAccountScope: removedAccountIdHex)
+                nostrReaderImageCache.clear(forAccountScope: removedAccountIdHex)
             }
             nostrPublicEventStore.cancelAndClear(forAccountScope: removedRef)
-            NostrReaderImageCache.shared.clear(forAccountScope: removedRef)
+            nostrReaderImageCache.clear(forAccountScope: removedRef)
         }
     }
 
@@ -1253,7 +1256,7 @@ final class AppState {
             cancelProfileFetchQueue()
             profileStore.clearForSignOut()
             nostrPublicEventStore.clearAll()
-            NostrReaderImageCache.shared.clearAll()
+            nostrReaderImageCache.clearAll()
             stopNotificationSubscription()
             retentionSweeper.cancelWithoutAwaiting()
             phase = .onboarding
@@ -1525,7 +1528,7 @@ final class AppState {
                 throw ForegroundRuntimeMutationError.runtimeUnavailable
             }
             nostrPublicEventStore.clearAll()
-            NostrReaderImageCache.shared.clearAll()
+            nostrReaderImageCache.clearAll()
             let stored = try await erasingClient.listAccounts()
             for account in stored {
                 _ = try? await erasingClient.marmot.clearPushRegistration(accountRef: account.label)
@@ -1974,7 +1977,7 @@ final class AppState {
     /// of the profile that was signed in again since.
     @MainActor
     private func requireUnlinked(_ accountRef: String, using client: MarmotClient) async throws -> AccountSummaryFfi {
-        guard let account = try await client.listAccounts()
+        guard let account = try await accountRefreshReads.listAccounts(client)
             .first(where: { $0.label == accountRef || $0.accountIdHex == accountRef }),
             account.unlinked else { throw ProfileNotUnlinkedError() }
         return account

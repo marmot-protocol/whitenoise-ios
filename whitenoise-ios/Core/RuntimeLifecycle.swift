@@ -259,7 +259,10 @@ final class RuntimeLifecycle {
     /// Comparing against `client` ties started-ness to the specific instance.
     private var startedClientID: ObjectIdentifier?
     var isCurrentClientStarted: Bool {
-        guard let client, let startedClientID else { return false }
+        // Read the observed `startedClientID` before `@ObservationIgnored client`
+        // so SwiftUI views that check `isCurrentClientStarted` while `client == nil`
+        // still subscribe to startup completion.
+        guard let startedClientID, let client else { return false }
         return ObjectIdentifier(client) == startedClientID
     }
     private(set) var runtimeGeneration = 0

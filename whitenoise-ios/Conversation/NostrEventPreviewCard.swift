@@ -20,7 +20,7 @@ struct NostrEventPreviewCardsSection: View {
     var storeOverride: NostrPublicEventStore?
     var authorDisplayNameOverride: ((String) -> String)?
     var onCopyReferenceOverride: ((String) -> Void)?
-    let onOpenEvent: (NostrPresentedEvent) -> Void
+    var onOpenEvent: ((NostrPresentedEvent) -> Void)?
 
     private var isTimelineRowVisible: Bool { rowVisibility?.isVisible ?? true }
     private var resolvedStore: NostrPublicEventStore { storeOverride ?? appState.nostrPublicEventStore }
@@ -46,14 +46,16 @@ struct NostrEventPreviewCardsSection: View {
                     state: state,
                     isFromMe: isFromMe,
                     authorDisplayName: resolvedAuthorDisplayName(for:),
-                    onOpen: { card in
-                        onOpenEvent(
-                            NostrPresentedEvent(
-                                reference: reference,
-                                card: card,
-                                accountScope: accountScope
+                    onOpen: onOpenEvent.map { openEvent in
+                        { card in
+                            openEvent(
+                                NostrPresentedEvent(
+                                    reference: reference,
+                                    card: card,
+                                    accountScope: accountScope
+                                )
                             )
-                        )
+                        }
                     },
                     onRetry: {
                         guard !accountRef.isEmpty, !accountScope.isEmpty else { return }
@@ -101,7 +103,7 @@ struct NostrEventPreviewCard: View {
     let isFromMe: Bool
     var locale: Locale = AppLanguage.currentLocale
     let authorDisplayName: (String) -> String
-    let onOpen: (NostrPublicEventCardModel) -> Void
+    var onOpen: ((NostrPublicEventCardModel) -> Void)?
     let onRetry: () -> Void
     var onCopyReference: ((String) -> Void)?
 
@@ -177,53 +179,67 @@ struct NostrEventPreviewCard: View {
         let dateLabel = Self.formattedCardDate(card.displayDate, locale: locale)
 
         return ZStack(alignment: .topTrailing) {
-            Button {
-                onOpen(card)
-            } label: {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 5) {
-                        Image(systemName: card.cardKind.systemImage)
-                            .font(.caption.weight(.semibold))
-                            .accessibilityHidden(true)
-                        Text(verbatim: card.cardKind.localizedLabel)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(secondaryForeground)
-                    .padding(.trailing, 38)
-
-                    Text(verbatim: "\(author) · \(dateLabel)")
-                        .font(.caption)
-                        .foregroundStyle(secondaryForeground)
-                        .lineLimit(1)
-                        .padding(.trailing, 38)
-
-                    if let title = card.title, !title.isEmpty {
-                        TimelineSearchText(title, keepsMatchVisible: true)
-                            .font(.headline)
-                            .foregroundStyle(foreground)
-                            .lineLimit(2)
-                    }
-
-                    if let summary = card.summary, !summary.isEmpty {
-                        TimelineSearchText(summary, keepsMatchVisible: true)
-                            .font(.subheadline)
-                            .foregroundStyle(foreground.opacity(0.84))
-                            .lineLimit(3)
-                    }
+            if let onOpen {
+                Button {
+                    onOpen(card)
+                } label: {
+                    loadedCardContent(card: card, author: author, dateLabel: dateLabel)
                 }
-                .multilineTextAlignment(.leading)
-                .padding(MessageBubbleReplyLayout.cardOuterInset)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(.rect(cornerRadius: MessageBubbleReplyLayout.cardCornerRadius, style: .continuous))
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(loadedAccessibilityLabel(card: card, author: author))
+                .accessibilityHint(L10n.string("Opens Nostr post"))
+            } else {
+                loadedCardContent(card: card, author: author, dateLabel: dateLabel)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(loadedAccessibilityLabel(card: card, author: author))
             }
-            .buttonStyle(.plain)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(loadedAccessibilityLabel(card: card, author: author))
-            .accessibilityHint(L10n.string("Opens Nostr post"))
 
             copyReferenceButton
         }
+    }
+
+    private func loadedCardContent(
+        card: NostrPublicEventCardModel,
+        author: String,
+        dateLabel: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Image(systemName: card.cardKind.systemImage)
+                    .font(.caption.weight(.semibold))
+                    .accessibilityHidden(true)
+                Text(verbatim: card.cardKind.localizedLabel)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(secondaryForeground)
+            .padding(.trailing, 38)
+
+            Text(verbatim: "\(author) · \(dateLabel)")
+                .font(.caption)
+                .foregroundStyle(secondaryForeground)
+                .lineLimit(1)
+                .padding(.trailing, 38)
+
+            if let title = card.title, !title.isEmpty {
+                TimelineSearchText(title, keepsMatchVisible: true)
+                    .font(.headline)
+                    .foregroundStyle(foreground)
+                    .lineLimit(2)
+            }
+
+            if let summary = card.summary, !summary.isEmpty {
+                TimelineSearchText(summary, keepsMatchVisible: true)
+                    .font(.subheadline)
+                    .foregroundStyle(foreground.opacity(0.84))
+                    .lineLimit(3)
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .padding(MessageBubbleReplyLayout.cardOuterInset)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(.rect(cornerRadius: MessageBubbleReplyLayout.cardCornerRadius, style: .continuous))
     }
 
     private func statusBody(
@@ -268,7 +284,7 @@ struct NostrEventPreviewCard: View {
                     title: "Retry",
                     systemImage: "arrow.clockwise",
                     emphasis: .secondary,
-                    size: .compact,
+                    size: .standard,
                     action: onRetry
                 )
             }

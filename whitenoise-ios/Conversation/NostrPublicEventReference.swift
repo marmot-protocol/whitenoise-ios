@@ -365,9 +365,12 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
 
         private mutating func appendEntity(_ entity: MarkdownNostrEntityFfi, defaultPrefix: String) {
             guard NostrPublicEventReferenceKind(hrp: entity.hrp) != nil else { return }
-            let authored = originalAuthoredForm(for: entity.bech32) ?? (defaultPrefix + entity.bech32)
-            if let parsed = NostrPublicEventReference.parse(authored, allowInvalid: true) {
-                append(parsed)
+            let fallback = defaultPrefix + entity.bech32
+            guard let entityParsed = NostrPublicEventReference.parse(fallback, allowInvalid: true) else { return }
+            if let recovered = originalAuthoredForm(for: entity.bech32, matching: entityParsed) {
+                append(recovered)
+            } else {
+                append(entityParsed)
             }
         }
 
@@ -409,14 +412,27 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
             }
         }
 
-        private func originalAuthoredForm(for bech32: String) -> String? {
+        private func originalAuthoredForm(
+            for bech32: String,
+            matching expected: NostrPublicEventReference
+        ) -> NostrPublicEventReference? {
             guard let plaintext, !plaintext.isEmpty else { return nil }
-            let prefixed = "nostr:\(bech32)"
-            if let range = plaintext.range(of: prefixed, options: .caseInsensitive) {
-                return String(plaintext[range])
-            }
-            if let range = plaintext.range(of: bech32, options: .caseInsensitive) {
-                return String(plaintext[range])
+            for needle in ["nostr:\(bech32)", bech32] {
+                var searchStart = plaintext.startIndex
+                while searchStart < plaintext.endIndex,
+                      let range = plaintext.range(
+                          of: needle,
+                          options: .caseInsensitive,
+                          range: searchStart..<plaintext.endIndex
+                      ) {
+                    let candidate = String(plaintext[range])
+                    if let parsed = NostrPublicEventReference.parse(candidate, allowInvalid: true),
+                       parsed.isValid == expected.isValid,
+                       parsed.stableId == expected.stableId {
+                        return parsed
+                    }
+                    searchStart = range.upperBound
+                }
             }
             return nil
         }
