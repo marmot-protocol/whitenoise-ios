@@ -1977,4 +1977,147 @@ struct NostrPublicEventTests {
         #expect(extracted[0].isValid)
         #expect(extracted[0].authoredReference == "nostr:\(uppercaseValid)")
     }
+
+    @Test func codeBlockNoteDoesNotOverwriteNeventAuthoredReferenceForSameEvent() async throws {
+        let note = try #require(
+            NostrPublicEventReference.encodeNote(eventIdHex: NostrPublicEventTestFixtures.sampleEventIDHex)
+        )
+        let nevent = try #require(
+            NostrPublicEventReference.encodeNevent(
+                eventIdHex: NostrPublicEventTestFixtures.sampleEventIDHex,
+                authorPubkeyHex: NostrPublicEventTestFixtures.sampleAuthorHex,
+                kind: 1,
+                relays: ["wss://relay.hints.example.com"]
+            )
+        )
+        let authoredNevent = "nostr:\(nevent.uppercased())"
+        let plaintext = "```\nnostr:\(note)\n```\n\nRead \(authoredNevent)"
+        let entity = MarkdownNostrEntityFfi(hrp: .nevent, bech32: nevent)
+        let doc = MarkdownDocumentFfi(
+            blocks: [
+                .codeBlock(kind: .fenced, info: "", content: "nostr:\(note)"),
+                .paragraph(inlines: [.text(content: "Read "), .nostrUri(entity: entity)]),
+            ],
+            truncated: false,
+            blankLinesBefore: Data()
+        )
+
+        let extracted = NostrPublicEventReference.extract(from: doc, plaintext: plaintext)
+        #expect(extracted.count == 1)
+        let ref = try #require(extracted.first)
+        #expect(ref.isValid)
+        #expect(ref.kind == .nevent)
+        #expect(ref.bech32 == nevent)
+        #expect(ref.authorPubkeyHex == NostrPublicEventTestFixtures.sampleAuthorHex)
+        #expect(ref.authoredReference == authoredNevent)
+
+        // Verify the resolver receives the exact nevent authored reference (with relay hints), not the code-block note.
+        let cachedRefs = Mutex<[String]>([])
+        let resolvedRefs = Mutex<[String]>([])
+        let json = try NostrPublicEventTestFixtures.makeEventJSON(
+            kind: 1,
+            tags: [],
+            content: "Nevent payload"
+        )
+        let store = NostrPublicEventStore(
+            readCached: { _, refs in
+                cachedRefs.withLock { $0.append(contentsOf: refs) }
+                return refs.map { PublicEventPreviewFfi(reference: $0, state: .missing, eventJson: nil, fetchedAt: nil) }
+            },
+            resolveRemote: { _, ref in
+                resolvedRefs.withLock { $0.append(ref) }
+                return PublicEventPreviewFfi(reference: ref, state: .present, eventJson: json, fetchedAt: 500)
+            }
+        )
+        store.resolveIfNeeded(
+            references: extracted,
+            accountRef: "account-a",
+            accountScope: "account-a",
+            runtimeGeneration: 1,
+            client: nil
+        )
+        await store.drainInFlightTasks()
+        #expect(cachedRefs.withLock { $0 } == [authoredNevent])
+        #expect(resolvedRefs.withLock { $0 } == [authoredNevent])
+    }
+
+    @Test func naddrWithDifferentRelayHintsPreservesOutsideEncodingAndDeduplicatesCards() throws {
+        let naddrRelayA = try #require(
+            NostrPublicEventReference.encodeNaddr(
+                identifier: NostrPublicEventTestFixtures.sampleSlug,
+                authorPubkeyHex: NostrPublicEventTestFixtures.sampleAuthorHex,
+                kind: 30_023,
+                relays: ["wss://relay-a.example.com"]
+            )
+        )
+        let naddrRelayB = try #require(
+            NostrPublicEventReference.encodeNaddr(
+                identifier: NostrPublicEventTestFixtures.sampleSlug,
+                authorPubkeyHex: NostrPublicEventTestFixtures.sampleAuthorHex,
+                kind: 30_023,
+                relays: ["wss://relay-b.example.com"]
+            )
+        )
+        #expect(naddrRelayA != naddrRelayB)
+
+        // 1. Code block has relay-A naddr, normal text has relay-B naddr -> must preserve relay-B naddr.
+        let codeThenTextPlaintext = "```\nnostr:\(naddrRelayA)\n```\n\nCheck nostr:\(naddrRelayB)"
+        let codeThenTextDoc = MarkdownDocumentFfi(
+            blocks: [
+                .codeBlock(kind: .fenced, info: "", content: "nostr:\(naddrRelayA)"),
+                .paragraph(inlines: [
+                    .text(content: "Check "),
+                    .nostrUri(entity: MarkdownNostrEntityFfi(hrp: .naddr, bech32: naddrRelayB)),
+                ]),
+            ],
+            truncated: false,
+            blankLinesBefore: Data()
+        )
+        let extractedFromText = NostrPublicEventReference.extract(from: codeThenTextDoc, plaintext: codeThenTextPlaintext)
+        #expect(extractedFromText.count == 1)
+        #expect(extractedFromText[0].bech32 == naddrRelayB)
+        #expect(extractedFromText[0].authoredReference == "nostr:\(naddrRelayB)")
+
+        // 2. Two naddr variants in normal text share stableId -> card deduplication keeps the first authored variant.
+        let bothInTextPlaintext = "First nostr:\(naddrRelayA) and second nostr:\(naddrRelayB)"
+        let bothInTextDoc = MarkdownDocumentFfi(
+            blocks: [
+                .paragraph(inlines: [
+                    .text(content: "First "),
+                    .nostrUri(entity: MarkdownNostrEntityFfi(hrp: .naddr, bech32: naddrRelayA)),
+                    .text(content: " and second "),
+                    .nostrUri(entity: MarkdownNostrEntityFfi(hrp: .naddr, bech32: naddrRelayB)),
+                ]),
+            ],
+            truncated: false,
+            blankLinesBefore: Data()
+        )
+        let deduplicated = NostrPublicEventReference.extract(from: bothInTextDoc, plaintext: bothInTextPlaintext)
+        #expect(deduplicated.count == 1)
+        #expect(deduplicated[0].bech32 == naddrRelayA)
+        #expect(deduplicated[0].authoredReference == "nostr:\(naddrRelayA)")
+    }
+
+    @Test func invalidReferencesInSkippedMarkdownStayIgnoredWhileOutsideInvalidIsPreserved() throws {
+        let invalidInCode = "nostr:note1invalidchecksum000000000000000000000000"
+        let invalidOutside = "nostr:note1badoutsidechecksum000000000000000000000"
+        let plaintext = "```\n\(invalidInCode)\n```\n`\(invalidInCode)`\n\nBad \(invalidOutside)"
+        let doc = MarkdownDocumentFfi(
+            blocks: [
+                .codeBlock(kind: .fenced, info: "", content: invalidInCode),
+                .paragraph(inlines: [
+                    .code(content: invalidInCode),
+                    .softBreak,
+                    .text(content: "Bad \(invalidOutside)"),
+                ]),
+            ],
+            truncated: false,
+            blankLinesBefore: Data()
+        )
+
+        let extracted = NostrPublicEventReference.extract(from: doc, plaintext: plaintext)
+        #expect(extracted.count == 1)
+        #expect(!extracted[0].isValid)
+        #expect(extracted[0].authoredReference == invalidOutside)
+    }
 }

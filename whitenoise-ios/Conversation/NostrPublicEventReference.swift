@@ -289,7 +289,7 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
         }()
 
         private struct AuthoredFormKey: Hashable {
-            let stableId: String
+            let bech32: String
             let isValid: Bool
         }
 
@@ -422,7 +422,7 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
         private mutating func originalAuthoredForm(
             matching expected: NostrPublicEventReference
         ) -> NostrPublicEventReference? {
-            let key = AuthoredFormKey(stableId: expected.stableId, isValid: expected.isValid)
+            let key = AuthoredFormKey(bech32: expected.bech32, isValid: expected.isValid)
             if let authoredFormsByKey {
                 return authoredFormsByKey[key]
             }
@@ -445,7 +445,7 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
             for match in explicitMatches {
                 let candidate = nsText.substring(with: match.range)
                 guard let parsed = NostrPublicEventReference.parse(candidate, allowInvalid: true) else { continue }
-                let matchKey = AuthoredFormKey(stableId: parsed.stableId, isValid: parsed.isValid)
+                let matchKey = AuthoredFormKey(bech32: parsed.bech32, isValid: parsed.isValid)
                 if index[matchKey] == nil {
                     index[matchKey] = parsed
                 }
@@ -463,7 +463,7 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
                 }
                 let candidate = nsText.substring(with: match.range)
                 guard let parsed = NostrPublicEventReference.parse(candidate, allowInvalid: true) else { continue }
-                let matchKey = AuthoredFormKey(stableId: parsed.stableId, isValid: parsed.isValid)
+                let matchKey = AuthoredFormKey(bech32: parsed.bech32, isValid: parsed.isValid)
                 if index[matchKey] == nil {
                     index[matchKey] = parsed
                 }

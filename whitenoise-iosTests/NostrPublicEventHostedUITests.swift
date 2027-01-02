@@ -1693,28 +1693,120 @@ struct NostrPublicEventHostedUITests {
             let maxY = max(0, scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
             #expect(maxY > 200)
 
-            // Scroll to the bottom BEFORE granting consent so the bottom slot becomes visible,
-            // then scroll all the way back to the top so it leaves the viewport again.
+            // 1. Scroll to the bottom BEFORE granting consent and deterministically wait until the
+            //    Bottom Cell placeholder actually enters the window's visible bounds and settles layout
+            //    so SwiftUI delivers `.onScrollVisibilityChange(true)`.
             scrollView.setContentOffset(CGPoint(x: 0, y: maxY), animated: false)
             scrollView.layoutIfNeeded()
-            await Task.yield()
+            try await eventually {
+                window.layoutIfNeeded()
+                guard let bottom = accessibilityElement(labeled: "Bottom Cell", in: window) else { return false }
+                let frame = bottom.accessibilityFrame
+                return !frame.isEmpty && window.bounds.intersects(frame)
+            }
+            for _ in 0..<3 {
+                window.layoutIfNeeded()
+                await Task.yield()
+            }
+
+            // 2. Scroll all the way back to the top BEFORE granting consent and deterministically wait
+            //    until Bottom Cell leaves the window's visible bounds and Top Cell is visible again so
+            //    SwiftUI delivers `.onScrollVisibilityChange(false)`.
             scrollView.setContentOffset(CGPoint(x: 0, y: -scrollView.adjustedContentInset.top), animated: false)
             scrollView.layoutIfNeeded()
-            await Task.yield()
+            try await eventually {
+                window.layoutIfNeeded()
+                let topVisible: Bool = {
+                    guard let top = accessibilityElement(labeled: "Top Cell", in: window) else { return false }
+                    return !top.accessibilityFrame.isEmpty && window.bounds.intersects(top.accessibilityFrame)
+                }()
+                let bottomOffscreen: Bool = {
+                    guard let bottom = accessibilityElement(labeled: "Bottom Cell", in: window) else { return true }
+                    return bottom.accessibilityFrame.isEmpty || !window.bounds.intersects(bottom.accessibilityFrame)
+                }()
+                return topVisible && bottomOffscreen
+            }
+            for _ in 0..<3 {
+                window.layoutIfNeeded()
+                await Task.yield()
+            }
 
-            // Grant consent while back at the top: only the visible top image should load.
+            // 3. Grant consent while back at the top: wait until Top Cell finishes loading and layout
+            //    plus any in-flight image tasks have settled, then verify Bottom Cell was NOT requested.
             try await press(L10n.string("Load images"), in: window)
             try await eventually {
-                requestedURLs.withLock { $0.contains(topURL) }
+                window.layoutIfNeeded()
+                guard let top = accessibilityElement(labeled: "Top Cell", in: window) else { return false }
+                return top.accessibilityHint == L10n.string("Opens fullscreen image")
             }
+            await session.drainInFlightTasks()
+            for _ in 0..<3 {
+                window.layoutIfNeeded()
+                await Task.yield()
+            }
+            #expect(requestedURLs.withLock { $0.contains(topURL) })
             #expect(!requestedURLs.withLock { $0.contains(bottomURL) })
 
-            // Scrolling back down now loads the bottom image.
-            scrollView.setContentOffset(CGPoint(x: 0, y: maxY), animated: false)
+            // 4. Scrolling back down (recomputing maxY after consent banner removal & Top Cell load)
+            //    now brings Bottom Cell into the viewport and loads the bottom image.
+            let updatedMaxY = max(0, scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
+            scrollView.setContentOffset(CGPoint(x: 0, y: updatedMaxY), animated: false)
             scrollView.layoutIfNeeded()
             try await eventually {
-                requestedURLs.withLock { $0.contains(bottomURL) }
+                window.layoutIfNeeded()
+                guard let bottom = accessibilityElement(labeled: "Bottom Cell", in: window) else { return false }
+                return requestedURLs.withLock { $0.contains(bottomURL) }
+                    && bottom.accessibilityHint == L10n.string("Opens fullscreen image")
             }
+        }
+    }
+
+    @Test func previewCardCopyButtonCopiesRecoveredNeventInsteadOfCodeBlockNote() async throws {
+        let note = try #require(
+            NostrPublicEventReference.encodeNote(eventIdHex: NostrPublicEventTestFixtures.sampleEventIDHex)
+        )
+        let nevent = try #require(
+            NostrPublicEventReference.encodeNevent(
+                eventIdHex: NostrPublicEventTestFixtures.sampleEventIDHex,
+                authorPubkeyHex: NostrPublicEventTestFixtures.sampleAuthorHex,
+                kind: 1,
+                relays: ["wss://relay.copy.example.com"]
+            )
+        )
+        let authoredNevent = "nostr:\(nevent.uppercased())"
+        let plaintext = "```\nnostr:\(note)\n```\n\nCheck \(authoredNevent)"
+        let doc = MarkdownDocumentFfi(
+            blocks: [
+                .codeBlock(kind: .fenced, info: "", content: "nostr:\(note)"),
+                .paragraph(inlines: [
+                    .text(content: "Check "),
+                    .nostrUri(entity: MarkdownNostrEntityFfi(hrp: .nevent, bech32: nevent)),
+                ]),
+            ],
+            truncated: false,
+            blankLinesBefore: Data()
+        )
+        let extracted = NostrPublicEventReference.extract(from: doc, plaintext: plaintext)
+        let reference = try #require(extracted.first)
+        let json = try NostrPublicEventTestFixtures.makeEventJSON(kind: 1, tags: [], content: "Copy nevent body")
+        let card = NostrPublicEventCardModel.from(event: try #require(NostrPublicEvent.decode(from: json)))
+
+        let copied = Mutex<[String]>([])
+        let state = AppState.test()
+        let view = NostrEventPreviewCard(
+            reference: reference,
+            state: .loaded(card),
+            isFromMe: false,
+            authorDisplayName: { _ in "Alice" },
+            onOpen: { _ in },
+            onRetry: {},
+            onCopyReference: { ref in copied.withLock { $0.append(ref) } }
+        )
+        .padding()
+
+        try await withHostedWindow(NostrPublicEventTestFixtures.host(view, state: state)) { window in
+            try await press(L10n.string("Copy reference"), in: window)
+            #expect(copied.withLock { $0 } == [authoredNevent])
         }
     }
 
