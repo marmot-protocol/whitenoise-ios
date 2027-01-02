@@ -22,6 +22,7 @@ struct DeviceLinkPresentationTests {
         let reasons = [
             "device_group_busy", "too_many_devices", "this_device",
             "not_trusted_device_group", "device_group_forbidden", "sender_not_tagged",
+            "no_pending_sibling_recovery_grant", "sibling_recovery_offer_expired", "sibling_recovery_baseline_ineligible",
             "something_new"
         ]
         for reason in reasons {

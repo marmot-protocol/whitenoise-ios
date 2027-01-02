@@ -116,13 +116,35 @@ private struct ProfilePublicKeyValue: View {
     }
 }
 
+nonisolated enum ProfileAddressDisplay {
+    /// Displays root NIP-05 addresses (`_@example.com`) as just the domain
+    /// (`example.com`), leaving all other addresses unchanged.
+    static func text(for address: String) -> String {
+        if address.hasPrefix("_@") {
+            let domain = address.dropFirst(2)
+            if !domain.isEmpty {
+                return String(domain)
+            }
+        }
+        return address
+    }
+}
+
 private struct ProfileAddressValue: View {
     let address: String
     let isVerified: Bool
 
+    private var displayAddress: String {
+        ProfileAddressDisplay.text(for: address)
+    }
+
     var body: some View {
         HStack(spacing: 4) {
-            Text(address.count > 38 ? "\(address.prefix(18))…\(address.suffix(19))" : address)
+            Text(
+                displayAddress.count > 38
+                    ? "\(displayAddress.prefix(18))…\(displayAddress.suffix(19))"
+                    : displayAddress
+            )
                 .lineLimit(1)
                 .truncationMode(.middle)
             if isVerified {
@@ -134,7 +156,7 @@ private struct ProfileAddressValue: View {
         .font(.subheadline)
         .foregroundStyle(.secondary)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(address)
+        .accessibilityLabel(displayAddress)
         .accessibilityValue(isVerified ? Text("Verified address") : Text("Not verified"))
     }
 }

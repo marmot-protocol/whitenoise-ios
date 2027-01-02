@@ -167,8 +167,16 @@ final class ConversationMediaProjectionCache {
         ownSends = OwnSendMediaStore()
     }
 
-    func retainOwnSend(_ item: MessageMediaAttachment, plaintextSha256: String) {
-        ownSends.retain(item, plaintextSha256: plaintextSha256)
+    func retainOwnSend(
+        _ item: MessageMediaAttachment,
+        plaintextSha256: String,
+        matchesPublishedPlaintext: Bool = true
+    ) {
+        ownSends.retain(
+            item,
+            plaintextSha256: plaintextSha256,
+            matchesPublishedPlaintext: matchesPublishedPlaintext
+        )
     }
 
     // MARK: Projection maintenance
@@ -255,30 +263,39 @@ nonisolated struct OwnSendMediaStore {
     static let itemLimit = 20
     static let byteBudget = 64 * 1024 * 1024
 
-    private var itemsBySha: [String: MessageMediaAttachment] = [:]
+    private struct Entry {
+        let item: MessageMediaAttachment
+        let matchesPublishedPlaintext: Bool
+    }
+
+    private var entriesBySha: [String: Entry] = [:]
     private var order: [String] = []
     private var retainedBytes = 0
 
-    mutating func retain(_ item: MessageMediaAttachment, plaintextSha256: String) {
+    mutating func retain(
+        _ item: MessageMediaAttachment,
+        plaintextSha256: String,
+        matchesPublishedPlaintext: Bool = true
+    ) {
         guard let data = item.localData, data.count <= Self.byteBudget else { return }
         let sha = plaintextSha256.lowercased()
-        if let previous = itemsBySha.removeValue(forKey: sha) {
-            retainedBytes -= previous.localData?.count ?? 0
+        if let previous = entriesBySha.removeValue(forKey: sha) {
+            retainedBytes -= previous.item.localData?.count ?? 0
             order.removeAll { $0 == sha }
         }
-        itemsBySha[sha] = item
+        entriesBySha[sha] = Entry(item: item, matchesPublishedPlaintext: matchesPublishedPlaintext)
         order.append(sha)
         retainedBytes += data.count
         while order.count > Self.itemLimit || retainedBytes > Self.byteBudget {
             let evicted = order.removeFirst()
-            retainedBytes -= itemsBySha.removeValue(forKey: evicted)?.localData?.count ?? 0
+            retainedBytes -= entriesBySha.removeValue(forKey: evicted)?.item.localData?.count ?? 0
         }
     }
 
     func overlay(_ item: MessageMediaAttachment) -> MessageMediaAttachment {
         guard item.localData == nil,
               let reference = item.reference,
-              let own = itemsBySha[reference.plaintextSha256.lowercased()]
+              let own = entriesBySha[reference.plaintextSha256.lowercased()]
         else { return item }
         var overlaid = MessageMediaAttachment(
             id: item.id,
@@ -286,16 +303,18 @@ nonisolated struct OwnSendMediaStore {
             fileName: item.fileName,
             mediaType: item.mediaType,
             dim: item.dim,
-            localData: own.localData,
-            thumbnail: own.thumbnail,
-            durationSeconds: own.durationSeconds,
-            waveformSamples: own.waveformSamples,
+            localData: own.item.localData,
+            thumbnail: own.item.thumbnail,
+            durationSeconds: own.item.durationSeconds,
+            waveformSamples: own.item.waveformSamples,
             rejectionKind: item.rejectionKind,
             localTarget: item.localTarget,
             displayIndex: item.displayIndex,
-            localDataToken: own.localDataToken
+            localDataToken: own.item.localDataToken
         )
+        overlaid.localDataIsDisplayOnly = !own.matchesPublishedPlaintext
         overlaid.sourceHint = item.sourceHint
+        overlaid.ownerMessageIdHex = item.ownerMessageIdHex
         overlaid.demand = item.demand
         return overlaid
     }

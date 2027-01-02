@@ -18,8 +18,8 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     private let notificationClock: () -> TimeInterval
     private let actionClock: @MainActor () -> ContinuousClock.Instant
     private let notificationPreviewModeProvider: @MainActor () -> NotificationPreviewMode
-    private let centerReference: NotificationCenterReference
-    private var center: UNUserNotificationCenter { centerReference.value }
+    private let centerReference: NotificationCenterReference?
+    private var center: UNUserNotificationCenter? { centerReference?.value }
     private let requestAuthorizationHandler: (() async throws -> Bool)?
     private let authorizationStatusProvider: (() async -> UNAuthorizationStatus)?
     private let remoteNotificationRegistrar: (() -> Void)?
@@ -86,7 +86,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
     }
 
     init(
-        center: UNUserNotificationCenter = .current(),
+        center: UNUserNotificationCenter? = .current(),
         requestAuthorizationHandler: (() async throws -> Bool)? = nil,
         authorizationStatusProvider: (() async -> UNAuthorizationStatus)? = nil,
         remoteNotificationRegistrar: (() -> Void)? = nil,
@@ -110,7 +110,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         cleanupSessionID: String = UUID().uuidString
     ) {
         self.cleanupSessionID = cleanupSessionID
-        self.centerReference = NotificationCenterReference(value: center)
+        self.centerReference = center.map(NotificationCenterReference.init(value:))
         self.notificationRequestScheduler = notificationRequestScheduler
         self.notificationClock = notificationClock
         self.actionClock = actionClock
@@ -124,29 +124,29 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         self.localNotificationsEnabledProvider = localNotificationsEnabledProvider
         let centerReference = self.centerReference
         self.pendingNotificationRequestsRemover = pendingNotificationRequestsRemover ?? { identifiers in
-            centerReference.value.removePendingNotificationRequests(withIdentifiers: identifiers)
+            centerReference?.value.removePendingNotificationRequests(withIdentifiers: identifiers)
         }
         self.deliveredNotificationIdentifiersRemover = deliveredNotificationIdentifiersRemover ?? { identifiers in
-            centerReference.value.removeDeliveredNotifications(withIdentifiers: identifiers)
+            centerReference?.value.removeDeliveredNotifications(withIdentifiers: identifiers)
         }
         self.notificationCategoriesSetter = notificationCategoriesSetter ?? { categories in
-            centerReference.value.setNotificationCategories(categories)
+            centerReference?.value.setNotificationCategories(categories)
         }
         if let activeNotificationCategoryIdentifiersProvider {
             self.activeNotificationCategoryIdentifiersProvider = activeNotificationCategoryIdentifiersProvider
-        } else if notificationCategoriesSetter != nil {
-            self.activeNotificationCategoryIdentifiersProvider = { [] }
-        } else {
+        } else if notificationCategoriesSetter == nil, let centerReference {
             self.activeNotificationCategoryIdentifiersProvider = {
                 Self.fetchActiveNotificationCategoryIdentifiers(from: centerReference)
             }
+        } else {
+            self.activeNotificationCategoryIdentifiersProvider = { [] }
         }
         self.quickReactionDefaultsSuiteName = quickReactionDefaultsSuiteName
         super.init()
     }
 
     func installDelegate() {
-        center.delegate = self
+        center?.delegate = self
         registerNotificationCategories()
         guard languageChangeObserver == nil else { return }
         // Action titles are baked into the registered category; re-register on
@@ -411,8 +411,10 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         let granted: Bool
         if let requestAuthorizationHandler {
             granted = try await requestAuthorizationHandler()
-        } else {
+        } else if let center {
             granted = try await center.requestAuthorization(options: [.alert, .badge, .sound])
+        } else {
+            granted = false
         }
         let status = await authorizationStatus()
         let outcome: ProductPermissionOutcome?
@@ -431,6 +433,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         if let authorizationStatusProvider {
             return await authorizationStatusProvider()
         }
+        guard let center else { return .notDetermined }
         return await center.notificationSettings().authorizationStatus
     }
 
@@ -455,7 +458,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             do {
                 if let applicationBadgeCountSetter {
                     try await applicationBadgeCountSetter(boundedCount)
-                } else {
+                } else if let center {
                     try await center.setBadgeCount(boundedCount)
                 }
             } catch {
@@ -1375,10 +1378,11 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         latestAdmittedCleanupGenerationByIdentifier.removeAll()
         latestAdmittedMessageArrivalGenerationByIdentifier.removeAll()
         _ = foregroundBatches.cancel()
-        let centerReference = centerReference
-        centerMutationQueue.async {
-            centerReference.value.removeAllDeliveredNotifications()
-            centerReference.value.removeAllPendingNotificationRequests()
+        if let centerReference {
+            centerMutationQueue.async {
+                centerReference.value.removeAllDeliveredNotifications()
+                centerReference.value.removeAllPendingNotificationRequests()
+            }
         }
     }
 
@@ -1408,7 +1412,10 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
             try await notificationRequestScheduler(request)
             return
         }
-        let centerReference = centerReference
+        guard let centerReference else {
+            await drainNotificationCenterMutations()
+            return
+        }
         let request = Mutex(request)
         let queue = centerMutationQueue
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -1523,6 +1530,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         if let pendingNotificationDescriptorsProvider {
             return await pendingNotificationDescriptorsProvider()
         }
+        guard let center else { return [] }
         return await withCheckedContinuation { continuation in
             center.getPendingNotificationRequests { requests in
                 continuation.resume(returning: requests.map { DeliveredNotificationDescriptor(request: $0) })
@@ -1534,6 +1542,7 @@ final class AppNotifications: NSObject, UNUserNotificationCenterDelegate {
         if let deliveredNotificationDescriptorsProvider {
             return await deliveredNotificationDescriptorsProvider()
         }
+        guard let center else { return [] }
         return await withCheckedContinuation { continuation in
             center.getDeliveredNotifications { notifications in
                 continuation.resume(
