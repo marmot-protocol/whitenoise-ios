@@ -113,9 +113,9 @@ final class AccountUnreadStore {
     }
 
     /// Patch one account's total from a live chat-list update; ignores ids that
-    /// aren't currently known accounts.
+    /// aren't currently known signed-in, linked accounts.
     func update(accountIdHex: String, chatListRows: [ChatListRowFfi], accounts: [AccountSummaryFfi]) {
-        guard accounts.contains(where: { $0.accountIdHex == accountIdHex && !$0.signedOut }) else { return }
+        guard accounts.contains(where: { $0.accountIdHex == accountIdHex && !$0.signedOut && !$0.unlinked }) else { return }
         incrementalRevision &+= 1
         incrementalRevisionByAccountId[accountIdHex] = incrementalRevision
         let next = AccountUnreadSummaryProjection.summary(

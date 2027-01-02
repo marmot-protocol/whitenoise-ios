@@ -3785,6 +3785,12 @@ struct AppStateBootstrapTests {
         let appState = seeded.appState
         let liveClient = try #require(appState.client)
         let marmot = liveClient.marmot
+        // Wait explicitly for the live attention stream's initial `0` snapshot to settle before
+        // seeding `3` or arming `holdNextBadgeWrite`, so the initial snapshot cannot race in
+        // and overwrite `[3]` or consume the held badge write early.
+        try await eventually {
+            appState.accountUnreadStore.summary(forAccountIdHex: seeded.accounts[0].accountIdHex) != nil
+        }
         await notifications.drainApplicationBadgeUpdates()
         appliedBadgeCounts.withLock { $0.removeAll() }
 
@@ -4401,6 +4407,13 @@ struct AppStateBootstrapTests {
         let appState = seeded.appState
         let account = seeded.accounts[0]
 
+        // Wait explicitly for the live attention stream's initial `0` snapshot to land and settle
+        // before seeding `2`, so the initial snapshot cannot race in and overwrite the seeded count.
+        try await eventually {
+            appState.accountUnreadStore.summary(forAccountIdHex: account.accountIdHex) != nil
+        }
+        await notifications.drainApplicationBadgeUpdates()
+
         // 1. Seed a higher attention snapshot (2), then drain attention as suspension does
         //    and commit a lower leased-client unread read (0).
         appState.applyAccountAttention(AccountAttentionSnapshotFfi(
@@ -4426,10 +4439,21 @@ struct AppStateBootstrapTests {
 
         // Foreground refresh before the new attention subscription emits must NOT replay
         // the stale pre-suspension `2` snapshot or overwrite the `0` total.
+        let revisionBeforeAttentionRestart = appState.accountUnreadStore
+            .incrementalRevisionSnapshot()[account.accountIdHex] ?? 0
         await appState.refreshAccountUnreadSummaries(awaitBadgeWrite: true)
         await notifications.drainApplicationBadgeUpdates()
         #expect(appState.accountUnreadSummary(forAccountIdHex: account.accountIdHex)?.unreadCount == 0)
         #expect(appliedBadgeCounts.withLock { $0.last } == 0)
+
+        // Wait explicitly for the restarted attention subscription's initial `0` snapshot to land
+        // (`applyAttention` always advances `incrementalRevision`, unlike `refreshed`) before
+        // seeding the pre-sign-out `2` snapshot so the initial `0` cannot overwrite it.
+        try await eventually {
+            (appState.accountUnreadStore.incrementalRevisionSnapshot()[account.accountIdHex] ?? 0)
+                > revisionBeforeAttentionRestart
+        }
+        await notifications.drainApplicationBadgeUpdates()
 
         // 2. Same guard across sign-out and subsequent sign-in: stale attention snapshot
         //    cannot restore a pre-sign-out count when refreshing before the subscription emits.
