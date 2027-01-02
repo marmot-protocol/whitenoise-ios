@@ -55,19 +55,6 @@ struct AddMembersSheet: View {
                         }
                     )
                 case .browse, .search:
-                    if case .resolved = model.query.resolution {
-                        RecipientResolutionSection(
-                            query: model.query,
-                            excludedAccountIds: excludedAccountIds,
-                            isBusy: model.isInviting,
-                            selectedAccountIds: selectedAccountIds,
-                            excludedMessage: { excludedMessage(for: $0) },
-                            onRetry: { model.query.queryChanged(using: appState) },
-                            onSelect: { resolved in
-                                Task { await selectResolved(resolved) }
-                            }
-                        )
-                    }
                     peopleSection
                     RecipientUserSearchStatus(
                         isSearching: model.userSearch.isSearching,

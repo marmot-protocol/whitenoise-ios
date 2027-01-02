@@ -363,7 +363,7 @@ nonisolated struct ProfileEditMetadataDraft: Equatable {
     }
 
     private var normalizedNip05: String? {
-        RecipientIdentifierQuery.normalizedAddress(trimmedNip05)
+        ContentSanitizer.profileAddress(trimmedNip05)
     }
 }
 

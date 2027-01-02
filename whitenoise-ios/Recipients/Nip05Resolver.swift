@@ -98,9 +98,7 @@ nonisolated enum Nip05Resolver {
         accountIdHex: String,
         transport: Transport = pinnedTransport
     ) async -> Verification {
-        guard let declared = ContentSanitizer.profileAddress(declaredAddress),
-              let address = RecipientIdentifierQuery.nip05Address(declared)
-        else {
+        guard let address = RecipientIdentifierQuery.nip05Address(declaredAddress ?? "") else {
             return .mismatch
         }
         let resolution = await resolve(name: address.name, domain: address.domain, transport: transport)

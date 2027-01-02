@@ -273,23 +273,6 @@ struct Nip05ResolverTests {
         #expect(invalidDeclaration == .mismatch)
     }
 
-    @Test func verificationRequiresFullDeclaredAddressNotBareDomain() async {
-        let matching = "{\"names\":{\"_\":\"\(hex)\"}}"
-        let rootAddress = await Nip05Resolver.verification(
-            declaredAddress: "_@example.com",
-            accountIdHex: hex,
-            transport: stub(returning: matching)
-        )
-        let bareDomain = await Nip05Resolver.verification(
-            declaredAddress: "example.com",
-            accountIdHex: hex,
-            transport: stub(returning: matching)
-        )
-
-        #expect(rootAddress == .verified)
-        #expect(bareDomain == .mismatch)
-    }
-
     @Test func verificationDistinguishesRetryableLookupFailureFromMismatch() async {
         let failed = await Nip05Resolver.verification(
             declaredAddress: "alice@example.com",

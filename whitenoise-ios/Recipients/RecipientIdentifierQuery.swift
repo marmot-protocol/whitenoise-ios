@@ -21,27 +21,11 @@ nonisolated enum RecipientIdentifierQuery: Equatable {
         return .none
     }
 
-    /// Normalizes a full NIP-05 address or a bare public hostname
-    /// (`example.com` -> `_@example.com`). Keeps
-    /// `ContentSanitizer.profileAddress` itself strict for display and stored
-    /// values.
-    static func normalizedAddress(_ raw: String) -> String? {
-        if let sanitized = ContentSanitizer.profileAddress(raw) {
-            return sanitized
-        }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("@") else { return nil }
-        let hostname = trimmed.hasSuffix(".") ? String(trimmed.dropLast()) : trimmed
-        guard !hostname.isEmpty else { return nil }
-        return ContentSanitizer.profileAddress("_@\(hostname)")
-    }
-
-    /// Splits a shape-valid NIP-05 address (or bare public hostname) into its
-    /// local part and domain. The sanitizer owns shape validation; the split
-    /// lowercases both halves because NIP-05 identifiers are matched
-    /// case-insensitively.
+    /// Splits a shape-valid NIP-05 address into its local part and domain.
+    /// The sanitizer owns shape validation; the split lowercases both halves
+    /// because NIP-05 identifiers are matched case-insensitively.
     static func nip05Address(_ raw: String) -> (name: String, domain: String)? {
-        guard let sanitized = normalizedAddress(raw), sanitized.contains("@") else {
+        guard let sanitized = ContentSanitizer.profileAddress(raw), sanitized.contains("@") else {
             return nil
         }
         let parts = sanitized.split(separator: "@", omittingEmptySubsequences: false)
