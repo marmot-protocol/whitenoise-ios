@@ -7,6 +7,7 @@ struct WNGrayButton: View {
 
     let title: String
     var systemImage: String? = nil
+    var accessibilityLabel: String? = nil
     var isDestructive = false
     var tintsDestructiveBackground = false
     var isLoading = false
@@ -17,6 +18,7 @@ struct WNGrayButton: View {
             NativeGrayButton(
                 title: title,
                 systemImage: systemImage,
+                accessibilityLabel: accessibilityLabel,
                 isDestructive: isDestructive,
                 isLoading: isLoading,
                 isEnabled: isEnabled && !isLoading,
@@ -71,6 +73,7 @@ struct WNInputIconButton: View {
 private struct NativeGrayButton: UIViewRepresentable {
     let title: String
     let systemImage: String?
+    var accessibilityLabel: String? = nil
     let isDestructive: Bool
     let isLoading: Bool
     let isEnabled: Bool
@@ -79,8 +82,16 @@ private struct NativeGrayButton: UIViewRepresentable {
     var backgroundColor: UIColor? = nil
     var tintsDestructiveBackground = false
 
+    private final class AccessibleGrayButton: UIButton {
+        override func accessibilityActivate() -> Bool {
+            guard isEnabled else { return false }
+            sendActions(for: .touchUpInside)
+            return true
+        }
+    }
+
     func makeUIView(context: Context) -> UIButton {
-        let button = UIButton(configuration: .gray())
+        let button = AccessibleGrayButton(configuration: .gray())
         button.addTarget(context.coordinator, action: #selector(Coordinator.activate), for: .touchUpInside)
         button.titleLabel?.adjustsFontForContentSizeCategory = true
         button.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -93,6 +104,7 @@ private struct NativeGrayButton: UIViewRepresentable {
         let content = ConfigurationContent(
             title: title,
             systemImage: systemImage,
+            accessibilityLabel: accessibilityLabel,
             isDestructive: isDestructive,
             isLoading: isLoading,
             showsTitle: showsTitle,
@@ -108,7 +120,7 @@ private struct NativeGrayButton: UIViewRepresentable {
         UIView.performWithoutAnimation {
             if contentChanged {
                 button.role = isDestructive ? .destructive : .normal
-                button.accessibilityLabel = title
+                button.accessibilityLabel = accessibilityLabel ?? title
                 button.configuration = makeConfiguration()
                 context.coordinator.content = content
             }
@@ -168,6 +180,7 @@ private struct NativeGrayButton: UIViewRepresentable {
     struct ConfigurationContent: Equatable {
         let title: String
         let systemImage: String?
+        let accessibilityLabel: String?
         let isDestructive: Bool
         let isLoading: Bool
         let showsTitle: Bool

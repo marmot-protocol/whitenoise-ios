@@ -288,7 +288,7 @@ nonisolated struct NostrPublicEventCardModel: Equatable, Hashable, Sendable {
     private static func stripMarkdownImageSyntax(_ raw: String) -> String {
         let scalars = raw.unicodeScalars
         var output = String.UnicodeScalarView()
-        output.reserveCapacity(min(scalars.count, maxSummaryOutputScalars))
+        output.reserveCapacity(maxSummaryOutputScalars)
 
         var index = scalars.startIndex
         var visited = 0
@@ -627,12 +627,10 @@ struct NostrEventReaderDocument: Equatable {
                     }
 
                 case .table(let alignments, let header, let rows):
-                    let hasHeaderImage = remainingImageSlots > 0
-                        && header.contains { containsPromotableImage(in: $0.inlines, depth: 0) }
-                    let hasRowImage = remainingImageSlots > 0
-                        && rows.contains { row in
-                            row.contains { containsPromotableImage(in: $0.inlines, depth: 0) }
-                        }
+                    let hasHeaderImage = header.contains { containsPromotableImage(in: $0.inlines, depth: 0) }
+                    let hasRowImage = rows.contains { row in
+                        row.contains { containsPromotableImage(in: $0.inlines, depth: 0) }
+                    }
                     if hasHeaderImage || hasRowImage {
                         flushPendingBlocks(quoteDepth: quoteDepth, listIndentDepth: listIndentDepth)
                         emitSplitTable(
@@ -888,8 +886,7 @@ struct NostrEventReaderDocument: Equatable {
             }
 
             if !header.isEmpty {
-                if remainingImageSlots > 0,
-                   header.contains(where: { containsPromotableImage(in: $0.inlines, depth: 0) }) {
+                if header.contains(where: { containsPromotableImage(in: $0.inlines, depth: 0) }) {
                     emitImageTableRow(header, bold: true)
                 } else {
                     bufferedHeader = header
@@ -897,8 +894,7 @@ struct NostrEventReaderDocument: Equatable {
             }
 
             for row in rows {
-                if remainingImageSlots > 0,
-                   row.contains(where: { containsPromotableImage(in: $0.inlines, depth: 0) }) {
+                if row.contains(where: { containsPromotableImage(in: $0.inlines, depth: 0) }) {
                     flushBufferedTable()
                     emitImageTableRow(row, bold: false)
                 } else {

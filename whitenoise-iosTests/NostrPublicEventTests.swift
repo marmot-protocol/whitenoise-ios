@@ -482,7 +482,7 @@ struct NostrPublicEventTests {
         #expect(store.state(for: reference, accountScope: "account-b") == .loading)
     }
 
-    @Test(.marmotRuntimeConcurrencyLimit)
+    @Test(.marmotRuntimeConcurrencyLimit, .sharedAvatarCacheAccess)
     func wipingInactiveProfilePreservesActiveProfileLoadedAndInFlightCards() async throws {
         let activeLoadedHex = String(repeating: "a", count: 64)
         let activeInFlightHex = String(repeating: "b", count: 64)
@@ -1783,6 +1783,80 @@ struct NostrPublicEventTests {
         #expect(!built.imageItems.contains { $0.url.absoluteString == "https://cdn.example.com/overflow-33.png" })
     }
 
+    @Test func inlineCoverImageInTableUsesReservedSlotAfter31BodyImages() throws {
+        let coverURL = "https://cdn.example.com/table-inline-cover.png"
+        let json = try NostrPublicEventTestFixtures.makeEventJSON(
+            kind: 30_023,
+            tags: [["d", "table-cover-at-32"], ["title", "Table Cover At 32"], ["image", coverURL]],
+            content: "Body with 31 images before inline cover inside a table"
+        )
+        let card = NostrPublicEventCardModel.from(event: try #require(NostrPublicEvent.decode(from: json)))
+
+        var blocks: [MarkdownBlockFfi] = (1...31).map { idx in
+            .paragraph(inlines: [
+                .image(
+                    dest: "https://cdn.example.com/body-\(idx).png",
+                    title: nil,
+                    alt: [.text(content: "Body \(idx)")],
+                    classification: .web
+                ),
+            ])
+        }
+        blocks.append(
+            .table(
+                alignments: [.none, .none],
+                header: [
+                    MarkdownTableCellFfi(inlines: [.text(content: "Label")]),
+                    MarkdownTableCellFfi(inlines: [.text(content: "Artwork")]),
+                ],
+                rows: [
+                    [
+                        MarkdownTableCellFfi(inlines: [.text(content: "Cover Row")]),
+                        MarkdownTableCellFfi(inlines: [
+                            .image(
+                                dest: coverURL,
+                                title: nil,
+                                alt: [.text(content: "Table Cover")],
+                                classification: .web
+                            ),
+                        ]),
+                    ],
+                ]
+            )
+        )
+        blocks.append(
+            .paragraph(inlines: [
+                .image(
+                    dest: "https://cdn.example.com/overflow-table-33.png",
+                    title: nil,
+                    alt: [.text(content: "Overflow 33")],
+                    classification: .web
+                ),
+            ])
+        )
+
+        let built = NostrEventReaderDocument.build(
+            for: card,
+            document: MarkdownDocumentFfi(blocks: blocks, truncated: false, blankLinesBefore: Data())
+        )
+
+        #expect(built.imageItems.count == NostrEventReaderDocument.maxReaderImages)
+        #expect(built.imageItems.first?.url.absoluteString == "https://cdn.example.com/body-1.png")
+        #expect(built.imageItems.last?.url.absoluteString == coverURL)
+        #expect(built.imageItems.last?.altText == "Table Cover")
+        #expect(!built.imageItems.contains { $0.url.absoluteString == "https://cdn.example.com/overflow-table-33.png" })
+        let tableRowImages = built.items.compactMap { item -> [NostrReaderImageItem]? in
+            guard case .tableRow(let row) = item else { return nil }
+            return row.cells.flatMap { cell in
+                cell.segments.compactMap { segment in
+                    if case .image(let img) = segment { return img }
+                    return nil
+                }
+            }
+        }.flatMap { $0 }
+        #expect(tableRowImages.contains { $0.url.absoluteString == coverURL })
+    }
+
     @Test func imageTableRowPreservesEmptyCellsAndColumnPositions() throws {
         let json = try NostrPublicEventTestFixtures.makeEventJSON(
             kind: 30_023,
@@ -1877,5 +1951,30 @@ struct NostrPublicEventTests {
         #expect(extracted.count == 1)
         #expect(extracted[0].isValid)
         #expect(extracted[0].authoredReference == "nostr:\(validNote)")
+    }
+
+    @Test func repeatedMixedCaseAndValidReferencesRecoverAuthoredFormInSinglePass() throws {
+        let validNote = try #require(
+            NostrPublicEventReference.encodeNote(eventIdHex: NostrPublicEventTestFixtures.sampleEventIDHex)
+        )
+        let mixedCaseNote = "Note" + validNote.dropFirst(4)
+        let uppercaseValid = validNote.uppercased()
+        let mixedBlock = Array(repeating: "nostr:\(mixedCaseNote)", count: 120).joined(separator: " ")
+        let validBlock = Array(repeating: "nostr:\(uppercaseValid)", count: 120).joined(separator: " ")
+        let plaintext = "```\n\(mixedBlock)\n```\n\n\(validBlock)"
+        let entity = MarkdownNostrEntityFfi(hrp: .note, bech32: validNote)
+        let doc = MarkdownDocumentFfi(
+            blocks: [
+                .codeBlock(kind: .fenced, info: "", content: mixedBlock),
+                .paragraph(inlines: Array(repeating: .nostrUri(entity: entity), count: 120)),
+            ],
+            truncated: false,
+            blankLinesBefore: Data()
+        )
+
+        let extracted = NostrPublicEventReference.extract(from: doc, plaintext: plaintext)
+        #expect(extracted.count == 1)
+        #expect(extracted[0].isValid)
+        #expect(extracted[0].authoredReference == "nostr:\(uppercaseValid)")
     }
 }

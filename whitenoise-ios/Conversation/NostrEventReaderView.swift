@@ -730,9 +730,7 @@ struct NostrReaderImageSlotView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onScrollVisibilityChange(threshold: 0.01) { visible in
-            if visible {
-                isVisibleInScrollView = true
-            }
+            isVisibleInScrollView = visible
         }
         .task(id: "\(session.loadTaskID(for: item))|\(!requiresScrollVisibility || isVisibleInScrollView)") {
             guard session.hasConsented, !requiresScrollVisibility || isVisibleInScrollView else { return }
@@ -776,11 +774,9 @@ struct NostrReaderImageSlotView: View {
                         .lineLimit(2)
                 }
 
-                WNButton(
-                    title: "View image",
-                    systemImage: "photo",
-                    emphasis: .secondary,
-                    size: .standard
+                WNGrayButton(
+                    title: L10n.string("View image"),
+                    systemImage: "photo"
                 ) {
                     session.grantConsent()
                 }
@@ -888,15 +884,13 @@ struct NostrReaderImageSlotView: View {
                 }
             }
 
-            WNButton(
-                title: "Retry",
+            WNGrayButton(
+                title: L10n.string("Retry"),
                 systemImage: "arrow.clockwise",
-                emphasis: .secondary,
-                size: .standard
+                accessibilityLabel: Self.retryAccessibilityLabel(for: item.altText)
             ) {
                 session.retry(item)
             }
-            .accessibilityLabel(Self.retryAccessibilityLabel(for: item.altText))
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)

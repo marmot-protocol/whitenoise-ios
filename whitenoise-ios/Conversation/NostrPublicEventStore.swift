@@ -833,10 +833,9 @@ final class NostrReaderImageSession {
         }
 
         let itemTask = Task { [weak self] in
-            guard let self else { return }
             do {
                 let image = try await sharedTask.value
-                guard !Task.isCancelled, self.isActive else { return }
+                guard let self, !Task.isCancelled, self.isActive else { return }
                 self.inFlightByURL.removeValue(forKey: url)
                 self.itemTasks.removeValue(forKey: itemID)
                 if self.cache.isBlockedByErasure {
@@ -846,9 +845,9 @@ final class NostrReaderImageSession {
                 self.cache.store(image, for: url, accountScope: self.accountScope)
                 self.statesByItemID[itemID] = .loaded(image)
             } catch is CancellationError {
-                self.cleanupAfterCancellation(url: url, itemID: itemID)
+                self?.cleanupAfterCancellation(url: url, itemID: itemID)
             } catch {
-                guard !Task.isCancelled, self.isActive else { return }
+                guard let self, !Task.isCancelled, self.isActive else { return }
                 self.inFlightByURL.removeValue(forKey: url)
                 self.itemTasks.removeValue(forKey: itemID)
                 self.statesByItemID[itemID] = .failed

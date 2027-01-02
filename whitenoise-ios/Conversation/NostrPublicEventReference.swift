@@ -288,11 +288,17 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
             )
         }()
 
+        private struct AuthoredFormKey: Hashable {
+            let stableId: String
+            let isValid: Bool
+        }
+
         let limit: Int
         let plaintext: String?
         private(set) var references: [NostrPublicEventReference] = []
         private var seenStableIDs: Set<String> = []
         private var remainingNodes = NostrPublicEventReference.maxScanNodes
+        private var authoredFormsByKey: [AuthoredFormKey: NostrPublicEventReference]?
 
         init(limit: Int, plaintext: String?) {
             self.limit = limit
@@ -367,7 +373,8 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
             guard NostrPublicEventReferenceKind(hrp: entity.hrp) != nil else { return }
             let fallback = defaultPrefix + entity.bech32
             guard let entityParsed = NostrPublicEventReference.parse(fallback, allowInvalid: true) else { return }
-            if let recovered = originalAuthoredForm(for: entity.bech32, matching: entityParsed) {
+            guard !seenStableIDs.contains(entityParsed.stableId) else { return }
+            if let recovered = originalAuthoredForm(matching: entityParsed) {
                 append(recovered)
             } else {
                 append(entityParsed)
@@ -412,29 +419,58 @@ nonisolated struct NostrPublicEventReference: Hashable, Identifiable, Sendable {
             }
         }
 
-        private func originalAuthoredForm(
-            for bech32: String,
+        private mutating func originalAuthoredForm(
             matching expected: NostrPublicEventReference
         ) -> NostrPublicEventReference? {
-            guard let plaintext, !plaintext.isEmpty else { return nil }
-            for needle in ["nostr:\(bech32)", bech32] {
-                var searchStart = plaintext.startIndex
-                while searchStart < plaintext.endIndex,
-                      let range = plaintext.range(
-                          of: needle,
-                          options: .caseInsensitive,
-                          range: searchStart..<plaintext.endIndex
-                      ) {
-                    let candidate = String(plaintext[range])
-                    if let parsed = NostrPublicEventReference.parse(candidate, allowInvalid: true),
-                       parsed.isValid == expected.isValid,
-                       parsed.stableId == expected.stableId {
-                        return parsed
-                    }
-                    searchStart = range.upperBound
+            let key = AuthoredFormKey(stableId: expected.stableId, isValid: expected.isValid)
+            if let authoredFormsByKey {
+                return authoredFormsByKey[key]
+            }
+
+            guard let plaintext, !plaintext.isEmpty else {
+                authoredFormsByKey = [:]
+                return nil
+            }
+
+            // Scan the plaintext once per extraction so duplicate or rejected
+            // mixed-case tokens never cause quadratic rescanning. Explicit
+            // `nostr:` forms take precedence over bare references to match
+            // authored URI preservation.
+            let nsText = plaintext as NSString
+            let fullRange = NSRange(location: 0, length: nsText.length)
+            let explicitMatches = Self.explicitNostrRegex.matches(in: plaintext, range: fullRange)
+            let explicitRanges = explicitMatches.map(\.range)
+            var index: [AuthoredFormKey: NostrPublicEventReference] = [:]
+
+            for match in explicitMatches {
+                let candidate = nsText.substring(with: match.range)
+                guard let parsed = NostrPublicEventReference.parse(candidate, allowInvalid: true) else { continue }
+                let matchKey = AuthoredFormKey(stableId: parsed.stableId, isValid: parsed.isValid)
+                if index[matchKey] == nil {
+                    index[matchKey] = parsed
                 }
             }
-            return nil
+
+            var explicitCursor = 0
+            for match in Self.bareEventRegex.matches(in: plaintext, range: fullRange) {
+                while explicitCursor < explicitRanges.count,
+                      NSMaxRange(explicitRanges[explicitCursor]) <= match.range.location {
+                    explicitCursor += 1
+                }
+                if explicitCursor < explicitRanges.count,
+                   NSIntersectionRange(explicitRanges[explicitCursor], match.range).length > 0 {
+                    continue
+                }
+                let candidate = nsText.substring(with: match.range)
+                guard let parsed = NostrPublicEventReference.parse(candidate, allowInvalid: true) else { continue }
+                let matchKey = AuthoredFormKey(stableId: parsed.stableId, isValid: parsed.isValid)
+                if index[matchKey] == nil {
+                    index[matchKey] = parsed
+                }
+            }
+
+            authoredFormsByKey = index
+            return index[key]
         }
 
         private mutating func append(_ reference: NostrPublicEventReference) {

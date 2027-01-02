@@ -128,6 +128,14 @@ struct NostrEventPreviewCard: View {
         )
     }
 
+    private var retryButtonBackground: Color {
+        foreground.opacity(isFromMe ? 0.14 : 0.10)
+    }
+
+    private var retryButtonBorder: Color {
+        foreground.opacity(isFromMe ? 0.24 : 0.18)
+    }
+
     var body: some View {
         Group {
             switch state {
@@ -280,13 +288,20 @@ struct NostrEventPreviewCard: View {
             }
 
             if showsRetry {
-                WNButton(
-                    title: "Retry",
-                    systemImage: "arrow.clockwise",
-                    emphasis: .secondary,
-                    size: .standard,
-                    action: onRetry
-                )
+                Button(action: onRetry) {
+                    Label(L10n.string("Retry"), systemImage: "arrow.clockwise")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(foreground)
+                        .padding(.horizontal, 14)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .background(retryButtonBackground, in: .capsule)
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(retryButtonBorder, lineWidth: 1)
+                        )
+                        .contentShape(.capsule)
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(MessageBubbleReplyLayout.cardOuterInset)

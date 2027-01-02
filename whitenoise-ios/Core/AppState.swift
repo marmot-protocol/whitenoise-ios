@@ -1129,10 +1129,8 @@ final class AppState {
         return true
     }
 
-    /// App-state cleanup shared by normal sign-out and destructive wipe. A
-    /// normal sign-out keeps account-scoped local state and leaves a signed-out
-    /// row available for reactivation; a wipe removes its drafts/projections
-    /// and may return the app to onboarding when no accounts remain.
+    /// Clears cached Nostr public-event cards and reader images for a removed
+    /// profile (or globally when the active route leaves the current account).
     @MainActor
     func clearNostrPublicEventCaches(
         forRemovedProfile removedRef: String,
@@ -1152,6 +1150,10 @@ final class AppState {
         }
     }
 
+    /// App-state cleanup shared by normal sign-out and destructive wipe. A
+    /// normal sign-out keeps account-scoped local state and leaves a signed-out
+    /// row available for reactivation; a wipe removes its drafts/projections
+    /// and may return the app to onboarding when no accounts remain.
     @MainActor
     private func completeSignOut(
         removedRef: String,
